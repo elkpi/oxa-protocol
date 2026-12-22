@@ -82,6 +82,8 @@ function encodeOptionsFor(document: JsonObject): NonstreamEncodeOptions {
   const fallback = tags.find((tag) => tag.startsWith("schema-fallback-name:"));
   if (fallback !== undefined)
     options.schemaFallbackName = fallback.slice("schema-fallback-name:".length);
+  if (tags.includes("host-schema-validation"))
+    options.hostSchemaValidation = true;
   return options;
 }
 
