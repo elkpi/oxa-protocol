@@ -5,6 +5,10 @@ implementations. The spec follows [Semantic Versioning](https://semver.org/);
 precedence between spec, vectors, and schemas is defined in
 [README.md](README.md#source-of-truth-precedence).
 
+## Unreleased
+
+- Schema dialect compatibility (spec/24 §5a, N-SC-18–N-SC-21): the strict-schema encoders gain an optional host check that verifies a site against the keyword subset its target host publishes. The caller selects a profile — `openai-strict` on the Chat Completions and Responses faces, `anthropic` on Anthropic Messages — and the check applies per site only where the providers scope their restrictions: an OpenAI site only when its `strict` flag is `true`, the Anthropic response-format site always (structured outputs has no non-strict form), and an Anthropic tool only under `strict: true`. Table O (OpenAI strict mode) and Table A (Anthropic structured outputs and strict tool use) list the accepted keywords, their value domains (`format` values, Table A `minItems` of 0 or 1, scalar `enum`/`const`), and structural rules (root `type: "object"` and all fields `required` on OpenAI, `additionalProperties: false` everywhere, no recursion on Anthropic, the Anthropic `anyOf` sibling and `allOf` composition restrictions, and internal `$ref` only on both). Gemini's JSON Schema host gains the fourth Table GJ rule: a `$ref` participating in a reference cycle must be reachable only through non-required properties, checked by reference-graph analysis with required-path tracking; this tightens an existing default check. Host violations refuse the request with one `unsupported-semantic` loss per violation and fixed detail texts (N-SC-11). No default serialization, IR document, or loss-reason changes; hosts without a public subset list, such as Interactions, stay unverified (N-SC-14).
+
 ## 4.2.0 - 2026-12-21
 
 
