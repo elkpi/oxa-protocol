@@ -29,7 +29,7 @@ pub fn encode_request_strict_schema(
 ) -> Result<(Option<Request>, Vec<Loss>), Error> {
     // N-SC-12: a structural error from the default encoder outranks a schema refusal.
     encode_request(req, config)?;
-    let plan = plan_strict(req, schema_fallback_name)?;
+    let plan = plan_strict(req, config, schema_fallback_name)?;
     let Some(planned) = plan.request else {
         return Ok((None, plan.losses));
     };
@@ -51,7 +51,7 @@ pub fn encode_request_json_strict_schema(
         return Ok((None, losses));
     };
     let text = serde_json::to_string(&wire).map_err(|error| Error::new(error.to_string()))?;
-    let planned = plan_or_refuse(req, schema_fallback_name)?;
+    let planned = plan_or_refuse(req, config, schema_fallback_name)?;
     let text = splice_chat_schema_text(&planned, text)?;
     Ok((Some(text), losses))
 }
@@ -119,7 +119,7 @@ pub fn encode_request_strict_schema_with_signatures(
             origin: oxa_ir::SignatureOrigin::GenerateContent,
             name: "chatcompletions",
         },
-        |planned| plan_strict(planned, schema_fallback_name),
+        |planned| plan_strict(planned, config, schema_fallback_name),
         |gate| encode_request_impl(req, config, gate).map(|_| ()),
         |planned, _plan, gate| encode_request_impl(planned, config, gate),
         |err| Error::new(err.to_string()),
@@ -139,7 +139,7 @@ pub fn encode_request_json_strict_schema_with_signatures(
         return Ok((None, losses));
     };
     let text = serde_json::to_string(&wire).map_err(|error| Error::new(error.to_string()))?;
-    let planned = plan_or_refuse(req, schema_fallback_name)?;
+    let planned = plan_or_refuse(req, config, schema_fallback_name)?;
     let text = splice_chat_schema_text(&planned, text)?;
     Ok((Some(text), losses))
 }
@@ -148,6 +148,7 @@ pub fn encode_request_json_strict_schema_with_signatures(
 /// this face's structural error. A refusal stays in `plan.losses`.
 fn plan_strict(
     req: &IrRequest,
+    config: &Config,
     schema_fallback_name: &str,
 ) -> Result<oxa_ir::StrictRequestPlan, Error> {
     oxa_ir::plan_strict_request(
@@ -158,14 +159,19 @@ fn plan_strict(
             schema_fallback_name: schema_fallback_name.to_string(),
             anonymous_name_loss_detail: "Chat Completions requires a non-empty schema name"
                 .to_string(),
+            host_schema: if config.host_schema_validation {
+                oxa_ir::SCHEMA_HOST_OPENAI_STRICT.to_string()
+            } else {
+                String::new()
+            },
         },
     )
     .map_err(|err| Error::new(format!("chatcompletions: {err}")))
 }
 
 /// Plans a request that has already encoded once, so a refusal here is a bug.
-fn plan_or_refuse(req: &IrRequest, schema_fallback_name: &str) -> Result<IrRequest, Error> {
-    plan_strict(req, schema_fallback_name)?
+fn plan_or_refuse(req: &IrRequest, config: &Config, schema_fallback_name: &str) -> Result<IrRequest, Error> {
+    plan_strict(req, config, schema_fallback_name)?
         .request
         .ok_or_else(|| Error::new("chatcompletions: strict plan refused without an error"))
 }

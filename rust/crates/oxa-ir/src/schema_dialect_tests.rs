@@ -882,3 +882,258 @@ fn response_schema_source_uses_the_schema_depth_boundary() {
     assert!(error.contains("nesting exceeds"), "{error}");
     assert!(!error.contains("not valid JSON"), "{error}");
 }
+
+// --- spec/24 §5a: host keyword subsets (N-SC-18..22) ---
+
+fn hosted_issues(schema: &str, target: &str, host: &str) -> Vec<SchemaIssue> {
+    let plan = plan_schema_hosted(&site(schema, SCHEMA_DIALECT_JSON_SCHEMA), target, host)
+        .expect("plan_schema_hosted structural error");
+    plan.issues
+}
+
+/// PlanSchema keeps its signature and matches the hosted variant with the
+/// check off (five-language public API, spec/24 §11).
+#[test]
+fn plan_schema_hosted_openai_one_of() {
+    let schema = r#"{"type":"object","properties":{"x":{"oneOf":[{"type":"string"}]}},"required":["x"],"additionalProperties":false}"#;
+    let issues = hosted_issues(schema, SCHEMA_TARGET_JSON_SCHEMA, SCHEMA_HOST_OPENAI_STRICT);
+    assert_eq!(
+        issues,
+        vec![issue(
+            "/properties/x/oneOf",
+            "oneOf",
+            r#"schema keyword "oneOf" is not supported by the target host"#,
+        )],
+        "issues = {:?}",
+        issues
+    );
+    let off = hosted_issues(schema, SCHEMA_TARGET_JSON_SCHEMA, "");
+    assert!(off.is_empty(), "off: issues = {:?}", off);
+    let base = plan_or_fail(&site(schema, SCHEMA_DIALECT_JSON_SCHEMA), SCHEMA_TARGET_JSON_SCHEMA);
+    assert!(base.issues.is_empty());
+}
+
+/// Table O structural rules and value domains, at the N-SC-22 positions
+/// (spec/24 N-SC-19).
+#[test]
+fn plan_schema_hosted_openai_structure() {
+    let cases: Vec<(&str, &str, SchemaIssue)> = vec![
+        (
+            "root array",
+            r#"{"type":"array","items":{"type":"string"}}"#,
+            issue("", "type", r#"the schema root must declare type "object""#),
+        ),
+        (
+            "missing additionalProperties",
+            r#"{"type":"object","properties":{"a":{"type":"string"}},"required":["a"]}"#,
+            issue(
+                "",
+                "additionalProperties",
+                r#"schema keyword "additionalProperties" must be set to false on objects"#,
+            ),
+        ),
+        (
+            "property not in required",
+            r#"{"type":"object","properties":{"a":{"type":"string"},"b":{"type":"number"}},"required":["a"],"additionalProperties":false}"#,
+            issue("/properties/b", "required", r#"every property of an object must be listed in "required""#),
+        ),
+        (
+            "format outside the domain",
+            r#"{"type":"object","properties":{"w":{"type":"string","format":"int64"}},"required":["w"],"additionalProperties":false}"#,
+            issue("/properties/w/format", "format", r#"schema keyword "format" has an invalid value"#),
+        ),
+        (
+            "annotation outside the table",
+            r#"{"type":"object","properties":{"a":{"type":"string","title":"A"}},"required":["a"],"additionalProperties":false}"#,
+            issue("/properties/a/title", "title", r#"schema keyword "title" is not supported by the target host"#),
+        ),
+        (
+            "vendor keyword outside both tables",
+            r#"{"type":"object","properties":{"a":{"type":"string","x-vendor":1}},"required":["a"],"additionalProperties":false}"#,
+            issue("/properties/a/x-vendor", "x-vendor", r#"schema keyword "x-vendor" is not supported by the target host"#),
+        ),
+    ];
+    for (name, schema, want) in &cases {
+        let issues = hosted_issues(schema, SCHEMA_TARGET_JSON_SCHEMA, SCHEMA_HOST_OPENAI_STRICT);
+        assert_eq!(issues, vec![want.clone()], "{name}: issues = {:?}", issues);
+    }
+    let pass = hosted_issues(
+        r#"{"$defs":{"node":{"type":"object","properties":{"value":{"type":"string"},"next":{"anyOf":[{"$ref":"#/$defs/node"},{"type":"null"}]}},"required":["value","next"],"additionalProperties":false}},"type":"object","properties":{"root":{"$ref":"#/$defs/node","description":"root"},"tags":{"type":"array","items":{"type":"string"},"minItems":1,"maxItems":5},"id":{"type":"string","format":"uuid","pattern":"^[a-f0-9-]+$"},"kind":{"const":"pii"}},"required":["root","tags","id","kind"],"additionalProperties":false}"#,
+        SCHEMA_TARGET_JSON_SCHEMA,
+        SCHEMA_HOST_OPENAI_STRICT,
+    );
+    assert!(pass.is_empty(), "pass: issues = {:?}", pass);
+}
+
+/// Table A value domains and structural rules, at the N-SC-22 positions
+/// (spec/24 N-SC-20).
+#[test]
+fn plan_schema_hosted_anthropic() {
+    let cases: Vec<(&str, &str, SchemaIssue)> = vec![
+        (
+            "anyOf beside type",
+            r#"{"type":"object","anyOf":[{"type":"object","properties":{"a":{"type":"string"}},"required":["a"],"additionalProperties":false}],"additionalProperties":false}"#,
+            issue("/anyOf", "anyOf", r#"schema keyword "anyOf" cannot be combined with constraint keywords"#),
+        ),
+        (
+            "allOf conflicting types",
+            r#"{"type":"object","properties":{"u":{"allOf":[{"type":"string"},{"type":"number"}]}},"required":["u"],"additionalProperties":false}"#,
+            issue("/properties/u/allOf/1", "allOf", r#"schema keyword "allOf" cannot combine schemas with conflicting types"#),
+        ),
+        (
+            "allOf member holding a ref",
+            r#"{"type":"object","properties":{"u":{"allOf":[{"$ref":"#/definitions/x"},{"type":"object","properties":{"a":{"type":"string"}},"required":["a"],"additionalProperties":false}]}},"required":["u"],"additionalProperties":false}"#,
+            issue("/properties/u/allOf/0/$ref", "$ref", r#"schema keyword "allOf" cannot contain a member that directly holds "$ref""#),
+        ),
+        (
+            "minItems beyond one",
+            r#"{"type":"object","properties":{"i":{"type":"array","items":{"type":"string"},"minItems":2}},"required":["i"],"additionalProperties":false}"#,
+            issue("/properties/i/minItems", "minItems", r#"schema keyword "minItems" has an invalid value"#),
+        ),
+        (
+            "numeric constraint",
+            r#"{"type":"object","properties":{"n":{"type":"number","minimum":0}},"required":["n"],"additionalProperties":false}"#,
+            issue("/properties/n/minimum", "minimum", r#"schema keyword "minimum" is not supported by the target host"#),
+        ),
+    ];
+    for (name, schema, want) in &cases {
+        let issues = hosted_issues(schema, SCHEMA_TARGET_JSON_SCHEMA, SCHEMA_HOST_ANTHROPIC);
+        assert_eq!(issues, vec![want.clone()], "{name}: issues = {:?}", issues);
+    }
+    let pass = hosted_issues(
+        r#"{"type":"object","properties":{"c":{"const":"pii","description":"marker"},"n":{"type":"string","default":"n/a","title":"N"},"r":{"type":"string","pattern":"^re:","format":"uri"},"i":{"type":"array","items":{"type":"string"},"minItems":0}},"required":["c","n","r","i"],"additionalProperties":false}"#,
+        SCHEMA_TARGET_JSON_SCHEMA,
+        SCHEMA_HOST_ANTHROPIC,
+    );
+    assert!(pass.is_empty(), "pass: issues = {:?}", pass);
+}
+
+/// Table A refuses every subschema on a reference cycle, in pre-order
+/// document order (spec/24 N-SC-20 rule 2, N-SC-21, N-SC-22).
+#[test]
+fn plan_schema_anthropic_cycles() {
+    let schema = r#"{"$defs":{"node":{"type":"object","properties":{"next":{"$ref":"#/$defs/node"}},"required":["next"],"additionalProperties":false}},"type":"object","properties":{"start":{"$ref":"#/$defs/node"}},"required":["start"],"additionalProperties":false}"#;
+    let issues = hosted_issues(schema, SCHEMA_TARGET_JSON_SCHEMA, SCHEMA_HOST_ANTHROPIC);
+    assert_eq!(
+        issues,
+        vec![
+            issue("/$defs/node", "$ref", "recursive schemas are not supported by the target host"),
+            issue("/$defs/node/properties/next", "$ref", "recursive schemas are not supported by the target host"),
+        ],
+        "issues = {:?}",
+        issues
+    );
+    let off = hosted_issues(schema, SCHEMA_TARGET_JSON_SCHEMA, "");
+    assert!(off.is_empty(), "off: issues = {:?}", off);
+}
+
+/// Table GJ (the default Gemini path, no option) refuses a cycle entered
+/// through required properties and accepts one entered only through
+/// non-required properties (spec/24 Table GJ fourth rule, N-SC-21).
+#[test]
+fn plan_schema_gj_cyclic_refs() {
+    let required = plan_issues(
+        &site(
+            r#"{"$defs":{"node":{"type":"object","properties":{"next":{"$ref":"#/$defs/node"}},"required":["next"]}},"type":"object","properties":{"start":{"$ref":"#/$defs/node"}},"required":["start"]}"#,
+            SCHEMA_DIALECT_JSON_SCHEMA,
+        ),
+        SCHEMA_TARGET_GEMINI,
+    );
+    assert_eq!(
+        required,
+        vec![
+            issue("/$defs/node", "$ref", "cyclic references are only supported in non-required properties"),
+            issue("/$defs/node/properties/next", "$ref", "cyclic references are only supported in non-required properties"),
+        ],
+        "issues = {:?}",
+        required
+    );
+    let optional = plan_or_fail(
+        &site(
+            r#"{"$defs":{"node":{"type":"object","properties":{"value":{"type":"string"},"next":{"$ref":"#/$defs/node"}},"required":["value"]}},"type":"object","properties":{"start":{"$ref":"#/$defs/node"}},"required":["start"]}"#,
+            SCHEMA_DIALECT_JSON_SCHEMA,
+        ),
+        SCHEMA_TARGET_GEMINI,
+    );
+    assert_eq!(optional.host, SCHEMA_DIALECT_GEMINI_JSON_SCHEMA);
+    assert!(optional.issues.is_empty(), "issues = {:?}", optional.issues);
+}
+
+/// The host check is gated by the site strict flag; the Anthropic profile
+/// checks the response format unconditionally (spec/24 N-SC-18).
+#[test]
+fn plan_strict_request_host_gate() {
+    let one_of = r#"{"type":"object","properties":{"x":{"oneOf":[{"type":"string"}]}},"required":["x"],"additionalProperties":false}"#;
+    let format_schema = r#"{"type":"object","properties":{"y":{"oneOf":[{"type":"string"}]}},"required":["y"],"additionalProperties":false}"#;
+    let request = |tool_strict: &str, format_strict: &str| -> Request {
+        let tool_member = if tool_strict.is_empty() {
+            String::new()
+        } else {
+            format!(r#""strict":{tool_strict},"#)
+        };
+        let format_member = if format_strict.is_empty() {
+            String::new()
+        } else {
+            format!(r#""strict":{format_strict},"#)
+        };
+        let json = format!(
+            r#"{{"model":"m","tools":[{{"name":"gated",{tool_member}"input_schema":{one_of}}}],"params":{{"response_format":{{"type":"json_schema","name":"answer",{format_member}"schema":{format_schema}}}}}}}"#
+        );
+        serde_json::from_str::<Request>(&json).expect("request json")
+    };
+    let want = schema_loss(
+        "params.response_format.schema",
+        &issue(
+            "/properties/y/oneOf",
+            "oneOf",
+            r#"schema keyword "oneOf" is not supported by the target host"#,
+        ),
+    );
+    let options = StrictOptions {
+        host_schema: SCHEMA_HOST_OPENAI_STRICT.to_string(),
+        ..StrictOptions::default()
+    };
+    let plan = plan_strict_request(&request("true", "true"), SCHEMA_TARGET_JSON_SCHEMA, &options)
+        .expect("plan_strict_request error");
+    assert!(plan.request.is_none(), "want a refusal");
+    assert_eq!(plan.losses.len(), 2, "losses = {:?}", plan.losses);
+    let plan = plan_strict_request(&request("", "true"), SCHEMA_TARGET_JSON_SCHEMA, &options)
+        .expect("plan_strict_request error");
+    assert!(plan.request.is_none(), "want a refusal");
+    assert_eq!(plan.losses, vec![want.clone()], "losses = {:?}", plan.losses);
+    let plan = plan_strict_request(&request("", ""), SCHEMA_TARGET_JSON_SCHEMA, &options)
+        .expect("plan_strict_request error");
+    assert!(plan.request.is_some(), "want a clean encode");
+    assert!(plan.losses.is_empty());
+    let anthropic_options = StrictOptions {
+        host_schema: SCHEMA_HOST_ANTHROPIC.to_string(),
+        ..StrictOptions::default()
+    };
+    let plan = plan_strict_request(&request("", ""), SCHEMA_TARGET_JSON_SCHEMA, &anthropic_options)
+        .expect("plan_strict_request error");
+    assert!(plan.request.is_none(), "want a refusal");
+    assert_eq!(plan.losses, vec![want], "losses = {:?}", plan.losses);
+    let off = plan_strict_request(
+        &request("true", "true"),
+        SCHEMA_TARGET_JSON_SCHEMA,
+        &StrictOptions::default(),
+    )
+    .expect("plan_strict_request error");
+    assert!(off.request.is_some(), "want a clean encode with the check off");
+    assert!(off.losses.is_empty());
+}
+
+/// Cycle analysis terminates on root recursion, mutual recursion, and a
+/// deep chain, and reports each cycle member once (spec/24 N-SC-21).
+#[test]
+fn schema_ref_cycles_termination() {
+    let root = r#"{"type":"object","properties":{"self":{"$ref":"#"}},"required":["self"],"additionalProperties":false}"#;
+    let issues = hosted_issues(root, SCHEMA_TARGET_JSON_SCHEMA, SCHEMA_HOST_ANTHROPIC);
+    assert_eq!(issues.len(), 2, "root recursion: issues = {:?}", issues);
+    let mutual = r#"{"$defs":{"a":{"type":"object","properties":{"b":{"$ref":"#/$defs/b"}},"required":["b"],"additionalProperties":false},"b":{"type":"object","properties":{"a":{"$ref":"#/$defs/a"}},"required":["a"],"additionalProperties":false}},"type":"object","properties":{"s":{"$ref":"#/$defs/a"}},"required":["s"],"additionalProperties":false}"#;
+    let issues = hosted_issues(mutual, SCHEMA_TARGET_JSON_SCHEMA, SCHEMA_HOST_ANTHROPIC);
+    assert_eq!(issues.len(), 4, "mutual recursion: issues = {:?}", issues);
+    let chain = r#"{"$defs":{"n0":{"type":"object","properties":{"out":{"$ref":"#/$defs/n0"}},"required":["out"],"additionalProperties":false}},"type":"object","properties":{"s":{"$ref":"#/$defs/n0"}},"required":["s"],"additionalProperties":false}"#;
+    let issues = hosted_issues(chain, SCHEMA_TARGET_JSON_SCHEMA, SCHEMA_HOST_ANTHROPIC);
+    assert_eq!(issues.len(), 2, "chain: issues = {:?}", issues);
+}

@@ -25,11 +25,17 @@ macro_rules! converter {
     (@new $name:ident, $face:literal, $provider:ident, $mode:ident, $extra:ident) => {
         struct $name {
             config: $provider::Config,
+            host: std::cell::Cell<bool>,
         }
 
         impl Converter for $name {
             fn face(&self) -> &'static str {
                 $face
+            }
+
+            fn set_vector_tags(&self, tags: &[String]) {
+                self.host
+                    .set(tags.iter().any(|tag| tag == "host-schema-validation"));
             }
 
             fn decode_request_wire(
@@ -88,9 +94,11 @@ macro_rules! converter {
             request: &oxa_ir::Request,
             fallback_name: &str,
         ) -> Result<oxa_vectest::StrictEncode, String> {
+            let mut config = self.config.clone();
+            config.host_schema_validation = self.host.get();
             strict_document($provider::encode_request_json_strict_schema(
                 request,
-                &self.config,
+                &config,
                 fallback_name,
             ))
         }
@@ -124,8 +132,10 @@ impl Converter for Responses {
 
     fn set_vector_tags(&self, tags: &[String]) {
         let official = tags.iter().any(|tag| tag == "official-audio-encode");
+        let host = tags.iter().any(|tag| tag == "host-schema-validation");
         let mut cfg = self.config.clone();
         cfg.official_audio_output = official;
+        cfg.host_schema_validation = host;
         *self.live.borrow_mut() = cfg;
     }
 
@@ -201,8 +211,10 @@ impl Converter for ChatCompletions {
 
     fn set_vector_tags(&self, tags: &[String]) {
         let compat = tags.iter().any(|tag| tag == "gemini-compat-encode");
+        let host = tags.iter().any(|tag| tag == "host-schema-validation");
         let mut cfg = self.config.clone();
         cfg.gemini_compat_output = compat;
+        cfg.host_schema_validation = host;
         *self.live.borrow_mut() = cfg;
     }
 
@@ -297,6 +309,7 @@ fn typed_non_function_strict_is_rejected_by_encoders() {
 fn nonstream_cross_vectors() {
     let anthropic = Anthropic {
         config: anthropic::Config::default(),
+        host: std::cell::Cell::new(false),
     };
     let chatcompletions = ChatCompletions {
         config: chatcompletions::Config::default(),
