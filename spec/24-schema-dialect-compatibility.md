@@ -278,15 +278,16 @@ schema graph: an edge follows a `$ref` whose value is `#` or begins with
 `prefixItems`, `anyOf`, `allOf`, and `oneOf`, and through an object-valued
 `additionalProperties`; all other edges follow those same container
 members. A `$ref` that cannot be resolved participates in no cycle (rule 6
-of its table covers external references). `reachRequired(N)` holds when
-some path from the root to N enters a property `P` through a member of
-`properties` with `P` present in that subschema's `required`; `$ref` and
-container edges do not change the flag. In Table GJ, a `$ref` that
-participates in a cycle with `reachRequired` set is a violation; a cycle
-entered only through non-required properties can be unrolled to a finite
-form and is allowed. Table A reports every subschema on a cycle; Table O
-checks no cycles. A cycle's members are reported once each, at the pointer
-of the subschema carrying the `$ref` member.
+of its table covers external references). `reachRequired(N)` holds when N
+still sits on a cycle after the graph drops every property edge that
+enters a non-required property; reference and container edges are never
+dropped. A cycle that survives the drop cannot be unrolled to a finite
+form. In Table GJ, a `$ref` whose subschema satisfies `reachRequired` is a
+violation; a cycle that keeps a non-required property edge on every
+closure can be unrolled and is allowed. Table A ignores `reachRequired`
+and reports every subschema on a cycle; Table O checks no cycles. A
+cycle's members are reported once each, at the pointer of the subschema
+carrying the `$ref` member.
 
 **N-SC-22 (host loss positions).** A host violation is reported at the
 pointer of the offending member, as N-SC-11 does elsewhere, except:
