@@ -6,7 +6,7 @@ NON-NORMATIVE RESEARCH RECORD.
 
 # Schema 方言兼容：事实核对记录
 
-检索日期：2026-12-08。本文只记录实现 `spec/24` 时依据的公开来源与可复核的事实。摘录经自动化抓取工具取得，个别措辞可能在转述中失真；扩展关键字表之前应回到原文逐条核对。仓库侧对应的规范是 `spec/24-schema-dialect-compatibility.md`，设计决策见 `docs/decisions/schema-dialect.md`。
+检索日期：2026-12-08；2026-12-22 增补 strict 模式清单的原文逐条核对（见 S4、S5 的「2026-12-22 增补」）。本文只记录实现 `spec/24` 时依据的公开来源与可复核的事实。摘录经自动化抓取工具取得，个别措辞可能在转述中失真；扩展关键字表之前应回到原文逐条核对。仓库侧对应的规范是 `spec/24-schema-dialect-compatibility.md`，设计决策见 `docs/decisions/schema-dialect.md`。
 
 ## 1. 结论
 
@@ -61,6 +61,16 @@ NON-NORMATIVE RESEARCH RECORD.
 - "JSON outputs and strict tool use share the listed JSON Schema limitations."
 - `output_config.format` 的示例不带 `name`。
 
+**2026-12-22 增补**（来源：<https://platform.claude.com/docs/en/build-with-claude/structured-outputs/schema-rules>）：
+
+- 支持清单原文逐条核对，与上面记录一致；字符串 `format` 允许值为 `date-time`、`time`、`date`、`duration`、`email`、`hostname`、`uri`、`ipv4`、`ipv6`、`uuid`（含 `uri`）。
+- `pattern` 的正则内容另有限制：不支持组反向引用（`\1`）、先行/后行断言（`(?=...)`、`(?!...))`）、词边界（`\b`、`\B`）、大范围的复杂 `{n,m}` 量词。oxa 不解析正则内容，这类非法性只能由宿主运行时报 400。
+- "Recursive schemas" 明确列在不支持清单（返回 400），与 OpenAI 支持递归形成对照。
+- 同层禁令原文："`anyOf` in the same schema object as keywords such as `type` or `properties` (annotations such as `title` and `description` are fine)"——即 annotation 类成员（`title`、`description`）与 `anyOf` 同层可以。
+- `allOf` 两条例外原文：成员相互冲突（例如不同 `type` 值）不支持；`allOf` 含两个及以上成员且其中之一直接包含 `$ref`、`anyOf` 或 `allOf` 不支持。
+- 数值约束、字符串约束、`minItems` 0/1 之外的数组约束、非 `false` 的 `additionalProperties` 均返回 400。
+- 另有编译复杂度限制（参数总数、grammar 大小、180 秒编译超时）与 24 小时 grammar 缓存；这些是数量与延迟限制，不属于关键字子集，oxa 不校验。
+
 ### S5 OpenAI 结构化输出
 
 - <https://developers.openai.com/api/docs/guides/structured-outputs>
@@ -68,6 +78,19 @@ NON-NORMATIVE RESEARCH RECORD.
 - 严格模式：所有字段必须在 `required` 中，对象须 `additionalProperties: false`，可选值用与 `null` 的联合表示。
 - 不支持：`allOf`、`not`、`dependentRequired`、`dependentSchemas`、`if`、`then`、`else`；微调模型另不支持字符串、数字、数组的若干约束关键字。
 - 嵌套 10 层、5000 个属性等规模限制。
+
+**2026-12-22 增补**（同页现行版本逐条核对）：
+
+- 支持的类型清单原文："string、number、boolean、integer、object、array、enum、anyOf"。`oneOf` 既不在支持清单也不在不支持清单——白名单语义下视为不支持（现行 2024 年版指南曾明说不支持）。
+- 支持的约束原文：字符串 `minLength`、`maxLength`、`pattern`、`format`（允许值 `date-time`、`time`、`date`、`duration`、`email`、`hostname`、`ipv4`、`ipv6`、`uuid`）；数字 `multipleOf`、`maximum`、`exclusiveMaximum`、`minimum`、`exclusiveMinimum`；数组 `minItems`、`maxItems`（无值域限制）。
+- 根规则原文："Root objects must not be `anyOf` and must be an object"——根必须是 `type: "object"`，不能是 `anyOf`；判别联合只能嵌在对象内部。
+- "All fields must be `required`"：对象的每个属性都必须出现在 `required` 中，可选值用 `type` 数组加 `null` 表示；`additionalProperties: false` "must always be set in objects"（缺失同样不被接受）。
+- "`$defs`/definitions are supported"，`$ref` 支持，且 "Recursive schemas are supported"——官方示例含 `"$ref": "#"` 根递归与 `$defs` 自引用（必需属性路径上的环也接受，如 `linked_list` 示例）。
+- `const` 未列入支持清单，但规模限制条款写有 "string values in `enum` and `const` can total up to 120,000 Unicode code points"，说明 API 接受 `const`；按标量 `const` 支持（与 Anthropic 的 const 取值域一致）记入。待实现核对时若有出入再修正。
+- `patternProperties` 只出现在「微调模型额外不支持」清单中，基础模型是否接受无明文；白名单语义下不计入支持表。
+- `description` 在官方示例与 Tips 中广泛使用，视为支持的 annotation；`title`、`default`、`examples` 未出现于该指南，白名单语义下不计入。
+- 另有复杂度限制：5000 属性、10 层嵌套、120,000 码点、1000 个 enum 值——数量限制，不属于关键字子集，oxa 不校验。
+- 指南提供本地 lint 工具（`lint_schema` / `lintSchema`）并要求附带 `job_input_rules.json`；机器可读规则文件本身未能抓取到，若日后取得可据其精化关键字表。
 
 ## 3. 由事实得到的实现决定
 
@@ -80,6 +103,7 @@ NON-NORMATIVE RESEARCH RECORD.
 | 其它 `format` 值、`example`、`propertyOrdering` 报损 | S1 无 JSON Schema 对应物，或语义不同（S1 `propertyOrdering` 影响输出顺序；S4、S5 对 `format` 有各自的强制规则） |
 | JSON Schema 载体的额外结构规则（`$ref` 的兄弟成员、`$defs` 仅限根、`enum` 元素类型）纳入核对 | S2 明文 |
 | 本期不对 OpenAI、Anthropic、Interactions 目标做关键字子集核对，只做 JSON Schema 结构合法性校验 | S4、S5 的清单只覆盖部分宿主，且区分严格与非严格模式；没有完整清单的宿主不能推断 |
+| **2026-12-22**：Level 2 对 `json-schema` 目标脸启用宿主关键字子集校验——OpenAI 两脸按站点 `strict` 标志门控启用 S5 子集，Anthropic 的 `output_config.format` 恒启用 S4 子集、工具仅在 `strict: true` 时启用；Gemini GJ 宿主补「环仅限非必需属性」校验；Interactions 无公开清单，继续不做 | S4/S5 的「2026-12-22 增补」；S2 的 cyclic refs 说明 |
 
 ## 4. 未核实，未进入实现
 
