@@ -1,0 +1,78 @@
+{
+  "name": "cross.nonstream.responses-to-responses-strict-schema-host-refused-partial",
+  "description": "Two strict tools, one clean and one carrying title outside the OpenAI host table, refuse the whole request with a single loss from the offending site only (spec/24 N-SC-10, N-SC-19, N-SC-22).",
+  "spec_version": "0.3.0",
+  "mode": "nonstream",
+  "conversion": "protocol-to-protocol",
+  "source": {
+    "protocol": "responses"
+  },
+  "target": {
+    "protocol": "responses"
+  },
+  "input": {
+    "model": "gpt",
+    "input": "hi",
+    "tools": [
+      {
+        "type": "function",
+        "name": "clean",
+        "strict": true,
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "a": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "a"
+          ],
+          "additionalProperties": false
+        }
+      },
+      {
+        "type": "function",
+        "name": "titled",
+        "strict": true,
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "b": {
+              "type": "string",
+              "title": "B"
+            }
+          },
+          "required": [
+            "b"
+          ],
+          "additionalProperties": false
+        }
+      }
+    ]
+  },
+  "expected_omitted": true,
+  "expected_losses": [
+    {
+      "path": "tools[1].input_schema/properties/b/title",
+      "field": "title",
+      "reason": "unsupported-semantic",
+      "detail": "schema keyword \"title\" is not supported by the target host"
+    }
+  ],
+  "tags": [
+    "cross",
+    "request",
+    "tools",
+    "strict-schema",
+    "host-schema-validation",
+    "loss",
+    "n-sc-18",
+    "n-sc-19",
+    "n-sc-22"
+  ],
+  "provenance": {
+    "doc_url": "https://developers.openai.com/api/docs/guides/structured-outputs",
+    "retrieved": "2026-12-22"
+  }
+}

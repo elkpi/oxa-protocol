@@ -1,0 +1,176 @@
+{
+  "name": "cross.nonstream.anthropic-to-anthropic-strict-schema-host-accepted-format-tool",
+  "description": "The Anthropic host check accepts a format with const, default, pattern, and format uri, and a strict tool with a nullable enum and minItems 1; the request encodes verbatim with no host loss (spec/24 N-SC-18, N-SC-20).",
+  "spec_version": "0.3.0",
+  "mode": "nonstream",
+  "conversion": "protocol-to-protocol",
+  "source": {
+    "protocol": "anthropic"
+  },
+  "target": {
+    "protocol": "anthropic"
+  },
+  "input": {
+    "model": "claude",
+    "max_tokens": 64,
+    "messages": [
+      {
+        "role": "user",
+        "content": "hi"
+      }
+    ],
+    "output_config": {
+      "format": {
+        "type": "json_schema",
+        "schema": {
+          "type": "object",
+          "properties": {
+            "code": {
+              "const": "pii",
+              "description": "marker"
+            },
+            "note": {
+              "type": "string",
+              "default": "n/a"
+            },
+            "re": {
+              "type": "string",
+              "pattern": "^re:",
+              "format": "uri"
+            }
+          },
+          "required": [
+            "code",
+            "note",
+            "re"
+          ],
+          "additionalProperties": false
+        }
+      }
+    },
+    "tools": [
+      {
+        "name": "mark",
+        "description": "tag",
+        "strict": true,
+        "input_schema": {
+          "type": "object",
+          "properties": {
+            "attr": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "enum": [
+                "a",
+                "b",
+                null
+              ]
+            },
+            "ids": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "minItems": 1
+            }
+          },
+          "required": [
+            "attr",
+            "ids"
+          ],
+          "additionalProperties": false
+        }
+      }
+    ]
+  },
+  "expected_output": {
+    "model": "claude",
+    "max_tokens": 64,
+    "messages": [
+      {
+        "role": "user",
+        "content": "hi"
+      }
+    ],
+    "output_config": {
+      "format": {
+        "type": "json_schema",
+        "schema": {
+          "type": "object",
+          "properties": {
+            "code": {
+              "const": "pii",
+              "description": "marker"
+            },
+            "note": {
+              "type": "string",
+              "default": "n/a"
+            },
+            "re": {
+              "type": "string",
+              "pattern": "^re:",
+              "format": "uri"
+            }
+          },
+          "required": [
+            "code",
+            "note",
+            "re"
+          ],
+          "additionalProperties": false
+        }
+      }
+    },
+    "tools": [
+      {
+        "name": "mark",
+        "description": "tag",
+        "strict": true,
+        "input_schema": {
+          "type": "object",
+          "properties": {
+            "attr": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "enum": [
+                "a",
+                "b",
+                null
+              ]
+            },
+            "ids": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "minItems": 1
+            }
+          },
+          "required": [
+            "attr",
+            "ids"
+          ],
+          "additionalProperties": false
+        }
+      }
+    ]
+  },
+  "expected_losses": [],
+  "tags": [
+    "cross",
+    "request",
+    "tools",
+    "response_format",
+    "strict-schema",
+    "host-schema-validation",
+    "n-sc-18",
+    "n-sc-20"
+  ],
+  "provenance": {
+    "doc_url": "https://platform.claude.com/docs/en/build-with-claude/structured-outputs/schema-rules",
+    "retrieved": "2026-12-22"
+  }
+}

@@ -1,0 +1,86 @@
+{
+  "name": "cross.nonstream.gemini-to-gemini-strict-schema-cyclic-required-ref",
+  "description": "A Gemini JSON Schema tool whose cycle is entered through required properties is refused on the default Gemini path with one cyclic-reference loss per subschema on the cycle; no option is involved (spec/24 Table GJ fourth rule, N-SC-21, N-SC-22).",
+  "spec_version": "0.3.0",
+  "mode": "nonstream",
+  "conversion": "protocol-to-protocol",
+  "source": {
+    "protocol": "gemini"
+  },
+  "target": {
+    "protocol": "gemini"
+  },
+  "input": {
+    "contents": [
+      {
+        "role": "user",
+        "parts": [
+          {
+            "text": "hi"
+          }
+        ]
+      }
+    ],
+    "tools": [
+      {
+        "functionDeclarations": [
+          {
+            "name": "g",
+            "parametersJsonSchema": {
+              "$defs": {
+                "node": {
+                  "type": "object",
+                  "properties": {
+                    "next": {
+                      "$ref": "#/$defs/node"
+                    }
+                  },
+                  "required": [
+                    "next"
+                  ]
+                }
+              },
+              "type": "object",
+              "properties": {
+                "start": {
+                  "$ref": "#/$defs/node"
+                }
+              },
+              "required": [
+                "start"
+              ]
+            }
+          }
+        ]
+      }
+    ]
+  },
+  "expected_omitted": true,
+  "expected_losses": [
+    {
+      "path": "tools[0].input_schema/$defs/node",
+      "field": "$ref",
+      "reason": "unsupported-semantic",
+      "detail": "cyclic references are only supported in non-required properties"
+    },
+    {
+      "path": "tools[0].input_schema/properties/next",
+      "field": "$ref",
+      "reason": "unsupported-semantic",
+      "detail": "cyclic references are only supported in non-required properties"
+    }
+  ],
+  "tags": [
+    "cross",
+    "request",
+    "tools",
+    "strict-schema",
+    "loss",
+    "n-sc-21",
+    "n-sc-22"
+  ],
+  "provenance": {
+    "doc_url": "https://raw.githubusercontent.com/googleapis/python-genai/main/google/genai/types.py",
+    "retrieved": "2026-12-22"
+  }
+}

@@ -1,0 +1,94 @@
+{
+  "name": "cross.nonstream.anthropic-to-anthropic-strict-schema-host-gated-tool",
+  "description": "An Anthropic tool without strict keeps only the Table J checks even with the host check enabled: oneOf passes unverified and the request encodes verbatim (spec/24 N-SC-18).",
+  "spec_version": "0.3.0",
+  "mode": "nonstream",
+  "conversion": "protocol-to-protocol",
+  "source": {
+    "protocol": "anthropic"
+  },
+  "target": {
+    "protocol": "anthropic"
+  },
+  "input": {
+    "model": "claude",
+    "max_tokens": 64,
+    "messages": [
+      {
+        "role": "user",
+        "content": "hi"
+      }
+    ],
+    "tools": [
+      {
+        "name": "loose",
+        "input_schema": {
+          "type": "object",
+          "properties": {
+            "v": {
+              "oneOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "number"
+                }
+              ]
+            }
+          },
+          "required": [
+            "v"
+          ],
+          "additionalProperties": false
+        }
+      }
+    ]
+  },
+  "expected_output": {
+    "model": "claude",
+    "max_tokens": 64,
+    "messages": [
+      {
+        "role": "user",
+        "content": "hi"
+      }
+    ],
+    "tools": [
+      {
+        "name": "loose",
+        "input_schema": {
+          "type": "object",
+          "properties": {
+            "v": {
+              "oneOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "number"
+                }
+              ]
+            }
+          },
+          "required": [
+            "v"
+          ],
+          "additionalProperties": false
+        }
+      }
+    ]
+  },
+  "expected_losses": [],
+  "tags": [
+    "cross",
+    "request",
+    "tools",
+    "strict-schema",
+    "host-schema-validation",
+    "n-sc-18"
+  ],
+  "provenance": {
+    "doc_url": "https://platform.claude.com/docs/en/build-with-claude/structured-outputs/schema-rules",
+    "retrieved": "2026-12-22"
+  }
+}
