@@ -27,6 +27,7 @@ import {
   classifyToolCalls,
   planStrictRequest,
   requestSchemaSites,
+  SCHEMA_HOST_OPENAI_STRICT,
   SCHEMA_TARGET_JSON_SCHEMA,
   terminalNotEncodableLoss,
   validateTerminal,
@@ -153,6 +154,9 @@ export interface NonstreamOptions {
   /** Names an anonymous json_schema response format. Only the strict-schema
    * entry point reads it (spec/24 N-SC-17). */
   readonly schemaFallbackName?: string;
+  /** Enables the host keyword-subset check of spec/24 N-SC-18 (Table O on
+   * strict-flagged sites). Off by default. */
+  readonly hostSchemaValidation?: boolean;
   /** spec/19 N-AUD-2: opts request encoding into rendering plain wav/mp3
    * inline audio as the nested input_audio object; default off (inline audio
    * then stays an audio_url data URL). */
@@ -1596,6 +1600,9 @@ export function encodeRequestStrictSchema(
     assertSourceMatches(site.schema);
   const plan = planStrictRequest(request, SCHEMA_TARGET_JSON_SCHEMA, {
     responseFormatNameRequired: true,
+    ...(options.hostSchemaValidation === true
+      ? { hostSchema: SCHEMA_HOST_OPENAI_STRICT }
+      : {}),
     anonymousNameLossDetail: "Responses requires a non-empty schema name",
     ...(options.schemaFallbackName === undefined
       ? {}

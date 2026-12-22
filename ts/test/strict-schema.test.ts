@@ -959,3 +959,181 @@ test("a rewrite keeps a __proto__ property", () => {
   assert.equal(Object.hasOwn(properties, "__proto__"), true);
   assert.deepEqual(Object.keys(properties), ["__proto__", "z"]);
 });
+
+// --- spec/24 §5a: host keyword subsets (N-SC-18..22) ---
+
+function hostedIssues(
+  text: string,
+  target: ir.SchemaTarget,
+  host: string,
+): readonly ir.SchemaIssue[] {
+  const plan = ir.planSchemaHosted(
+    { path: "tools[0].input_schema", schema: schema(text), source: JSON_SCHEMA },
+    target,
+    host as ir.SchemaHost,
+  );
+  return plan.issues;
+}
+
+const OPENAI = ir.SCHEMA_HOST_OPENAI_STRICT;
+const ANTHROPIC_HOST = ir.SCHEMA_HOST_ANTHROPIC;
+
+test("planSchema keeps its signature and matches the hosted variant off", () => {
+  const site = {
+    path: "tools[0].input_schema",
+    schema: schema(
+      `{"type":"object","properties":{"x":{"oneOf":[{"type":"string"}]}},"required":["x"],"additionalProperties":false}`,
+    ),
+    source: JSON_SCHEMA,
+  };
+  const refused = ir.planSchemaHosted(site, ir.SCHEMA_TARGET_JSON_SCHEMA, OPENAI);
+  assert.deepEqual(refused.issues, [
+    { pointer: "/properties/x/oneOf", keyword: "oneOf", detail: `schema keyword "oneOf" is not supported by the target host` },
+  ]);
+  const off = ir.planSchemaHosted(site, ir.SCHEMA_TARGET_JSON_SCHEMA, "");
+  const base = ir.planSchema(site, ir.SCHEMA_TARGET_JSON_SCHEMA);
+  assert.equal(off.issues.length, 0);
+  assert.equal(base.issues.length, 0);
+  assert.deepEqual(off.schema, base.schema);
+});
+
+test("Table O structural rules and value domains (N-SC-19, N-SC-22)", () => {
+  const cases: readonly (readonly [string, ir.SchemaIssue])[] = [
+    ["root array", { pointer: "", keyword: "type", detail: `the schema root must declare type "object"` }],
+    ["missing additionalProperties", { pointer: "", keyword: "additionalProperties", detail: `schema keyword "additionalProperties" must be set to false on objects` }],
+    ["property not in required", { pointer: "/properties/b", keyword: "required", detail: `every property of an object must be listed in "required"` }],
+    ["format outside the domain", { pointer: "/properties/w/format", keyword: "format", detail: `schema keyword "format" has an invalid value` }],
+    ["annotation outside the table", { pointer: "/properties/a/title", keyword: "title", detail: `schema keyword "title" is not supported by the target host` }],
+    ["vendor keyword outside both tables", { pointer: "/properties/a/x-vendor", keyword: "x-vendor", detail: `schema keyword "x-vendor" is not supported by the target host` }],
+  ];
+  const schemas: readonly string[] = [
+    `{"type":"array","items":{"type":"string"}}`,
+    `{"type":"object","properties":{"a":{"type":"string"}},"required":["a"]}`,
+    `{"type":"object","properties":{"a":{"type":"string"},"b":{"type":"number"}},"required":["a"],"additionalProperties":false}`,
+    `{"type":"object","properties":{"w":{"type":"string","format":"int64"}},"required":["w"],"additionalProperties":false}`,
+    `{"type":"object","properties":{"a":{"type":"string","title":"A"}},"required":["a"],"additionalProperties":false}`,
+    `{"type":"object","properties":{"a":{"type":"string","x-vendor":1}},"required":["a"],"additionalProperties":false}`,
+  ];
+  for (const [index, [name, want]] of cases.entries()) {
+    const got = hostedIssues(schemas[index]!, ir.SCHEMA_TARGET_JSON_SCHEMA, OPENAI);
+    assert.deepEqual(got, [want], name);
+  }
+  const pass = hostedIssues(
+    `{"$defs":{"node":{"type":"object","properties":{"value":{"type":"string"},"next":{"anyOf":[{"$ref":"#/$defs/node"},{"type":"null"}]}},"required":["value","next"],"additionalProperties":false}},"type":"object","properties":{"root":{"$ref":"#/$defs/node","description":"root"},"tags":{"type":"array","items":{"type":"string"},"minItems":1,"maxItems":5},"id":{"type":"string","format":"uuid","pattern":"^[a-f0-9-]+$"},"kind":{"const":"pii"}},"required":["root","tags","id","kind"],"additionalProperties":false}`,
+    ir.SCHEMA_TARGET_JSON_SCHEMA, OPENAI,
+  );
+  assert.deepEqual(pass, []);
+});
+
+test("Table A value domains and structural rules (N-SC-20, N-SC-22)", () => {
+  const cases: readonly (readonly [string, ir.SchemaIssue])[] = [
+    ["anyOf beside type", { pointer: "/anyOf", keyword: "anyOf", detail: `schema keyword "anyOf" cannot be combined with constraint keywords` }],
+    ["allOf conflicting types", { pointer: "/properties/u/allOf/1", keyword: "allOf", detail: `schema keyword "allOf" cannot combine schemas with conflicting types` }],
+    ["allOf member holding a ref", { pointer: "/properties/u/allOf/0/$ref", keyword: "$ref", detail: `schema keyword "allOf" cannot contain a member that directly holds "$ref"` }],
+    ["minItems beyond one", { pointer: "/properties/i/minItems", keyword: "minItems", detail: `schema keyword "minItems" has an invalid value` }],
+    ["numeric constraint", { pointer: "/properties/n/minimum", keyword: "minimum", detail: `schema keyword "minimum" is not supported by the target host` }],
+  ];
+  const schemas: readonly string[] = [
+    `{"type":"object","anyOf":[{"type":"object","properties":{"a":{"type":"string"}},"required":["a"],"additionalProperties":false}],"additionalProperties":false}`,
+    `{"type":"object","properties":{"u":{"allOf":[{"type":"string"},{"type":"number"}]}},"required":["u"],"additionalProperties":false}`,
+    `{"type":"object","properties":{"u":{"allOf":[{"$ref":"#/definitions/x"},{"type":"object","properties":{"a":{"type":"string"}},"required":["a"],"additionalProperties":false}]}},"required":["u"],"additionalProperties":false}`,
+    `{"type":"object","properties":{"i":{"type":"array","items":{"type":"string"},"minItems":2}},"required":["i"],"additionalProperties":false}`,
+    `{"type":"object","properties":{"n":{"type":"number","minimum":0}},"required":["n"],"additionalProperties":false}`,
+  ];
+  for (const [index, [name, want]] of cases.entries()) {
+    const got = hostedIssues(schemas[index]!, ir.SCHEMA_TARGET_JSON_SCHEMA, ANTHROPIC_HOST);
+    assert.deepEqual(got, [want], name);
+  }
+  const pass = hostedIssues(
+    `{"type":"object","properties":{"c":{"const":"pii","description":"marker"},"n":{"type":"string","default":"n/a","title":"N"},"r":{"type":"string","pattern":"^re:","format":"uri"},"i":{"type":"array","items":{"type":"string"},"minItems":0}},"required":["c","n","r","i"],"additionalProperties":false}`,
+    ir.SCHEMA_TARGET_JSON_SCHEMA, ANTHROPIC_HOST,
+  );
+  assert.deepEqual(pass, []);
+});
+
+test("Table A refuses every cycle member; the check-off stays clean (N-SC-20 rule 2)", () => {
+  const text = `{"$defs":{"node":{"type":"object","properties":{"next":{"$ref":"#/$defs/node"}},"required":["next"],"additionalProperties":false}},"type":"object","properties":{"start":{"$ref":"#/$defs/node"}},"required":["start"],"additionalProperties":false}`;
+  assert.deepEqual(
+    hostedIssues(text, ir.SCHEMA_TARGET_JSON_SCHEMA, ANTHROPIC_HOST),
+    [
+      { pointer: "/$defs/node", keyword: "$ref", detail: "recursive schemas are not supported by the target host" },
+      { pointer: "/$defs/node/properties/next", keyword: "$ref", detail: "recursive schemas are not supported by the target host" },
+    ],
+  );
+  assert.deepEqual(hostedIssues(text, ir.SCHEMA_TARGET_JSON_SCHEMA, ""), []);
+});
+
+test("Table GJ refuses a required closure and accepts an optional one (N-SC-21)", () => {
+  const required = hostedIssues(
+    `{"$defs":{"node":{"type":"object","properties":{"next":{"$ref":"#/$defs/node"}},"required":["next"]}},"type":"object","properties":{"start":{"$ref":"#/$defs/node"}},"required":["start"]}`,
+    ir.SCHEMA_TARGET_GEMINI, "",
+  );
+  assert.deepEqual(required, [
+    { pointer: "/$defs/node", keyword: "$ref", detail: "cyclic references are only supported in non-required properties" },
+    { pointer: "/$defs/node/properties/next", keyword: "$ref", detail: "cyclic references are only supported in non-required properties" },
+  ]);
+  const optional = ir.planSchemaHosted(
+    { path: "tools[0].input_schema", schema: schema(
+      `{"$defs":{"node":{"type":"object","properties":{"value":{"type":"string"},"next":{"$ref":"#/$defs/node"}},"required":["value"]}},"type":"object","properties":{"start":{"$ref":"#/$defs/node"}},"required":["start"]}`,
+    ), source: JSON_SCHEMA },
+    ir.SCHEMA_TARGET_GEMINI,
+    "",
+  );
+  assert.equal(optional.host, GEMINI_JSON_SCHEMA);
+  assert.deepEqual(optional.issues, []);
+});
+
+test("requestSiteHost gates by the strict flag; Anthropic format is unconditional (N-SC-18)", () => {
+  const strict = { strict: true } as never;
+  const tool = (strictFlag: boolean | undefined) => ({
+    name: "g",
+    ...(strictFlag === undefined ? {} : { strict: strictFlag }),
+    input_schema: schema(
+      `{"type":"object","properties":{"x":{"oneOf":[{"type":"string"}]}},"required":["x"],"additionalProperties":false}`,
+    ),
+  });
+  const chatcompletionsRefusal = chatcompletions.encodeRequestStrictSchema(
+    {
+      model: "m",
+      messages: [{ role: "user", content: [{ type: "text", text: "hi" }] }],
+      tools: [tool(true)],
+    } as never,
+    { hostSchemaValidation: true },
+  );
+  assert.equal(chatcompletionsRefusal.value, null);
+  assert.deepEqual(chatcompletionsRefusal.losses, [
+    { path: "tools[0].input_schema/properties/x/oneOf", field: "oneOf", reason: "unsupported-semantic", detail: `schema keyword "oneOf" is not supported by the target host` },
+  ]);
+  const gated = chatcompletions.encodeRequestStrictSchema(
+    { model: "m", messages: [{ role: "user", content: [{ type: "text", text: "hi" }] }], tools: [tool(undefined)] } as never,
+    { hostSchemaValidation: true },
+  );
+  assert.notEqual(gated.value, null);
+  assert.deepEqual(gated.losses, []);
+  const anthropicRefusal = anthropic.encodeRequestStrictSchema(
+    {
+      model: "m",
+      messages: [{ role: "user", content: [{ type: "text", text: "hi" }] }],
+      params: { response_format: { type: "json_schema", schema: schema(
+        `{"type":"object","anyOf":[{"type":"object","properties":{"a":{"type":"string"}},"required":["a"],"additionalProperties":false}],"additionalProperties":false}`,
+      ) } },
+    } as never,
+    { hostSchemaValidation: true },
+  );
+  assert.equal(anthropicRefusal.value, null);
+  assert.deepEqual(anthropicRefusal.losses, [
+    { path: "params.response_format.schema/anyOf", field: "anyOf", reason: "unsupported-semantic", detail: `schema keyword "anyOf" cannot be combined with constraint keywords` },
+  ]);
+  const anthropicGated = anthropic.encodeRequestStrictSchema(
+    {
+      model: "m",
+      messages: [{ role: "user", content: [{ type: "text", text: "hi" }] }],
+      tools: [tool(undefined)],
+      params: { max_tokens: { kind: "number", token: "64", isInteger: true } },
+    } as never,
+    { hostSchemaValidation: true },
+  );
+  assert.notEqual(anthropicGated.value, null);
+  assert.deepEqual(anthropicGated.losses, []);
+  void strict;
+});

@@ -24,6 +24,7 @@ import {
   classifyToolCalls,
   planStrictRequest,
   requestSchemaSites,
+  SCHEMA_HOST_ANTHROPIC,
   requestSignatureGate,
   requestSignatureRef,
   responseSignatureBindings,
@@ -319,6 +320,9 @@ export interface NonstreamOptions {
 }
 
 export interface AnthropicEncodeOptions extends NonstreamOptions {
+  /** Enables the host keyword-subset check of spec/24 N-SC-18 (Table A on
+   * the format site always and on strict-flagged tools). Off by default. */
+  readonly hostSchemaValidation?: boolean;
   /** Selects checked request encoding with these request-position bindings. */
   readonly signatureBindings?: readonly SignatureBinding[];
 }
@@ -893,6 +897,9 @@ export function encodeRequestStrictSchema(
     assertSourceMatches(site.schema);
   const plan = planStrictRequest(request, SCHEMA_TARGET_JSON_SCHEMA, {
     responseFormatNameRequired: false,
+    ...(options.hostSchemaValidation === true
+      ? { hostSchema: SCHEMA_HOST_ANTHROPIC }
+      : {}),
   });
   if (!plan.request) {
     const { modelMapper: _mapper, ...probeOptions } = options;

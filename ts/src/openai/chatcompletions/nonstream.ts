@@ -26,6 +26,7 @@ import {
   requestSignatureGate,
   requestSignatureRef,
   responseSignatureBindings,
+  SCHEMA_HOST_OPENAI_STRICT,
   SCHEMA_TARGET_JSON_SCHEMA,
   terminalNotEncodableLoss,
   validateTerminal,
@@ -87,6 +88,9 @@ export interface NonstreamOptions {
   /** Names an anonymous json_schema response format. Only the strict-schema
    * entry point reads it (spec/24 N-SC-17). */
   readonly schemaFallbackName?: string;
+  /** Enables the host keyword-subset check of spec/24 N-SC-18 (Table O on
+   * strict-flagged sites). Off by default. */
+  readonly hostSchemaValidation?: boolean;
   /** Declares the protocol of the compatibility channel's tool signatures. */
   readonly expectedSignatureOrigin?: SignatureOrigin;
 }
@@ -747,6 +751,9 @@ export function encodeRequestStrictSchema(
     ...(options.schemaFallbackName === undefined
       ? {}
       : { schemaFallbackName: options.schemaFallbackName }),
+    ...(options.hostSchemaValidation === true
+      ? { hostSchema: SCHEMA_HOST_OPENAI_STRICT }
+      : {}),
   });
   if (!plan.request) {
     const { modelMapper: _mapper, ...probeOptions } = options;

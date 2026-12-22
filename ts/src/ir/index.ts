@@ -38,6 +38,10 @@ export {
   type SchemaTarget,
   type StrictOptions,
   type StrictRequestPlan,
+  SCHEMA_HOST_ANTHROPIC,
+  type SchemaHost,
+  SCHEMA_HOST_OPENAI_STRICT,
+  planSchemaHosted,
 } from "./schema-dialect.js";
 export {
   SignatureCollector,
