@@ -12,14 +12,18 @@ import (
 // points (spec/24). A tag prefixed with TagSchemaFallbackName carries the
 // caller-supplied fallback name of an anonymous response format.
 const (
-	TagStrictSchema       = "strict-schema"
-	TagSchemaFallbackName = "schema-fallback-name:"
+	TagStrictSchema         = "strict-schema"
+	TagSchemaFallbackName   = "schema-fallback-name:"
+	TagHostSchemaValidation = "host-schema-validation"
 )
 
 // StrictSchemaOptions carries the caller-supplied options of one
 // strict-schema request encode (spec/24 N-SC-15).
 type StrictSchemaOptions struct {
 	SchemaFallbackName string
+	// HostSchemaValidation enables the host check of spec/24 N-SC-18;
+	// the target face fixes the profile.
+	HostSchemaValidation bool
 }
 
 // StrictRequestEncoder is an optional test-adapter capability: the face's
@@ -46,6 +50,9 @@ func strictSchemaOptions(tags []string) StrictSchemaOptions {
 	for _, tag := range tags {
 		if strings.HasPrefix(tag, TagSchemaFallbackName) {
 			opts.SchemaFallbackName = strings.TrimPrefix(tag, TagSchemaFallbackName)
+		}
+		if tag == TagHostSchemaValidation {
+			opts.HostSchemaValidation = true
 		}
 	}
 	return opts

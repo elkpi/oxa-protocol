@@ -33,7 +33,7 @@ func EncodeRequestStrictSchema(req *ir.Request, opts ...Option) (*Request, []ir.
 	if _, _, err := EncodeRequest(req, opts...); err != nil {
 		return nil, nil, err
 	}
-	plan, err := planStrictSchema(req)
+	plan, err := planStrictSchema(req, opts...)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -49,7 +49,7 @@ func EncodeRequestJSONStrictSchema(req *ir.Request, opts ...Option) ([]byte, []i
 	if _, _, err := EncodeRequest(req, opts...); err != nil {
 		return nil, nil, err
 	}
-	plan, err := planStrictSchema(req)
+	plan, err := planStrictSchema(req, opts...)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -70,11 +70,15 @@ func EncodeRequestJSONStrictSchema(req *ir.Request, opts ...Option) ([]byte, []i
 // planStrictSchema plans the schemas of req for the JSON Schema target. The
 // request to encode is plan.Request: it carries the rewritten schemas, and the
 // JSON encoder must splice those back in, not the caller's text.
-func planStrictSchema(req *ir.Request) (ir.StrictRequestPlan, error) {
+func planStrictSchema(req *ir.Request, opts ...Option) (ir.StrictRequestPlan, error) {
 	if req == nil {
 		return ir.StrictRequestPlan{}, fmt.Errorf("anthropic: nil request")
 	}
-	plan, err := ir.PlanStrictRequest(req, ir.SchemaTargetJSONSchema, ir.StrictOptions{})
+	host := ""
+	if newOptions(opts...).hostSchemaValidation {
+		host = ir.SchemaHostAnthropic
+	}
+	plan, err := ir.PlanStrictRequest(req, ir.SchemaTargetJSONSchema, ir.StrictOptions{HostSchema: host})
 	if err != nil {
 		return ir.StrictRequestPlan{}, fmt.Errorf("anthropic: %w", err)
 	}

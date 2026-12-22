@@ -134,8 +134,17 @@ func ValidateSchemaFallbackName(name string) error {
 }
 
 // PlanSchema prepares one site for a target (spec/24 §7). The error reports
-// a structural error of N-SC-12; violations come back in Issues.
+// a structural error of N-SC-12; violations come back in Issues. The host
+// check of N-SC-18 is off.
 func PlanSchema(site SchemaSite, target string) (SchemaPlan, error) {
+	return PlanSchemaHosted(site, target, "")
+}
+
+// PlanSchemaHosted is PlanSchema with the host check of N-SC-18: host is
+// "" for off, or a SchemaHost profile value checked against the gated
+// sites of a json-schema target. The Gemini target ignores host except
+// for the default cycle rule of N-SC-21, which both entries apply.
+func PlanSchemaHosted(site SchemaSite, target string, host string) (SchemaPlan, error) {
 	root, text, err := parseSchemaRoot(site.Schema)
 	if err != nil {
 		return SchemaPlan{}, err
@@ -144,8 +153,11 @@ func PlanSchema(site SchemaSite, target string) (SchemaPlan, error) {
 	switch target {
 	case SchemaTargetJSONSchema:
 		// N-SC-8: rewrite a Gemini source, then check Table J.
-		planner := &schemaPlanner{dialect: SchemaDialectJSONSchema, rewrite: geminiSource}
+		planner := &schemaPlanner{dialect: SchemaDialectJSONSchema, rewrite: geminiSource, host: host}
 		planner.walk(root, "", true)
+		if host == SchemaHostAnthropic {
+			planner.issues = append(planner.issues, checkRefCycles(root, false)...)
+		}
 		if len(planner.issues) != 0 {
 			return SchemaPlan{Issues: planner.issues}, nil
 		}
@@ -157,6 +169,8 @@ func PlanSchema(site SchemaSite, target string) (SchemaPlan, error) {
 		}
 		preferred := &schemaPlanner{dialect: SchemaDialectGeminiJSONSchema, rules: true}
 		preferred.walk(root, "", true)
+		// N-SC-21: the Table GJ cycle rule is part of the default check.
+		preferred.issues = append(preferred.issues, checkRefCycles(root, true)...)
 		if len(preferred.issues) == 0 {
 			return SchemaPlan{Host: SchemaDialectGeminiJSONSchema, Schema: text}, nil
 		}
@@ -184,6 +198,10 @@ type StrictOptions struct {
 	// anonymous response format. Empty selects
 	// AnonymousResponseFormatLossDetail.
 	AnonymousNameLossDetail string
+	// HostSchema enables the host check of N-SC-18: SchemaHostOpenAIStrict
+	// or SchemaHostAnthropic on the face that fixes that profile. Empty,
+	// the default, changes nothing above.
+	HostSchema string
 }
 
 // AnonymousResponseFormatLossDetail is the default detail of the loss that
@@ -218,7 +236,8 @@ func PlanStrictRequest(req *Request, target string, opts StrictOptions) (StrictR
 	var losses []Loss
 	changed := false
 	for i, site := range sites {
-		plan, err := PlanSchema(site, target)
+		hostCheck := requestSiteHost(req, site, target, opts.HostSchema)
+		plan, err := PlanSchemaHosted(site, target, hostCheck)
 		if err != nil {
 			return StrictRequestPlan{}, fmt.Errorf("%s: %w", site.Path, err)
 		}
@@ -318,4 +337,30 @@ func (p StrictRequestPlan) ToolHost(index int) string {
 // schema, or "" when the request carries none.
 func (p StrictRequestPlan) ResponseFormatHost() string {
 	return p.responseHost
+}
+
+// requestSiteHost applies the gate of N-SC-18 to one site: an OpenAI
+// profile checks a site only when its strict flag is true, and the
+// Anthropic profile checks the response-format site unconditionally and a
+// tool only when its strict flag is true. A site that fails the gate,
+// a Gemini target, and an empty profile all keep the check off.
+func requestSiteHost(req *Request, site SchemaSite, target, profile string) string {
+	if target != SchemaTargetJSONSchema || profile == "" {
+		return ""
+	}
+	if site.Path == "params.response_format.schema" {
+		if profile == SchemaHostAnthropic {
+			return profile
+		}
+		if format := req.Params.ResponseFormat; format != nil && format.Strict != nil && *format.Strict {
+			return profile
+		}
+		return ""
+	}
+	if tool, ok := toolSiteIndex(site.Path); ok && tool < len(req.Tools) {
+		if strict := req.Tools[tool].Strict; strict != nil && *strict {
+			return profile
+		}
+	}
+	return ""
 }

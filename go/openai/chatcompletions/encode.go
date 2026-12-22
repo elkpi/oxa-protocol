@@ -368,6 +368,7 @@ func EncodeRequestStrictSchema(req *ir.Request, opts ...Option) (*Request, []ir.
 		ResponseFormatNameRequired: true,
 		SchemaFallbackName:         newOptions(opts...).schemaFallbackName,
 		AnonymousNameLossDetail:    "Chat Completions requires a non-empty schema name",
+		HostSchema:                 hostSchemaValue(opts),
 	})
 	if err != nil {
 		return nil, nil, fmt.Errorf("chatcompletions: %w", err)
@@ -484,4 +485,13 @@ func EncodeResponse(resp *ir.Response, opts ...Option) (*Response, []ir.Loss, er
 		}},
 		Usage: usage,
 	}, losses, nil
+}
+
+// hostSchemaValue maps the caller option to the host profile of spec/24
+// N-SC-18: the OpenAI faces check Table O.
+func hostSchemaValue(opts []Option) string {
+	if newOptions(opts...).hostSchemaValidation {
+		return ir.SchemaHostOpenAIStrict
+	}
+	return ""
 }

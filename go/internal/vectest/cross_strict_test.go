@@ -31,6 +31,9 @@ func (c *crossChatCompletions) EncodeRequestIRStrictSchema(req *ir.Request, opts
 	if opts.SchemaFallbackName != "" {
 		options = append(options, chatcompletions.WithSchemaFallbackName(opts.SchemaFallbackName))
 	}
+	if opts.HostSchemaValidation {
+		options = append(options, chatcompletions.WithHostSchemaValidation())
+	}
 	if c.geminiCompat {
 		options = append(options, chatcompletions.WithGeminiCompatOutput())
 	}
@@ -50,6 +53,9 @@ func (c *crossResponses) EncodeRequestIRStrictSchema(req *ir.Request, opts Stric
 	if opts.SchemaFallbackName != "" {
 		options = append(options, responses.WithSchemaFallbackName(opts.SchemaFallbackName))
 	}
+	if opts.HostSchemaValidation {
+		options = append(options, responses.WithHostSchemaValidation())
+	}
 	out, losses, err := responses.EncodeRequestStrictSchema(req, options...)
 	if err != nil {
 		return nil, nil, false, err
@@ -61,8 +67,12 @@ func (c *crossResponses) EncodeRequestIRStrictSchema(req *ir.Request, opts Stric
 	return raw, losses, false, err
 }
 
-func (crossAnthropic) EncodeRequestIRStrictSchema(req *ir.Request, _ StrictSchemaOptions) (json.RawMessage, []ir.Loss, bool, error) {
-	return strictEncode(messages.EncodeRequestJSONStrictSchema(req))
+func (crossAnthropic) EncodeRequestIRStrictSchema(req *ir.Request, opts StrictSchemaOptions) (json.RawMessage, []ir.Loss, bool, error) {
+	var options []messages.Option
+	if opts.HostSchemaValidation {
+		options = append(options, messages.WithHostSchemaValidation())
+	}
+	return strictEncode(messages.EncodeRequestJSONStrictSchema(req, options...))
 }
 
 func (crossGemini) EncodeRequestIRStrictSchema(req *ir.Request, _ StrictSchemaOptions) (json.RawMessage, []ir.Loss, bool, error) {

@@ -8,6 +8,8 @@ import "github.com/elkpi/oxa-protocol/go/v4/modelmap"
 // spec/03 s2).
 type options struct {
 	models modelmap.Table
+	// hostSchemaValidation enables the host check of spec/24 N-SC-18.
+	hostSchemaValidation bool
 	// schemaFallbackName names an anonymous response format. Only the
 	// strict-schema entry point reads it (spec/24 N-SC-17).
 	schemaFallbackName string
@@ -66,6 +68,13 @@ func WithOfficialAudioOutput() Option {
 	return func(o *options) {
 		o.officialAudioOutput = true
 	}
+}
+
+// WithHostSchemaValidation enables the host keyword-subset check of
+// spec/24 N-SC-18 on the strict-schema encoder. It checks a site only
+// where its own strict flag is true and is off by default.
+func WithHostSchemaValidation() Option {
+	return func(o *options) { o.hostSchemaValidation = true }
 }
 
 func newOptions(opts ...Option) *options {
