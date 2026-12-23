@@ -88,6 +88,11 @@ class TestPlanSchemaHostedOpenAI(unittest.TestCase):
                 '{"type":"object","properties":{"a":{"type":"string","x-vendor":1}},"required":["a"],"additionalProperties":false}',
                 issue("/properties/a/x-vendor", "x-vendor", 'schema keyword "x-vendor" is not supported by the target host'),
             ),
+            (
+                "external ref",
+                '{"type":"object","properties":{"x":{"$ref":"https://example.invalid/schema.json"}},"required":["x"],"additionalProperties":false}',
+                issue("/properties/x/$ref", "$ref", 'schema keyword "$ref" must be an internal reference'),
+            ),
         ]
         for name, schema, want in cases:
             got = hosted_issues(schema, SCHEMA_TARGET_JSON_SCHEMA, SCHEMA_HOST_OPENAI_STRICT)
@@ -127,6 +132,11 @@ class TestPlanSchemaHostedAnthropic(unittest.TestCase):
                 "numeric constraint",
                 '{"type":"object","properties":{"n":{"type":"number","minimum":0}},"required":["n"],"additionalProperties":false}',
                 issue("/properties/n/minimum", "minimum", 'schema keyword "minimum" is not supported by the target host'),
+            ),
+            (
+                "external ref",
+                '{"type":"object","properties":{"x":{"$ref":"https://example.invalid/schema.json"}},"required":["x"],"additionalProperties":false}',
+                issue("/properties/x/$ref", "$ref", 'schema keyword "$ref" must be an internal reference'),
             ),
         ]
         for name, schema, want in cases:
