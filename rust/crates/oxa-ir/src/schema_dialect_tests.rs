@@ -971,6 +971,15 @@ fn plan_schema_hosted_openai_structure() {
                 r#"schema keyword "x-vendor" is not supported by the target host"#,
             ),
         ),
+        (
+            "external ref",
+            r#"{"type":"object","properties":{"x":{"$ref":"https://example.invalid/schema.json"}},"required":["x"],"additionalProperties":false}"#,
+            issue(
+                "/properties/x/$ref",
+                "$ref",
+                r#"schema keyword "$ref" must be an internal reference"#,
+            ),
+        ),
     ];
     for (name, schema, want) in &cases {
         let issues = hosted_issues(schema, SCHEMA_TARGET_JSON_SCHEMA, SCHEMA_HOST_OPENAI_STRICT);
@@ -1032,6 +1041,15 @@ fn plan_schema_hosted_anthropic() {
                 "/properties/n/minimum",
                 "minimum",
                 r#"schema keyword "minimum" is not supported by the target host"#,
+            ),
+        ),
+        (
+            "external ref",
+            r#"{"type":"object","properties":{"x":{"$ref":"https://example.invalid/schema.json"}},"required":["x"],"additionalProperties":false}"#,
+            issue(
+                "/properties/x/$ref",
+                "$ref",
+                r#"schema keyword "$ref" must be an internal reference"#,
             ),
         ),
     ];

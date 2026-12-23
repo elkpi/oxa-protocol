@@ -39,6 +39,7 @@ const HOST_ADDITIONAL_PROPERTIES_DETAIL: &str =
     "schema keyword \"additionalProperties\" must be set to false on objects";
 const HOST_REQUIRED_DETAIL: &str = "every property of an object must be listed in \"required\"";
 const HOST_RECURSIVE_DETAIL: &str = "recursive schemas are not supported by the target host";
+const HOST_REF_INTERNAL_DETAIL: &str = "schema keyword \"$ref\" must be an internal reference";
 const CYCLIC_REQUIRED_DETAIL: &str =
     "cyclic references are only supported in non-required properties";
 const ANY_OF_SIBLING_DETAIL: &str =
@@ -1491,6 +1492,17 @@ impl Planner {
             return; // reported by the whitelist branch in walk
         }
         match keyword {
+            "$ref" => {
+                if let Node::Scalar {
+                    text,
+                    kind: ScalarKind::String,
+                    ..
+                } = value
+                    && !text.starts_with('#')
+                {
+                    self.issue(at, keyword, HOST_REF_INTERNAL_DETAIL.to_string());
+                }
+            }
             "format" => {
                 let bad = !matches!(
                     value.scalar(),
