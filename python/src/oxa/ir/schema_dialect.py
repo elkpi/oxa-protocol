@@ -609,7 +609,9 @@ def plan_schema_hosted(site: SchemaSite, target: str, host: str) -> SchemaPlan:
     """Prepares one site for a target with the host profile of N-SC-18:
     host is "" for off, or a profile value checked against the gated sites
     of a json-schema target. The Gemini target ignores host except for the
-    default cycle rule of N-SC-21, which both entries apply."""
+    default cycle rule of N-SC-21, which both entries apply. Number tokens
+    come from a RawJSONObject's source text; a plain dict has only its parsed
+    values."""
     if not isinstance(site.schema, dict):
         raise ValueError("ir: schema must be a JSON object")
     raw = getattr(site.schema, "raw", None)
@@ -914,65 +916,61 @@ def _cycle_node_ids(root: dict[str, Any], required_only: bool) -> set[int]:
     """Returns the ids of the subschemas on a reference cycle (N-SC-21).
     Table GJ passes required_only=True to drop every property edge entering a
     non-required property; Table A analyzes the full graph."""
-    nodes: dict[int, dict[str, Any]] = {}
+    edges: dict[int, list[tuple[int, bool, bool]]] = {}
     order: list[int] = []
 
-    def visit(obj: dict[str, Any], pointer: str) -> int:
+    def visit(obj: dict[str, Any]) -> int:
         node_id = id(obj)
-        if node_id in nodes:
+        if node_id in edges:
             return node_id
         order.append(node_id)
-        nodes[node_id] = {"pointer": pointer, "obj": obj, "edges": []}
+        edges[node_id] = []
         required = set()
         req_list = obj.get("required")
         if isinstance(req_list, list):
             required.update(item for item in req_list if isinstance(item, str))
         for keyword, value in obj.items():
-            at = f"{pointer}/{_escape_pointer(keyword)}"
             if keyword == "$ref":
                 if isinstance(value, str):
                     target = _decode_ref_target(root, value)
                     if target is not None:
-                        nodes[node_id]["edges"].append({"to": target, "property": False, "required": False})
+                        edges[node_id].append((id(target), False, False))
             elif keyword == "properties":
                 if isinstance(value, dict):
                     for name, child in value.items():
                         if isinstance(child, dict):
-                            nodes[node_id]["edges"].append(
-                                {"to": child, "property": True, "required": name in required}
-                            )
-                            visit(child, f"{at}/{_escape_pointer(name)}")
+                            edges[node_id].append((id(child), True, name in required))
+                            visit(child)
             elif keyword in ("$defs", "definitions", "patternProperties", "dependentSchemas"):
                 if isinstance(value, dict):
-                    for name, child in value.items():
+                    for child in value.values():
                         if isinstance(child, dict):
-                            nodes[node_id]["edges"].append({"to": child, "property": False, "required": False})
-                            visit(child, f"{at}/{_escape_pointer(name)}")
+                            edges[node_id].append((id(child), False, False))
+                            visit(child)
             elif keyword in (
                 "items", "contains", "propertyNames", "unevaluatedItems",
                 "unevaluatedProperties", "not", "if", "then", "else",
                 "contentSchema", "additionalProperties",
             ):
                 if isinstance(value, dict):
-                    nodes[node_id]["edges"].append({"to": value, "property": False, "required": False})
-                    visit(value, at)
+                    edges[node_id].append((id(value), False, False))
+                    visit(value)
             elif keyword in ("prefixItems", "anyOf", "allOf", "oneOf"):
                 if isinstance(value, list):
-                    for index_, item in enumerate(value):
+                    for item in value:
                         if isinstance(item, dict):
-                            nodes[node_id]["edges"].append({"to": item, "property": False, "required": False})
-                            visit(item, f"{at}/{index_}")
+                            edges[node_id].append((id(item), False, False))
+                            visit(item)
         return node_id
 
-    visit(root, "")
+    visit(root)
     # Strongly connected components (iterative Tarjan) over id keys.
     positions = {node_id: index for index, node_id in enumerate(order)}
     adjacency: list[list[int]] = [[] for _ in order]
     for node_index, node_id in enumerate(order):
-        for edge in nodes[node_id]["edges"]:
-            if required_only and edge["property"] and not edge["required"]:
+        for target_id, property_edge, required_edge in edges[node_id]:
+            if required_only and property_edge and not required_edge:
                 continue
-            target_id = id(edge["to"])
             if target_id in positions:
                 adjacency[node_index].append(positions[target_id])
     count = len(order)
