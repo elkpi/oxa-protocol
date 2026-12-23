@@ -275,17 +275,24 @@ def encode_request_strict_schema(
     req: Request,
     table: Table | None = None,
     schema_fallback_name: str = "",
+    host_schema_validation: bool = False,
     *,
     official_audio_output: bool = False,
 ) -> tuple[dict[str, Any] | None, list[Loss]]:
     """encode_request with strict schema handling (spec/24 N-SC-2)."""
-    from oxa.ir.schema_dialect import StrictOptions, plan_strict_request, SCHEMA_TARGET_JSON_SCHEMA
+    from oxa.ir.schema_dialect import (
+        SCHEMA_HOST_OPENAI_STRICT,
+        SCHEMA_TARGET_JSON_SCHEMA,
+        StrictOptions,
+        plan_strict_request,
+    )
 
     encode_request(req, table, official_audio_output=official_audio_output)
     plan = plan_strict_request(req, SCHEMA_TARGET_JSON_SCHEMA, StrictOptions(
         response_format_name_required=True,
         schema_fallback_name=schema_fallback_name,
         anonymous_name_loss_detail="Responses requires a non-empty schema name",
+        host_schema=SCHEMA_HOST_OPENAI_STRICT if host_schema_validation else "",
     ))
     if plan.request is None:
         return None, list(plan.losses)
@@ -296,6 +303,7 @@ def encode_request_json_strict_schema(
     req: Request,
     table: Table | None = None,
     schema_fallback_name: str = "",
+    host_schema_validation: bool = False,
     *,
     official_audio_output: bool = False,
 ) -> tuple[str | None, list[Loss]]:
@@ -307,7 +315,8 @@ def encode_request_json_strict_schema(
     from oxa.ir.schema_dialect import StrictOptions, plan_strict_request, SCHEMA_TARGET_JSON_SCHEMA
 
     wire, losses = encode_request_strict_schema(
-        req, table, schema_fallback_name, official_audio_output=official_audio_output
+        req, table, schema_fallback_name, host_schema_validation,
+        official_audio_output=official_audio_output
     )
     if wire is None:
         return None, losses
@@ -337,6 +346,7 @@ def encode_request(
     *,
     strict_schema: bool = False,
     schema_fallback_name: str = "",
+    host_schema_validation: bool = False,
 ) -> tuple[dict[str, Any] | None, list[Loss]]:
     """Converts an IR request to a Responses wire request (IR → face).
 
@@ -349,7 +359,11 @@ def encode_request(
     """
     if strict_schema:
         return encode_request_strict_schema(
-            req, table, schema_fallback_name, official_audio_output=official_audio_output
+            req,
+            table,
+            schema_fallback_name,
+            host_schema_validation,
+            official_audio_output=official_audio_output,
         )
     from oxa.ir.codec import validate_tool_availability
     validate_tool_availability(req)

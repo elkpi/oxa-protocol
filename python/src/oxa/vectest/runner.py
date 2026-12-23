@@ -27,11 +27,15 @@ from oxa.vectest.load import Vector
 
 
 def _strict_kwargs(vector: Vector) -> dict[str, Any]:
-    """The strict-schema options a vector's tags carry (spec/24 N-SC-16)."""
+    """The strict-schema options a vector's tags carry (spec/24 N-SC-16,
+    N-SC-18)."""
+    kwargs: dict[str, Any] = {}
     for tag in vector.tags:
         if tag.startswith("schema-fallback-name:"):
-            return {"schema_fallback_name": tag[len("schema-fallback-name:"):]}
-    return {}
+            kwargs["schema_fallback_name"] = tag[len("schema-fallback-name:"):]
+        if tag == "host-schema-validation":
+            kwargs["host_schema_validation"] = True
+    return kwargs
 
 
 # Encode options implied by a vector's tags, keyed to the target protocol each

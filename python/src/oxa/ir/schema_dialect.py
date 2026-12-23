@@ -268,6 +268,7 @@ class _Planner:
     rewrite: bool = False
     upper: bool = False
     rules: bool = False
+    host: str = ""
     issues: list[SchemaIssue] = field(default_factory=list)
     edits: list[_Edit] = field(default_factory=list)
     source: RawDocument | None = None
@@ -289,6 +290,97 @@ class _Planner:
 
     def _issue(self, path: SchemaPath, keyword: str, detail: str) -> None:
         self.issues.append(SchemaIssue(pointer=_pointer(path), keyword=keyword, detail=detail))
+
+    def _host_member(self, keyword: str, value: Any, at: SchemaPath) -> None:
+        if keyword not in _HOST_TABLES[self.host]:
+            return  # reported by the whitelist branch in walk
+        if keyword == "format":
+            if not (isinstance(value, str) and value in _HOST_FORMAT_VALUES[self.host]):
+                self._issue(at, keyword, _invalid_value(keyword))
+        elif keyword == "minItems":
+            if self.host == SCHEMA_HOST_ANTHROPIC and not (
+                _is_number(value) and value in (0, 1)
+            ):
+                self._issue(at, keyword, _invalid_value(keyword))
+        elif keyword == "enum":
+            if self.host == SCHEMA_HOST_ANTHROPIC and isinstance(value, list):
+                if not all(_host_scalar_enum(item) for item in value):
+                    self._issue(at, keyword, _invalid_value(keyword))
+        elif keyword == "const":
+            if self.host == SCHEMA_HOST_ANTHROPIC and not _host_scalar_enum(value):
+                self._issue(at, keyword, _invalid_value(keyword))
+        elif keyword == "additionalProperties":
+            if value is not False:
+                self._issue(at, keyword, _invalid_value(keyword))
+
+    def _host_structural(self, obj: dict[str, Any], path: SchemaPath, at_root: bool) -> None:
+        if self.host == SCHEMA_HOST_ANTHROPIC:
+            # Rule 3: one loss for the combination, at the anyOf member
+            # position (N-SC-22).
+            if "anyOf" in obj:
+                for keyword in obj:
+                    if keyword != "anyOf" and keyword in _HOST_ANY_OF_SIBLINGS:
+                        self._issue(path + ("anyOf",), "anyOf", _ANY_OF_SIBLING_DETAIL)
+                        break
+            # Rules 4 and 5: allOf composition, on two or more members.
+            all_of = obj.get("allOf")
+            if isinstance(all_of, list) and len(all_of) >= 2:
+                members = [item if isinstance(item, dict) else None for item in all_of]
+                for mi, member in enumerate(members):
+                    if member is None:
+                        continue
+                    # Rule 5: a member directly carrying a composition keyword.
+                    for nested in ("$ref", "anyOf", "allOf"):
+                        if nested in member:
+                            self._issue(
+                                path + ("allOf", str(mi), nested),
+                                nested,
+                                _all_of_nested_detail(nested),
+                            )
+                    # Rule 4: directly declared types disjoint from an earlier
+                    # member's, reported once at the later member.
+                    types = _host_type_set(member)
+                    if types:
+                        for earlier in members[:mi]:
+                            if earlier is None:
+                                continue
+                            other = _host_type_set(earlier)
+                            if not other:
+                                continue
+                            if other.isdisjoint(types):
+                                self._issue(
+                                    path + ("allOf", str(mi)),
+                                    "allOf",
+                                    _ALL_OF_CONFLICT_DETAIL,
+                                )
+                                break
+        # Rules on every object schema: an explicit additionalProperties:
+        # false (Table O rule 2, Table A rule 1) and, on OpenAI, every
+        # property in required (Table O rule 3).
+        if _host_is_object_schema(obj):
+            if "additionalProperties" not in obj:
+                self._issue(path, "additionalProperties", _HOST_ADDITIONAL_PROPERTIES_DETAIL)
+            if self.host == SCHEMA_HOST_OPENAI_STRICT:
+                required = set()
+                req_list = obj.get("required")
+                if isinstance(req_list, list):
+                    required.update(item for item in req_list if isinstance(item, str))
+                properties = obj.get("properties")
+                if isinstance(properties, dict):
+                    for name in properties:
+                        if name not in required:
+                            self._issue(
+                                path + ("properties", name),
+                                "required",
+                                _HOST_REQUIRED_DETAIL,
+                            )
+        # Table O rule 1: the root is a single-type object and not an anyOf.
+        if at_root and self.host == SCHEMA_HOST_OPENAI_STRICT:
+            root_object = obj.get("type") == "object"
+            if "anyOf" in obj:
+                root_object = False
+            if not root_object:
+                self._issue(path, "type", _HOST_ROOT_DETAIL)
 
     def walk(self, obj: dict[str, Any], path: SchemaPath, depth: int) -> None:
         if depth > SCHEMA_MAX_DEPTH:
@@ -366,10 +458,31 @@ class _Planner:
                     self.edits.append(_Edit(at, int(value)))
                     continue
             shape = _shape_table(self.dialect).get(keyword)
+            host_allowed = not self.host or keyword in _HOST_TABLES[self.host]
             if shape is None:
-                self._issue(at, keyword, _no_equivalent(keyword))
-                continue
+                if self.host:
+                    # A keyword neither table knows is reported in the host's
+                    # own wording, unless Table A rule 3 covers it beside an
+                    # anyOf (the structural pass reports that combination).
+                    if keyword not in _HOST_ANY_OF_SIBLINGS or "anyOf" not in obj:
+                        self._issue(at, keyword, _host_no_equivalent(keyword))
+                        continue
+                else:
+                    self._issue(at, keyword, _no_equivalent(keyword))
+                    continue
+            elif not host_allowed:
+                # In Table J but outside the host table (N-SC-19/20): refused
+                # here, except a constraint keyword beside an anyOf, which the
+                # structural pass reports once as rule 3 (N-SC-22) and whose
+                # subschemas keep their own Table J checks.
+                if keyword not in _HOST_ANY_OF_SIBLINGS or "anyOf" not in obj:
+                    self._issue(at, keyword, _host_no_equivalent(keyword))
+                    continue
+            elif self.host:
+                self._host_member(keyword, value, at)
             children.extend(self._check_shape(value, shape, at, keyword, depth))
+        if self.host:
+            self._host_structural(obj, path, at_root)
         if drop_format:
             self.edits.append(_Edit(path + ("format",), remove=True))
         if drop_nullable:
@@ -599,8 +712,17 @@ def _container_depth(value: Any, depth: int) -> None:
 
 
 def plan_schema(site: SchemaSite, target: str) -> SchemaPlan:
-    """Prepares one site for a target (spec/24 §7). Raises ValueError on a
-    structural error of N-SC-12; violations come back in issues."""
+    """Prepares one site for a target with the host check of N-SC-18 off
+    (spec/24 §7). Raises ValueError on a structural error of N-SC-12;
+    violations come back in issues."""
+    return plan_schema_hosted(site, target, "")
+
+
+def plan_schema_hosted(site: SchemaSite, target: str, host: str) -> SchemaPlan:
+    """Prepares one site for a target with the host profile of N-SC-18:
+    host is "" for off, or a profile value checked against the gated sites
+    of a json-schema target. The Gemini target ignores host except for the
+    default cycle rule of N-SC-21, which both entries apply."""
     if not isinstance(site.schema, dict):
         raise ValueError("ir: schema must be a JSON object")
     raw = getattr(site.schema, "raw", None)
@@ -610,10 +732,15 @@ def plan_schema(site: SchemaSite, target: str) -> SchemaPlan:
     _container_depth(site.schema, 1)
     gemini_source = site.source == SCHEMA_DIALECT_GEMINI_SCHEMA
     if target == SCHEMA_TARGET_JSON_SCHEMA:
-        planner = _Planner(SCHEMA_DIALECT_JSON_SCHEMA, rewrite=gemini_source, source=source)
+        planner = _Planner(
+            SCHEMA_DIALECT_JSON_SCHEMA, rewrite=gemini_source, host=host, source=source
+        )
         planner.walk(site.schema, (), 1)
-        if planner.issues:
-            return SchemaPlan(host="", schema=None, issues=tuple(planner.issues))
+        issues = list(planner.issues)
+        if host == SCHEMA_HOST_ANTHROPIC:
+            issues.extend(_check_ref_cycles(site.schema, required_only=False))
+        if issues:
+            return SchemaPlan(host="", schema=None, issues=tuple(issues))
         return SchemaPlan(
             host=SCHEMA_DIALECT_JSON_SCHEMA,
             schema=_rewritten(site.schema, planner),
@@ -624,6 +751,8 @@ def plan_schema(site: SchemaSite, target: str) -> SchemaPlan:
             return SchemaPlan(host=SCHEMA_DIALECT_GEMINI_SCHEMA, schema=site.schema, issues=())
         preferred = _Planner(SCHEMA_DIALECT_GEMINI_JSON_SCHEMA, rules=True, source=source)
         preferred.walk(site.schema, (), 1)
+        # N-SC-21: the Table GJ cycle rule is part of the default check.
+        preferred.issues.extend(_check_ref_cycles(site.schema, required_only=True))
         if not preferred.issues:
             return SchemaPlan(host=SCHEMA_DIALECT_GEMINI_JSON_SCHEMA, schema=site.schema, issues=())
         fallback = _Planner(SCHEMA_DIALECT_GEMINI_SCHEMA, upper=True, source=source)
@@ -636,6 +765,276 @@ def plan_schema(site: SchemaSite, target: str) -> SchemaPlan:
             )
         return SchemaPlan(host="", schema=None, issues=_common_issues(preferred.issues, fallback.issues))
     raise ValueError(f'ir: unsupported schema target "{target}"')
+
+
+# --- spec/24 §5a: host keyword subsets (N-SC-18..22) ---
+
+SCHEMA_HOST_OPENAI_STRICT = "openai-strict"
+SCHEMA_HOST_ANTHROPIC = "anthropic"
+
+_HOST_ROOT_DETAIL = 'the schema root must declare type "object"'
+_HOST_ADDITIONAL_PROPERTIES_DETAIL = (
+    'schema keyword "additionalProperties" must be set to false on objects'
+)
+_HOST_REQUIRED_DETAIL = 'every property of an object must be listed in "required"'
+_HOST_RECURSIVE_DETAIL = "recursive schemas are not supported by the target host"
+_CYCLIC_REQUIRED_DETAIL = "cyclic references are only supported in non-required properties"
+_ANY_OF_SIBLING_DETAIL = 'schema keyword "anyOf" cannot be combined with constraint keywords'
+_ALL_OF_CONFLICT_DETAIL = 'schema keyword "allOf" cannot combine schemas with conflicting types'
+
+
+def _host_no_equivalent(keyword: str) -> str:
+    return f'schema keyword "{keyword}" is not supported by the target host'
+
+
+def _all_of_nested_detail(keyword: str) -> str:
+    return (
+        f'schema keyword "allOf" cannot contain a member that directly holds "{keyword}"'
+    )
+
+
+_HOST_FORMAT_VALUES = {
+    SCHEMA_HOST_OPENAI_STRICT: {
+        "date-time", "time", "date", "duration", "email", "hostname", "ipv4",
+        "ipv6", "uuid",
+    },
+    SCHEMA_HOST_ANTHROPIC: {
+        "date-time", "time", "date", "duration", "email", "hostname", "uri",
+        "ipv4", "ipv6", "uuid",
+    },
+}
+
+_HOST_TABLES = {
+    SCHEMA_HOST_OPENAI_STRICT: {
+        "$ref", "$defs", "definitions", "properties", "required",
+        "additionalProperties", "anyOf", "enum", "const", "minLength",
+        "maxLength", "pattern", "format", "multipleOf", "maximum", "minimum",
+        "exclusiveMaximum", "exclusiveMinimum", "minItems", "maxItems", "items",
+        "description", "type",
+    },
+    SCHEMA_HOST_ANTHROPIC: {
+        "$ref", "$defs", "definitions", "properties", "required",
+        "additionalProperties", "anyOf", "allOf", "enum", "const", "pattern",
+        "format", "items", "minItems", "title", "description", "default", "type",
+    },
+}
+
+_HOST_ANY_OF_SIBLINGS = {
+    "type", "properties", "additionalProperties", "required", "items", "enum",
+    "const", "multipleOf", "maximum", "minimum", "exclusiveMaximum",
+    "exclusiveMinimum", "maxLength", "minLength", "pattern", "minItems",
+    "maxItems", "allOf", "oneOf", "not", "if", "then", "else",
+}
+
+
+def _host_scalar_enum(value: Any) -> bool:
+    if isinstance(value, bool) or value is None or isinstance(value, str):
+        return True
+    return _is_number(value)
+
+
+def _host_is_object_schema(obj: dict[str, Any]) -> bool:
+    declared = obj.get("type")
+    if declared is None:
+        return "properties" in obj
+    if isinstance(declared, str):
+        return declared == "object"
+    if isinstance(declared, list):
+        return any(item == "object" for item in declared)
+    return False
+
+
+def _host_type_set(obj: dict[str, Any]) -> set[str] | None:
+    declared = obj.get("type")
+    if declared is None:
+        return None
+    names: set[str] = set()
+    if isinstance(declared, str):
+        names.add(declared)
+    elif isinstance(declared, list):
+        names.update(item for item in declared if isinstance(item, str))
+    return names
+
+
+def _check_ref_cycles(root: dict[str, Any], required_only: bool) -> list[SchemaIssue]:
+    """Reports one ``$ref`` issue per subschema on a cycle, in pre-order
+    (N-SC-21, N-SC-22). Table GJ drops every property edge entering a
+    non-required property before the analysis; Table A analyzes the full
+    graph."""
+    nodes: dict[int, dict[str, Any]] = {}
+    order: list[int] = []
+
+    def visit(obj: dict[str, Any], pointer: str) -> int:
+        node_id = id(obj)
+        if node_id in nodes:
+            return node_id
+        order.append(node_id)
+        nodes[node_id] = {"pointer": pointer, "obj": obj, "edges": []}
+        required = set()
+        req_list = obj.get("required")
+        if isinstance(req_list, list):
+            required.update(item for item in req_list if isinstance(item, str))
+        for keyword, value in obj.items():
+            at = f"{pointer}/{_escape_pointer(keyword)}"
+            if keyword == "$ref":
+                if isinstance(value, str):
+                    target = _decode_ref_target(root, value)
+                    if target is not None:
+                        nodes[node_id]["edges"].append({"to": target, "property": False, "required": False})
+            elif keyword == "properties":
+                if isinstance(value, dict):
+                    for name, child in value.items():
+                        if isinstance(child, dict):
+                            nodes[node_id]["edges"].append(
+                                {"to": child, "property": True, "required": name in required}
+                            )
+                            visit(child, f"{at}/{_escape_pointer(name)}")
+            elif keyword in ("$defs", "definitions", "patternProperties", "dependentSchemas"):
+                if isinstance(value, dict):
+                    for name, child in value.items():
+                        if isinstance(child, dict):
+                            nodes[node_id]["edges"].append({"to": child, "property": False, "required": False})
+                            visit(child, f"{at}/{_escape_pointer(name)}")
+            elif keyword in (
+                "items", "contains", "propertyNames", "unevaluatedItems",
+                "unevaluatedProperties", "not", "if", "then", "else",
+                "contentSchema", "additionalProperties",
+            ):
+                if isinstance(value, dict):
+                    nodes[node_id]["edges"].append({"to": value, "property": False, "required": False})
+                    visit(value, at)
+            elif keyword in ("prefixItems", "anyOf", "allOf", "oneOf"):
+                if isinstance(value, list):
+                    for index_, item in enumerate(value):
+                        if isinstance(item, dict):
+                            nodes[node_id]["edges"].append({"to": item, "property": False, "required": False})
+                            visit(item, f"{at}/{index_}")
+        return node_id
+
+    visit(root, "")
+    # Strongly connected components (iterative Tarjan) over id keys.
+    positions = {node_id: index for index, node_id in enumerate(order)}
+    adjacency: list[list[int]] = [[] for _ in order]
+    for node_index, node_id in enumerate(order):
+        for edge in nodes[node_id]["edges"]:
+            if required_only and edge["property"] and not edge["required"]:
+                continue
+            target_id = id(edge["to"])
+            if target_id in positions:
+                adjacency[node_index].append(positions[target_id])
+    count = len(order)
+    num = [-1] * count
+    low = [-1] * count
+    on_stack = [False] * count
+    stack: list[int] = []
+    on_cycle: set[int] = set()
+    counter = 0
+    frames: list[tuple[int, int]] = []
+    for start in range(count):
+        if num[start] != -1:
+            continue
+        frames.append((start, 0))
+        while frames:
+            node_index, next_index = frames[-1]
+            successors = adjacency[node_index]
+            if next_index == 0 and num[node_index] == -1:
+                num[node_index] = counter
+                low[node_index] = counter
+                counter += 1
+                stack.append(node_index)
+                on_stack[node_index] = True
+            if next_index < len(successors):
+                successor = successors[next_index]
+                frames[-1] = (node_index, next_index + 1)
+                if num[successor] == -1:
+                    frames.append((successor, 0))
+                elif on_stack[successor] and num[successor] < low[node_index]:
+                    low[node_index] = num[successor]
+                continue
+            frames.pop()
+            if low[node_index] == num[node_index]:
+                component = []
+                while stack:
+                    top = stack.pop()
+                    on_stack[top] = False
+                    component.append(top)
+                    if top == node_index:
+                        break
+                if len(component) >= 2:
+                    on_cycle.update(component)
+            if frames:
+                parent = frames[-1][0]
+                if low[node_index] < low[parent]:
+                    low[parent] = low[node_index]
+    issues = []
+    for index, node_id in enumerate(order):
+        if index in on_cycle:
+            issues.append(
+                SchemaIssue(
+                    pointer=nodes[node_id]["pointer"],
+                    keyword="$ref",
+                    detail=_CYCLIC_REQUIRED_DETAIL if required_only else _HOST_RECURSIVE_DETAIL,
+                )
+            )
+    return issues
+
+
+def _decode_ref_target(root: dict[str, Any], reference: str) -> dict[str, Any] | None:
+    """Resolves the internal reference of N-SC-21: "#" or "#/segments" over
+    the member names of properties, $defs, and definitions, over the element
+    indexes of items, prefixItems, anyOf, allOf, and oneOf, and through an
+    object-valued additionalProperties."""
+    if reference == "#":
+        return root
+    if not reference.startswith("#/"):
+        return None
+    current: dict[str, Any] = root
+    in_group = False
+    segments = reference[2:].split("/")
+    index = 0
+    while index < len(segments):
+        raw_segment = segments[index]
+        segment = raw_segment.replace("~1", "/").replace("~0", "~")
+        index += 1
+        if in_group:
+            child = current.get(segment)
+            if not isinstance(child, dict):
+                return None
+            current = child
+            in_group = False
+            continue
+        if segment in ("prefixItems", "anyOf", "allOf", "oneOf"):
+            array = current.get(segment)
+            if not isinstance(array, list) or index >= len(segments):
+                return None
+            position_raw = segments[index].replace("~1", "/").replace("~0", "~")
+            index += 1
+            try:
+                position = int(position_raw)
+            except ValueError:
+                return None
+            if position < 0 or position >= len(array):
+                return None
+            child = array[position]
+            if not isinstance(child, dict):
+                return None
+            current = child
+            continue
+        if segment in ("properties", "$defs", "definitions"):
+            group = current.get(segment)
+            if not isinstance(group, dict):
+                return None
+            current = group
+            in_group = True
+            continue
+        if segment in ("items", "additionalProperties"):
+            child = current.get(segment)
+            if not isinstance(child, dict):
+                return None
+            current = child
+            continue
+        return None
+    return None if in_group else current
 
 
 def _rewritten(schema: dict[str, Any], planner: _Planner) -> dict[str, Any]:
@@ -689,6 +1088,7 @@ class StrictOptions:
     response_format_name_required: bool
     schema_fallback_name: str = ""
     anonymous_name_loss_detail: str = ""
+    host_schema: str = ""
 
 
 @dataclass(frozen=True)
@@ -744,6 +1144,32 @@ def response_format_host(plan: StrictRequestPlan) -> str:
     return plan.response_host
 
 
+def _request_site_host(req: Request, site: SchemaSite, target: str, profile: str) -> str:
+    """Applies the gate of N-SC-18 to one site: an OpenAI profile checks a
+    site only when its strict flag is true; the Anthropic profile checks the
+    response-format site unconditionally and a tool only under strict. A site
+    that fails the gate, a Gemini target, and an empty profile all keep the
+    check off."""
+    if target != SCHEMA_TARGET_JSON_SCHEMA or not profile:
+        return ""
+    if profile not in (SCHEMA_HOST_OPENAI_STRICT, SCHEMA_HOST_ANTHROPIC):
+        return ""
+    if site.path == "params.response_format.schema":
+        if profile == SCHEMA_HOST_ANTHROPIC:
+            return profile
+        response_format = req.params.response_format if req.params else None
+        if isinstance(response_format, ResponseFormatJsonSchema) and response_format.strict is True:
+            return profile
+        return ""
+    match = re.fullmatch(r"tools\[(\d+)\]\.input_schema", site.path)
+    if match:
+        tools = req.tools or []
+        index = int(match.group(1))
+        if index < len(tools) and tools[index].strict is True:
+            return profile
+    return ""
+
+
 def plan_strict_request(req: Request, target: str, options: StrictOptions) -> StrictRequestPlan:
     """Plans every schema site of a request (spec/24 §7, §12). Raises
     ValueError on a structural error or a malformed fallback name."""
@@ -755,7 +1181,9 @@ def plan_strict_request(req: Request, target: str, options: StrictOptions) -> St
     request = req
     changed = False
     for site in sites:
-        result = plan_schema(site, target)
+        result = plan_schema_hosted(
+            site, target, _request_site_host(req, site, target, options.host_schema)
+        )
         planned.append(result)
         if result.issues:
             losses.extend(schema_loss(site.path, issue) for issue in result.issues)
