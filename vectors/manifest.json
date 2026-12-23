@@ -3377,6 +3377,21 @@
       "sha256": "06b0ea22cea119dec1f4140fbd1e9c977481445be695cedde76eb77d97a04762"
     },
     {
+      "name": "cross.nonstream.anthropic-to-anthropic-strict-schema-host-refused-external-ref",
+      "file": "cross/nonstream/anthropic-to-anthropic-strict-schema-host-refused-external-ref.json",
+      "tags": [
+        "cross",
+        "request",
+        "tools",
+        "strict-schema",
+        "host-schema-validation",
+        "loss",
+        "n-sc-20",
+        "n-sc-22"
+      ],
+      "sha256": "dac224a8558c97ad2f3e7f1094b87aed5d5dc16369542b2d4eedf79b728b59fd"
+    },
+    {
       "name": "cross.nonstream.anthropic-to-anthropic-strict-schema-host-refused-format",
       "file": "cross/nonstream/anthropic-to-anthropic-strict-schema-host-refused-format.json",
       "tags": [
@@ -5951,6 +5966,22 @@
         "n-sc-22"
       ],
       "sha256": "f865b73815719fc5e2c2fe1aaa6d3c7e87bd86679ddb0d417df4bf432c829ea3"
+    },
+    {
+      "name": "cross.nonstream.responses-to-chatcompletions-strict-schema-host-refused-external-ref",
+      "file": "cross/nonstream/responses-to-chatcompletions-strict-schema-host-refused-external-ref.json",
+      "tags": [
+        "cross",
+        "request",
+        "tools",
+        "strict-schema",
+        "host-schema-validation",
+        "loss",
+        "n-sc-19",
+        "n-sc-20",
+        "n-sc-22"
+      ],
+      "sha256": "edf96e89116944147469f4c54f8f02dff614a1076611fbccd9428d7091acad1d"
     },
     {
       "name": "cross.nonstream.responses-to-chatcompletions-strict-schema-host-refused-tool",
