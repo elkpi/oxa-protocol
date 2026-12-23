@@ -1132,7 +1132,7 @@ fn plan_strict_request_host_gate() {
             format!(r#""strict":{format_strict},"#)
         };
         let json = format!(
-            r#"{{"model":"m","tools":[{{"name":"gated",{tool_member}"input_schema":{one_of}}}],"params":{{"response_format":{{"type":"json_schema","name":"answer",{format_member}"schema":{format_schema}}}}}}}"#
+            r#"{{"model":"m","messages":[],"tools":[{{"name":"gated",{tool_member}"input_schema":{one_of}}}],"params":{{"response_format":{{"type":"json_schema","name":"answer",{format_member}"schema":{format_schema}}}}}}}"#
         );
         serde_json::from_str::<Request>(&json).expect("request json")
     };

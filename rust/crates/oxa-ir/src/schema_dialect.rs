@@ -1387,7 +1387,10 @@ impl Planner {
                     // anyOf, which the structural pass reports once as rule 3
                     // (N-SC-22) and whose subschemas keep their own Table J
                     // checks.
-                    if !(host_any_of_sibling(keyword) && member_index(members, "anyOf").is_some()) {
+                    if self.host != SCHEMA_HOST_ANTHROPIC
+                        || !host_any_of_sibling(keyword)
+                        || member_index(members, "anyOf").is_none()
+                    {
                         self.issue(&at, keyword, host_no_equivalent(keyword));
                         continue;
                     }
@@ -1398,7 +1401,10 @@ impl Planner {
             } else if self.host.is_empty() {
                 self.issue(&at, keyword, no_equivalent(keyword));
                 continue;
-            } else if !(host_any_of_sibling(keyword) && member_index(members, "anyOf").is_some()) {
+            } else if self.host != SCHEMA_HOST_ANTHROPIC
+                || !host_any_of_sibling(keyword)
+                || member_index(members, "anyOf").is_none()
+            {
                 // A keyword neither table knows is reported in the host's own
                 // wording, unless Table A rule 3 covers it beside an anyOf.
                 self.issue(&at, keyword, host_no_equivalent(keyword));
