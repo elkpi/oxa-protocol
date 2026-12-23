@@ -1,0 +1,91 @@
+{
+  "name": "cross.nonstream.responses-to-responses-strict-schema-host-refused-mixed-sites",
+  "description": "Sites are planned independently: a clean-planning tool reports its host oneOf loss while a response format that fails planning reports only its planning loss (spec/24 N-SC-18, N-SC-11).",
+  "spec_version": "0.3.0",
+  "mode": "nonstream",
+  "conversion": "protocol-to-protocol",
+  "source": {
+    "protocol": "responses"
+  },
+  "target": {
+    "protocol": "responses"
+  },
+  "input": {
+    "model": "gpt",
+    "input": "hi",
+    "tools": [
+      {
+        "type": "function",
+        "name": "f",
+        "strict": true,
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "x": {
+              "oneOf": [
+                {
+                  "type": "string"
+                }
+              ]
+            }
+          },
+          "required": [
+            "x"
+          ],
+          "additionalProperties": false
+        }
+      }
+    ],
+    "text": {
+      "format": {
+        "type": "json_schema",
+        "name": "answer",
+        "strict": true,
+        "schema": {
+          "type": "object",
+          "properties": {
+            "a": {
+              "type": "string",
+              "title": "A"
+            }
+          },
+          "required": [
+            "a"
+          ],
+          "additionalProperties": false,
+          "x-vendor": 1
+        }
+      }
+    }
+  },
+  "expected_omitted": true,
+  "expected_losses": [
+    {
+      "path": "tools[0].input_schema/properties/x/oneOf",
+      "field": "oneOf",
+      "reason": "unsupported-semantic",
+      "detail": "schema keyword \"oneOf\" is not supported by the target host"
+    },
+    {
+      "path": "params.response_format.schema/x-vendor",
+      "field": "x-vendor",
+      "reason": "unsupported-semantic",
+      "detail": "schema keyword \"x-vendor\" has no verified equivalent on the target schema dialect"
+    }
+  ],
+  "tags": [
+    "cross",
+    "request",
+    "tools",
+    "response_format",
+    "strict-schema",
+    "host-schema-validation",
+    "loss",
+    "n-sc-11",
+    "n-sc-18"
+  ],
+  "provenance": {
+    "doc_url": "https://developers.openai.com/api/docs/guides/structured-outputs",
+    "retrieved": "2026-12-22"
+  }
+}

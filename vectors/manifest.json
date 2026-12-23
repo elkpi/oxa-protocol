@@ -6143,11 +6143,12 @@
         "strict-schema",
         "host-schema-validation",
         "loss",
+        "n-sc-18",
         "n-sc-19",
         "n-sc-20",
         "n-sc-22"
       ],
-      "sha256": "edf96e89116944147469f4c54f8f02dff614a1076611fbccd9428d7091acad1d"
+      "sha256": "a98691d8ba934c6ab5d6ff186c270186da75d6dbfe5c1b80ddf2486705adbc56"
     },
     {
       "name": "cross.nonstream.responses-to-chatcompletions-strict-schema-host-refused-tool",
@@ -6584,6 +6585,22 @@
         "n-sc-18"
       ],
       "sha256": "f71646ca0ef4f59776845b0fd09fad08dabbe98cdef7f50244859a703f6cccad"
+    },
+    {
+      "name": "cross.nonstream.responses-to-responses-strict-schema-host-refused-mixed-sites",
+      "file": "cross/nonstream/responses-to-responses-strict-schema-host-refused-mixed-sites.json",
+      "tags": [
+        "cross",
+        "request",
+        "tools",
+        "response_format",
+        "strict-schema",
+        "host-schema-validation",
+        "loss",
+        "n-sc-11",
+        "n-sc-18"
+      ],
+      "sha256": "e2b115048172e519c21346c50138c9704e561094de244952f28ed1038650c695"
     },
     {
       "name": "cross.nonstream.responses-to-responses-strict-schema-host-refused-nested-outside-keyword",

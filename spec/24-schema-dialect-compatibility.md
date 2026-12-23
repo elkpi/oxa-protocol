@@ -193,8 +193,8 @@ default and changes nothing above. With the check enabled and a
 `json-schema` target, each site is additionally checked against the face's
 profile table (N-SC-19 or N-SC-20) after the planning of §7 found no
 violation for that site. If the planning of §7 reports any violation for a
-site, that site's host check is not run and only that site's planning
-violations are returned; other sites are planned and checked independently.
+site, that site's host check is not run and that site contributes only its
+own planning violations; other sites are planned and checked independently.
 When the host check runs, it sees the schema after the equivalence rewrites
 of §6. The check walks every schema object in pre-order, including
 subschemas under keywords the host table rejects; a rejected keyword's loss
@@ -316,8 +316,11 @@ pointer of the offending member, as N-SC-11 does elsewhere, except:
   at the pointer of the subschema on the cycle, with keyword `$ref`.
 
 Each loss at a subschema is emitted in the order of its schema members;
-node-level structural losses and cycle-member losses follow that
-subschema's member losses and precede the losses of its subschema
+node-level structural losses follow them, checking Table A rule 3, then each
+`allOf` member's rule 5 keywords followed by its rule 4 conflict, then the
+missing `additionalProperties` check, then Table O missing `required` names
+in property order, then the Table O root check. Cycle-member losses follow
+the structural losses, and both precede the losses of its subschema
 children. Table A rule 5 reports directly held `$ref`, `anyOf`, and
 `allOf` keywords in their document order.
 
@@ -454,7 +457,8 @@ whitespace inside its outer braces. This applies independently to each site,
 even when another site is rewritten. The input is never modified in place.
 
 **N-SC-14.** Strict-schema encoding verifies the schema language and, for a
-`gemini` target, the Table GJ cycle rule of N-SC-21. When the caller enables
+`gemini` target whose source is not `gemini-schema`, the Table GJ cycle rule
+of N-SC-21. When the caller enables
 the host check (N-SC-18), it additionally verifies the published keyword
 subsets of N-SC-19, N-SC-20, and the Table A cycle rule of N-SC-21 for the
 gated sites. It does not verify, and MUST NOT be read as a promise of:

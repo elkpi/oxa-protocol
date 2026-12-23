@@ -20,7 +20,7 @@ NON-NORMATIVE DESIGN DECISION RECORD.
 - 三个保守默认（白名单语义：未核实即拒）：OpenAI 表收录标量 `enum`/`const`（依据指南规模限制条款明文提及 enum/const 字符串，尽管支持清单未列复合值）；OpenAI 根要求显式 `type: "object"`；Anthropic `allOf` 类型冲突只比较直接成员声明的 `type` 集合，不跨 `$ref` 展开。关键字表可在 minor 版本增长（§13）。
 - 放弃方案：全局硬开关对所有站点一刀切校验（会拦下非严格模式合法 schema）；推迟 GJ 循环引用到下一轮（N-SC-14 继续留洞，必需环在宿主端必然失败仍漏检）。
 - 规范落点：`spec/24`（§5a、N-SC-18–22、§8 detail 表、§10 N-SC-14 改写、§11 选项、§13 兼容性）。选项命名：Go `WithHostSchemaValidation`、TS `hostSchemaValidation`、Rust `host_schema_validation`、Python `host_schema_validation`、C++ `Options.host_schema_validation`；vector tag `host-schema-validation`。
-- 验证与发布：29 个带 `host-schema-validation` 标签的 golden vectors（Level 2 合计新增 32 条向量，suite 1118；`docs/research/schema-dialect.md` 2026-12-22 增补为事实依据）；默认入口与关闭选项时 bit-for-bit 不变；GJ 循环引用规则属默认校验收紧，按 §13 minor 条款记录于 spec changelog。
+- 验证与发布：30 个带 `host-schema-validation` 标签的 golden vectors（Level 2 合计新增 33 条向量，suite 1119；`docs/research/schema-dialect.md` 2026-12-22 增补为事实依据）；默认入口与关闭选项时 bit-for-bit 不变；GJ 循环引用规则属默认校验收紧，按 §13 minor 条款记录于 spec changelog。
 
 ### 严格 schema 方言兼容（v3.8 P0 / spec/24）
 

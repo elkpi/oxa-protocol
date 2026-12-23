@@ -91,6 +91,7 @@ NON-NORMATIVE RESEARCH RECORD.
 - `description` 在官方示例与 Tips 中广泛使用，视为支持的 annotation；`title`、`default`、`examples` 未出现于该指南，白名单语义下不计入。
 - 另有复杂度限制：5000 属性、10 层嵌套、120,000 码点、1000 个 enum 值——数量限制，不属于关键字子集，oxa 不校验。
 - 指南提供本地 lint 工具（`lint_schema` / `lintSchema`）并要求附带 `job_input_rules.json`；机器可读规则文件本身未能抓取到，若日后取得可据其精化关键字表。
+- 该指南仅说明 `$ref`/`$defs` 受支持且示例为文档内引用，未单列外部 `$ref` 的限制；N-SC-20 rule 6 的外部 `$ref` 拒绝原文证据来自本文件 S4 的 Anthropic schema-rules，oxa 按该规则将其同时应用于 Table O 与 Table A。
 
 ## 3. 由事实得到的实现决定
 
