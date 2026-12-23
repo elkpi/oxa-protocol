@@ -32,8 +32,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   rule 3 also treats `$ref` as a constraint sibling; Table A `minItems` is
   judged by numeric value; cycle and nested `allOf` losses follow document
   order.
-  32 new golden vectors for the host-check work (16 in PR #126, 16 in the
-  follow-up; suite 1118). Interactions stays unverified.
+  33 new golden vectors for the host-check work (16 in PR #126, 17 in the
+  follow-up; suite 1119). Interactions stays unverified.
   Specified in PR #126 and PR #128.
 
 - Gemini grounding web citations (spec/01 §4.3, spec/11 N-R-25,
