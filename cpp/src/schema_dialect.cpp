@@ -400,7 +400,10 @@ void collect_host_children(const json::Value& value, Shape shape, const std::str
 
 void HostValidator::walk(const json::Value& node, const std::string& pointer, bool at_root) {
     if (!node.is_object()) return;
-    const auto keys = json::detail::ordered_keys(node);
+    std::vector<std::string> keys;
+    for (const std::string& keyword : json::detail::ordered_keys(node)) {
+        if (node.find(keyword) != nullptr) keys.push_back(keyword);
+    }
     std::vector<std::string> property_keys;
     if (const json::Value* properties = node.find("properties");
         properties != nullptr && properties->is_object())
@@ -487,6 +490,7 @@ void HostValidator::host_structural(const json::Value& node, const std::string& 
                 if (!member.is_object()) continue;
                 // Rule 5: directly held composition keywords in document order.
                 for (const std::string& keyword : json::detail::ordered_keys(member)) {
+                    if (member.find(keyword) == nullptr) continue;
                     if (keyword == "$ref" || keyword == "anyOf" || keyword == "allOf") {
                         issue(pointer + "/allOf/" + std::to_string(mi) + "/" + keyword, keyword,
                               all_of_nested_detail(keyword));

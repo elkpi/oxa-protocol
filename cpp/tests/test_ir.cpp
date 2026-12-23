@@ -750,6 +750,12 @@ void schema_host_tests() {
             {"external ref",
              R"({"type":"object","properties":{"x":{"$ref":"https://example.invalid/schema.json"}},"required":["x"],"additionalProperties":false})",
              issue("/properties/x/$ref", "$ref", "schema keyword \"$ref\" must be an internal reference")},
+            {"root type array",
+             R"({"type":["object"],"properties":{"a":{"type":"string"}},"required":["a"],"additionalProperties":false})",
+             issue("", "type", "the schema root must declare type \"object\"")},
+            {"additionalProperties true",
+             R"({"type":"object","properties":{"a":{"type":"string"}},"required":["a"],"additionalProperties":true})",
+             issue("/additionalProperties", "additionalProperties", "schema keyword \"additionalProperties\" has an invalid value")},
         };
         for (const Case& test : cases) {
             auto issues = hosted(test.schema, "json-schema", "openai-strict");
@@ -809,6 +815,37 @@ void schema_host_tests() {
         auto raw_numbers = plan_schema_hosted(raw_site, "json-schema", "anthropic");
         CHECK_MSG(raw_numbers.ok(), "planner must not raise");
         CHECK_MSG(raw_numbers.value().issues.empty(), "raw numeric enum/const values are accepted");
+        auto raw_openai = plan_schema_hosted(raw_site, "json-schema", "openai-strict");
+        CHECK_MSG(raw_openai.ok(), "planner must not raise");
+        CHECK_MSG(raw_openai.value().issues.empty(), "raw numeric enum/const values are accepted on Table O");
+        auto raw_issues = [](const std::string& schema, const char* host) {
+            auto parsed = oxa::json::parse_lossless(schema);
+            CHECK_MSG(parsed.ok(), "raw schema must parse");
+            SchemaSite site;
+            site.path = "tools[0].input_schema";
+            site.schema = std::move(parsed).value();
+            site.source = "json-schema";
+            auto planned = plan_schema_hosted(site, "json-schema", host);
+            CHECK_MSG(planned.ok(), "planner must not raise");
+            return planned.value().issues;
+        };
+        for (const char* token : {"0", "0.0", "1", "1.0", "-0", "-0.0", "1.00"}) {
+            auto issues = raw_issues(
+                std::string(R"({"type":"object","properties":{"i":{"type":"array","items":{"type":"string"},"minItems":)") +
+                    token + R"(}},"required":["i"],"additionalProperties":false})",
+                "anthropic");
+            CHECK_MSG(issues.empty(), std::string("minItems token accepted: ") + token);
+        }
+        for (const char* token : {"2", "2.0", "1.5", "1e0", "0e0"}) {
+            auto issues = raw_issues(
+                std::string(R"({"type":"object","properties":{"i":{"type":"array","items":{"type":"string"},"minItems":)") +
+                    token + R"(}},"required":["i"],"additionalProperties":false})",
+                "anthropic");
+            CHECK_MSG(
+                issues == std::vector<SchemaIssue>{issue(
+                              "/properties/i/minItems", "minItems", "schema keyword \"minItems\" has an invalid value")},
+                std::string("minItems token rejected: ") + token);
+        }
     }
     {
         auto issues = hosted(
@@ -905,6 +942,17 @@ void schema_host_tests() {
             R"({"type":"OBJECT","properties":{"u":{"allOf":[{"type":"STRING","nullable":true},{"type":"NULL"}]}},"required":["u"],"additionalProperties":false})",
             "anthropic");
         CHECK_MSG(all_of.empty(), "allOf conflict uses the rewritten types");
+        auto format_enum = gemini_issues(
+            R"({"type":"OBJECT","properties":{"x":{"type":"STRING","format":"enum","enum":["a"]}},"required":["x"],"additionalProperties":false})",
+            "anthropic");
+        CHECK_MSG(format_enum.empty(), "R3 drops format enum before the host check");
+        for (const char* min_items : {"\"0\"", "\"1\""}) {
+            auto accepted = gemini_issues(
+                (std::string(R"({"type":"OBJECT","properties":{"x":{"type":"ARRAY","items":{"type":"STRING"},"minItems":)") +
+                 min_items + R"(}},"required":["x"],"additionalProperties":false})").c_str(),
+                "anthropic");
+            CHECK_MSG(accepted.empty(), std::string("R4 rewritten minItems passes: ") + min_items);
+        }
     }
     {
         auto cycle = hosted(
@@ -927,6 +975,20 @@ void schema_host_tests() {
                   "schema keyword \"allOf\" cannot contain a member that directly holds \"$ref\""),
         };
         CHECK_MSG(nested == nested_want, "rule 5 nested keywords follow document order");
+        auto cycle_node = hosted(
+            R"({"$defs":{"node":{"type":"object","properties":{"next":{"$ref":"#/$defs/node"}},"required":["next"],"minLength":1}},"type":"object","properties":{"start":{"$ref":"#/$defs/node"}},"required":["start"],"additionalProperties":false})",
+            "json-schema", "anthropic");
+        const std::vector<SchemaIssue> cycle_node_want{
+            issue("/$defs/node/minLength", "minLength",
+                  "schema keyword \"minLength\" is not supported by the target host"),
+            issue("/$defs/node", "additionalProperties",
+                  "schema keyword \"additionalProperties\" must be set to false on objects"),
+            issue("/$defs/node", "$ref", "recursive schemas are not supported by the target host"),
+            issue("/$defs/node/properties/next", "$ref",
+                  "recursive schemas are not supported by the target host"),
+        };
+        CHECK_MSG(cycle_node == cycle_node_want,
+                  "cycle node member, structural, cycle, and child losses keep order");
     }
 }
 
