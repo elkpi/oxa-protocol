@@ -9,6 +9,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Strict-schema host keyword-subset checks (spec/24 §5a, N-SC-18–N-SC-22):
+  the strict-schema encoders in all five languages gain an opt-in host check
+  that verifies a site against the keyword subset its target host publishes.
+  The caller enables it with one option and the face fixes the profile —
+  `openai-strict` (Table O) on the Chat Completions and Responses faces,
+  `anthropic` (Table A) on Anthropic Messages — and each site is checked only
+  where the providers scope their restrictions: an OpenAI site under its own
+  `strict` flag, the Anthropic response-format site always (structured
+  outputs has no non-strict form), an Anthropic tool under `strict: true`.
+  Gemini's JSON Schema host gains the fourth Table GJ rule: a `$ref` whose
+  cycle survives after the reference graph drops every property edge entering
+  a non-required property is refused on the default path. Host violations
+  refuse the request with fixed refusal texts (N-SC-22 pins every loss
+  pointer). Options: Go `WithHostSchemaValidation`, TypeScript
+  `hostSchemaValidation`, Rust `Config.host_schema_validation`, Python
+  `host_schema_validation`, C++ `Options.host_schema_validation`; vector tag
+  `host-schema-validation`. 13 new golden vectors (suite 1099). Interactions
+  stays unverified. Specified in PR #126.
+
 - Gemini grounding web citations (spec/01 §4.3, spec/11 N-R-25,
   spec/18 §5.1/§7, spec/20 §11.5, spec/21 §5.1/§9): Go, TypeScript, Python,
   Rust, and C++ add explicit Gemini response decode entries that return a
