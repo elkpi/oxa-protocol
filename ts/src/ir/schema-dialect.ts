@@ -415,7 +415,7 @@ class Planner {
     private readonly rewrite = false,
     private readonly upper = false,
     private readonly rules = false,
-    private readonly host: SchemaHost = "",
+    private readonly cycle: ReadonlySet<JsonObject> = new Set(),
   ) {}
 
   private at(path: readonly string[]): string {
@@ -531,45 +531,12 @@ class Planner {
         }
       }
       const shape = shapeTable(this.dialect)[keyword];
-      const hostAllowed =
-        this.host === "" || HOST_TABLES[this.host]!.has(keyword);
       if (shape === undefined) {
-        if (this.host !== "") {
-          // A keyword neither table knows is reported in the host's own
-          // wording, unless Table A rule 3 covers it beside an anyOf (the
-          // structural pass reports that combination).
-          if (
-            this.host !== SCHEMA_HOST_ANTHROPIC ||
-            !HOST_ANY_OF_SIBLINGS.has(keyword) ||
-            !("anyOf" in object)
-          ) {
-            this.issue(at, keyword, hostNoEquivalent(keyword));
-            continue;
-          }
-        } else {
-          this.issue(at, keyword, noEquivalent(keyword));
-          continue;
-        }
-      } else if (!hostAllowed) {
-        // In Table J but outside the host table (N-SC-19/20): refused
-        // here, except a constraint keyword beside an anyOf, which the
-        // structural pass reports once as rule 3 (N-SC-22) and whose
-        // subschemas keep their own Table J checks.
-        if (
-          this.host !== SCHEMA_HOST_ANTHROPIC ||
-          !HOST_ANY_OF_SIBLINGS.has(keyword) ||
-          !("anyOf" in object)
-        ) {
-          this.issue(at, keyword, hostNoEquivalent(keyword));
-          continue;
-        }
-      } else if (this.host !== "") this.hostMember(keyword, value, at);
-      // A keyword beside an anyOf that neither table knows has no shape;
-      // everything else checked above has one.
-      if (shape !== undefined)
-        children.push(...this.checkShape(value, shape, at, keyword, depth));
+        this.issue(at, keyword, noEquivalent(keyword));
+        continue;
+      }
+      children.push(...this.checkShape(value, shape, at, keyword, depth));
     }
-    if (this.host !== "") this.hostStructural(object, path, atRoot);
     if (dropFormat)
       this.edits.push({ path: [...path, "format"], remove: true });
     if (dropNullable)
@@ -585,6 +552,8 @@ class Planner {
       if (!atRoot && keys.includes("$defs"))
         this.issue([...path, "$defs"], "$defs", DEFS_ROOT_DETAIL);
     }
+    if (this.cycle.has(object))
+      this.issue(path, "$ref", CYCLIC_REQUIRED_DETAIL);
     for (const child of children)
       this.walk(child.node, child.path, child.depth);
   }
@@ -769,15 +738,75 @@ class Planner {
     }
   }
 
-  /** Checks one member against the host profile's table: the whitelist,
-   * the format value domain, the Table A scalar domains, and the mandatory
-   * false of additionalProperties (N-SC-19, N-SC-20). */
+  /** The planned value: the original when no rule changed it, otherwise the
+   * original with the recorded edits applied (spec/24 N-SC-13). */
+  apply(root: JsonObject): JsonObject {
+    let node: JsonValue = root;
+    for (const edit of this.edits) node = updatePath(node, edit.path, edit);
+    return node as JsonObject;
+  }
+}
+
+interface HostChild {
+  readonly node: JsonObject;
+  readonly path: readonly string[];
+}
+
+/** Checks a planned schema against the host profile of N-SC-18 (spec/24 §5a).
+ * It runs only after planning reported no violation and sees the rewritten
+ * schema. */
+class HostValidator {
+  readonly issues: SchemaIssue[] = [];
+
+  constructor(
+    private readonly host: SchemaHost,
+    private readonly cycle: ReadonlySet<JsonObject>,
+  ) {}
+
+  private at(path: readonly string[]): string {
+    return path.length === 0 ? "" : `/${path.map(escapePointer).join("/")}`;
+  }
+
+  private issue(
+    path: readonly string[],
+    keyword: string,
+    detail: string,
+  ): void {
+    this.issues.push({ pointer: this.at(path), keyword, detail });
+  }
+
+  walk(object: JsonObject, path: readonly string[], atRoot: boolean): void {
+    const keys = sourceKeysOf(object);
+    const children: HostChild[] = [];
+    const anyOfAt = keys.includes("anyOf");
+    const table = HOST_TABLES[this.host]!;
+    for (const keyword of keys) {
+      const value = object[keyword]!;
+      const at = [...path, keyword];
+      if (!table.has(keyword)) {
+        if (
+          this.host !== SCHEMA_HOST_ANTHROPIC ||
+          !anyOfAt ||
+          !HOST_ANY_OF_SIBLINGS.has(keyword)
+        )
+          this.issue(at, keyword, hostNoEquivalent(keyword));
+      } else {
+        this.hostMember(keyword, value, at);
+      }
+      const shape = SHAPE_JSON_SCHEMA[keyword];
+      if (shape !== undefined)
+        children.push(...hostShapeChildren(value, shape, at));
+    }
+    this.hostStructural(object, path, atRoot, anyOfAt);
+    if (this.cycle.has(object)) this.issue(path, "$ref", HOST_RECURSIVE_DETAIL);
+    for (const child of children) this.walk(child.node, child.path, false);
+  }
+
   private hostMember(
     keyword: string,
     value: JsonValue,
     at: readonly string[],
   ): void {
-    if (!HOST_TABLES[this.host]!.has(keyword)) return;
     if (keyword === "$ref") {
       if (typeof value === "string" && !value.startsWith("#"))
         this.issue(at, keyword, HOST_REF_INTERNAL_DETAIL);
@@ -788,40 +817,32 @@ class Planner {
       )
         this.issue(at, keyword, invalidValue(keyword));
     } else if (keyword === "minItems") {
-      // The Table A value domain is 0 or 1, judged on the token like the
-      // integer shape of Table J (spec/24 N-SC-20).
       if (
         this.host === SCHEMA_HOST_ANTHROPIC &&
-        (!isJsonNumber(value) ||
-          !value.isInteger ||
-          (value.token !== "0" && value.token !== "1"))
+        (!isJsonNumber(value) || !isZeroOrOneToken(value.token))
       )
         this.issue(at, keyword, invalidValue(keyword));
     } else if (keyword === "enum") {
-      if (this.host === SCHEMA_HOST_ANTHROPIC && Array.isArray(value)) {
-        if (!value.every(hostScalarEnum))
-          this.issue(at, keyword, invalidValue(keyword));
-      }
+      if (Array.isArray(value) && !value.every(hostScalarEnum))
+        this.issue(at, keyword, invalidValue(keyword));
     } else if (keyword === "const") {
-      if (this.host === SCHEMA_HOST_ANTHROPIC && !hostScalarEnum(value))
+      if (!hostScalarEnum(value))
         this.issue(at, keyword, invalidValue(keyword));
     } else if (keyword === "additionalProperties") {
       if (value !== false) this.issue(at, keyword, invalidValue(keyword));
     }
   }
 
-  /** Applies the structural rules of the host profile to one subschema,
-   * after its members are checked (Table O rules 1-3, Table A rules 1 and
-   * 3-5). Cycle members come from the reference-graph pass of N-SC-21. */
   private hostStructural(
     object: JsonObject,
     path: readonly string[],
     atRoot: boolean,
+    anyOfAt: boolean,
   ): void {
     if (this.host === SCHEMA_HOST_ANTHROPIC) {
       // Rule 3: one loss for the combination, at the anyOf member position
       // (N-SC-22).
-      if ("anyOf" in object) {
+      if (anyOfAt) {
         for (const keyword of sourceKeysOf(object)) {
           if (keyword !== "anyOf" && HOST_ANY_OF_SIBLINGS.has(keyword)) {
             this.issue([...path, "anyOf"], "anyOf", ANY_OF_SIBLING_DETAIL);
@@ -833,29 +854,34 @@ class Planner {
       const allOf = object["allOf"];
       if (Array.isArray(allOf) && allOf.length >= 2) {
         const members = allOf.map((item) => (isObject(item) ? item : null));
+        const types = members.map((member) =>
+          member === null ? undefined : hostTypeSet(member),
+        );
         for (let mi = 0; mi < members.length; mi++) {
           const member = members[mi]!;
           if (member === null) continue;
-          // Rule 5: a member directly carrying a composition keyword.
-          for (const nested of ["$ref", "anyOf", "allOf"] as const) {
-            if (nested in member)
+          // Rule 5: directly held composition keywords in document order.
+          for (const keyword of sourceKeysOf(member)) {
+            if (
+              keyword === "$ref" ||
+              keyword === "anyOf" ||
+              keyword === "allOf"
+            )
               this.issue(
-                [...path, "allOf", String(mi), nested],
-                nested,
-                allOfNestedDetail(nested),
+                [...path, "allOf", String(mi), keyword],
+                keyword,
+                allOfNestedDetail(keyword),
               );
           }
           // Rule 4: directly declared types disjoint from an earlier
           // member's, reported once at the later member.
-          const types = hostTypeSet(member);
-          if (types !== undefined && types.size > 0) {
-            for (const earlier of members.slice(0, mi)) {
-              if (earlier === null) continue;
-              const other = hostTypeSet(earlier);
+          const declared = types[mi];
+          if (declared !== undefined && declared.size > 0) {
+            for (const other of types.slice(0, mi)) {
               if (other === undefined || other.size === 0) continue;
               let disjoint = true;
               for (const name of other)
-                if (types.has(name)) {
+                if (declared.has(name)) {
                   disjoint = false;
                   break;
                 }
@@ -903,18 +929,50 @@ class Planner {
     if (atRoot && this.host === SCHEMA_HOST_OPENAI_STRICT) {
       const type = object["type"];
       let rootObject = typeof type === "string" && type === "object";
-      if ("anyOf" in object) rootObject = false;
+      if (anyOfAt) rootObject = false;
       if (!rootObject) this.issue([], "type", HOST_ROOT_DETAIL);
     }
   }
+}
 
-  /** The planned value: the original when no rule changed it, otherwise the
-   * original with the recorded edits applied (spec/24 N-SC-13). */
-  apply(root: JsonObject): JsonObject {
-    let node: JsonValue = root;
-    for (const edit of this.edits) node = updatePath(node, edit.path, edit);
-    return node as JsonObject;
+function hostShapeChildren(
+  value: JsonValue,
+  shape: Shape,
+  path: readonly string[],
+): HostChild[] {
+  if (Array.isArray(value)) {
+    if (shape !== "schemaArray") return [];
+    const children: HostChild[] = [];
+    value.forEach((item, index) => {
+      if (isObject(item))
+        children.push({ node: item, path: [...path, String(index)] });
+    });
+    return children;
   }
+  if (!isObject(value)) return [];
+  if (shape === "schemas") {
+    const children: HostChild[] = [];
+    for (const name of sourceKeysOf(value)) {
+      const child = value[name];
+      if (isObject(child))
+        children.push({ node: child, path: [...path, name] });
+    }
+    return children;
+  }
+  if (shape === "schema" || shape === "booleanOrSchema")
+    return [{ node: value, path }];
+  return [];
+}
+
+/** Whether a number token is an integer>=0 whose numeric value is 0 or 1
+ * (spec/24 Table A minItems, §5). */
+function isZeroOrOneToken(token: string): boolean {
+  if (!isNonNegativeInteger(token)) return false;
+  const digits = token.startsWith("-") ? token.slice(1) : token;
+  const dot = digits.indexOf(".");
+  const integer = dot < 0 ? digits : digits.slice(0, dot);
+  if (!/[1-9]/.test(integer)) return true;
+  return integer === "1";
 }
 
 function serialize(value: JsonValue): string {
@@ -982,11 +1040,11 @@ function commonIssues(
   preferred: readonly SchemaIssue[],
   fallback: readonly SchemaIssue[],
 ): readonly SchemaIssue[] {
+  const other = new Set(
+    fallback.map((issue) => `${issue.pointer}\u0000${issue.keyword}`),
+  );
   const common = preferred.filter((issue) =>
-    fallback.some(
-      (other) =>
-        other.pointer === issue.pointer && other.keyword === issue.keyword,
-    ),
+    other.has(`${issue.pointer}\u0000${issue.keyword}`),
   );
   return common.length > 0 ? common : preferred;
 }
@@ -1032,17 +1090,26 @@ export function planSchemaHosted(
         geminiSource,
         false,
         false,
-        host,
       );
       planner.walk(site.schema, [], 1);
-      const issues =
-        host === SCHEMA_HOST_ANTHROPIC
-          ? [...planner.issues, ...checkRefCycles(site.schema, false)]
-          : planner.issues;
-      if (issues.length > 0) return { host: "", issues };
+      if (planner.issues.length > 0)
+        return { host: "", issues: planner.issues };
+      const schema = planner.apply(site.schema);
+      if (host !== "") {
+        // N-SC-18: the host check runs only after planning is clean and
+        // sees the rewritten schema.
+        const cycle =
+          host === SCHEMA_HOST_ANTHROPIC
+            ? cycleNodeSet(schema, false)
+            : new Set<JsonObject>();
+        const validator = new HostValidator(host, cycle);
+        validator.walk(schema, [], true);
+        if (validator.issues.length > 0)
+          return { host: "", issues: validator.issues };
+      }
       return {
         host: SCHEMA_DIALECT_JSON_SCHEMA,
-        schema: planner.apply(site.schema),
+        schema,
         issues: [],
       };
     }
@@ -1054,15 +1121,16 @@ export function planSchemaHosted(
           schema: site.schema,
           issues: [],
         };
+      // N-SC-21: the Table GJ cycle rule is part of the default check and
+      // emits its losses at each cycle subschema's pre-order position.
       const preferred = new Planner(
         SCHEMA_DIALECT_GEMINI_JSON_SCHEMA,
         false,
         false,
         true,
+        cycleNodeSet(site.schema, true),
       );
       preferred.walk(site.schema, [], 1);
-      // N-SC-21: the Table GJ cycle rule is part of the default check.
-      preferred.issues.push(...checkRefCycles(site.schema, true));
       if (preferred.issues.length === 0)
         return {
           host: SCHEMA_DIALECT_GEMINI_JSON_SCHEMA,
@@ -1417,10 +1485,11 @@ const HOST_ANY_OF_SIBLINGS: ReadonlySet<string> = new Set([
   "if",
   "then",
   "else",
+  "$ref",
 ]);
 
-/** An allowed Table A enum element or const value: string, number, boolean,
- * or null. */
+/** An allowed Table O or Table A enum element or const value: string,
+ * number, boolean, or null. */
 function hostScalarEnum(value: JsonValue): boolean {
   return (
     typeof value === "string" ||
@@ -1718,23 +1787,15 @@ function cycleMembers(
   return members;
 }
 
-/** Reports one `$ref` issue per subschema on a cycle, in pre-order (N-SC-21,
- * N-SC-22). Table GJ passes requiredOnly: the graph drops every property
- * edge entering a non-required property. Table A passes false. */
-function checkRefCycles(
+/** Returns the subschemas on a cycle of the graph: Table GJ passes
+ * requiredOnly true, Table A passes false (N-SC-21). */
+function cycleNodeSet(
   root: JsonObject,
   requiredOnly: boolean,
-): SchemaIssue[] {
+): ReadonlySet<JsonObject> {
   const { nodes, order } = refGraph(root);
   const keep = requiredOnly
     ? (edge: RefEdge) => edge.ref || !edge.property || edge.required
     : () => true;
-  const issues: SchemaIssue[] = [];
-  for (const object of cycleMembers(nodes, order, keep))
-    issues.push({
-      pointer: nodes.get(object)!.pointer,
-      keyword: "$ref",
-      detail: requiredOnly ? CYCLIC_REQUIRED_DETAIL : HOST_RECURSIVE_DETAIL,
-    });
-  return issues;
+  return new Set(cycleMembers(nodes, order, keep));
 }
