@@ -391,10 +391,11 @@ var hostAnyOfSiblings = map[string]bool{
 	"maximum": true, "minimum": true, "exclusiveMaximum": true, "exclusiveMinimum": true,
 	"maxLength": true, "minLength": true, "pattern": true, "minItems": true, "maxItems": true,
 	"allOf": true, "oneOf": true, "not": true, "if": true, "then": true, "else": true,
+	"$ref": true,
 }
 
-// hostScalarEnum reports whether a scalar is an allowed Table A enum
-// element or const value: string, number, boolean, or null.
+// hostScalarEnum reports whether a scalar is an allowed Table O or Table A
+// enum element or const value: string, number, boolean, or null.
 func hostScalarEnum(value schemaValue) bool {
 	s := scalarOf(value)
 	return s.isString() || s.is('n') || s.is('t') || s.is('f') || s.is('0')

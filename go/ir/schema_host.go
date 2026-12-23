@@ -277,25 +277,294 @@ func cycleMembers(nodes map[*schemaObject]*refNode, order []*schemaObject, keep 
 	return members
 }
 
-// checkRefCycles reports one `$ref` issue per subschema on a cycle, in
-// pre-order (spec/24 N-SC-21, N-SC-22). Table GJ passes requiredOnly: the
-// graph drops every property edge entering a non-required property, so a
-// cycle that keeps such an edge on every closure survives nowhere and is
-// allowed. Table A passes false and reports the full graph.
-func checkRefCycles(root *schemaObject, requiredOnly bool) []SchemaIssue {
+// cycleNodeSet returns every subschema on a cycle of the graph kept by
+// requiredOnly (spec/24 N-SC-21). Table GJ passes true: the graph drops
+// every property edge entering a non-required property. Table A passes
+// false and reports every subschema on any cycle.
+func cycleNodeSet(root *schemaObject, requiredOnly bool) map[*schemaObject]bool {
 	nodes, order := refGraph(root)
 	keep := func(edge refEdge) bool { return true }
 	if requiredOnly {
 		keep = func(edge refEdge) bool { return edge.ref || !edge.property || edge.required }
 	}
-	var issues []SchemaIssue
+	set := map[*schemaObject]bool{}
 	for _, object := range cycleMembers(nodes, order, keep) {
-		keyword := "$ref"
-		detail := schemaHostRecursiveDetail
-		if requiredOnly {
-			detail = schemaCyclicRequiredDetail
-		}
-		issues = append(issues, SchemaIssue{Pointer: nodes[object].pointer, Keyword: keyword, Detail: detail})
+		set[object] = true
 	}
-	return issues
+	return set
+}
+
+// schemaHostValidator checks a planned schema against the host profile of
+// N-SC-18 (spec/24 §5a). It runs only after planning reported no violation and
+// sees the rewritten schema.
+type schemaHostValidator struct {
+	host   string
+	cycle  map[*schemaObject]bool
+	issues []SchemaIssue
+}
+
+func (v *schemaHostValidator) issue(pointer, keyword, detail string) {
+	v.issues = append(v.issues, SchemaIssue{Pointer: pointer, Keyword: keyword, Detail: detail})
+}
+
+func (v *schemaHostValidator) walk(object *schemaObject, pointer string, atRoot bool) {
+	var children []schemaChild
+	anyOfAt := object.index("anyOf") >= 0
+	table := hostTables[v.host]
+	shapes := shapeTable(SchemaDialectJSONSchema)
+	for i, keyword := range object.keys {
+		value := object.values[i]
+		at := pointer + "/" + escapePointer(keyword)
+		if !table[keyword] {
+			if v.host != SchemaHostAnthropic || !anyOfAt || !hostAnyOfSiblings[keyword] {
+				v.issue(at, keyword, schemaHostNoEquivalent(keyword))
+			}
+		} else {
+			v.hostMember(keyword, value, at)
+		}
+		if shape, known := shapes[keyword]; known {
+			children = append(children, hostShapeChildren(value, shape, at)...)
+		}
+	}
+	v.hostStructural(object, pointer, atRoot, anyOfAt)
+	if v.cycle[object] {
+		v.issue(pointer, "$ref", schemaHostRecursiveDetail)
+	}
+	for _, child := range children {
+		v.walk(child.node, child.pointer, false)
+	}
+}
+
+// hostShapeChildren collects the subschemas of a planned keyword value in
+// document order.
+func hostShapeChildren(value schemaValue, shape schemaShape, at string) []schemaChild {
+	var children []schemaChild
+	switch value := value.(type) {
+	case *schemaObject:
+		switch shape {
+		case shapeSchemas:
+			for i, name := range value.keys {
+				if child, ok := value.values[i].(*schemaObject); ok {
+					children = append(children, schemaChild{node: child, pointer: at + "/" + escapePointer(name)})
+				}
+			}
+		case shapeSchema, shapeBooleanOrSchema:
+			children = append(children, schemaChild{node: value, pointer: at})
+		}
+	case *schemaArray:
+		if shape == shapeSchemaArray {
+			for i, item := range value.items {
+				if child, ok := item.(*schemaObject); ok {
+					children = append(children, schemaChild{node: child, pointer: at + "/" + strconv.Itoa(i)})
+				}
+			}
+		}
+	}
+	return children
+}
+
+// hostMember checks one member against the host profile's table: the
+// format value domain, the host scalar domains, the internal $ref rule, and
+// the mandatory false of additionalProperties (spec/24 N-SC-19, N-SC-20).
+func (v *schemaHostValidator) hostMember(keyword string, value schemaValue, at string) {
+	switch keyword {
+	case "$ref":
+		if s := scalarOf(value); s.isString() && !strings.HasPrefix(s.text, "#") {
+			v.issue(at, keyword, schemaHostRefInternalDetail)
+		}
+	case "format":
+		if s := scalarOf(value); !s.isString() || !hostFormatValues[v.host][s.text] {
+			v.issue(at, keyword, schemaInvalidValue(keyword))
+		}
+	case "minItems":
+		if v.host == SchemaHostAnthropic {
+			if s := scalarOf(value); !s.is('n') || !schemaZeroOrOne(s.raw) {
+				v.issue(at, keyword, schemaInvalidValue(keyword))
+			}
+		}
+	case "enum":
+		if arr, ok := value.(*schemaArray); ok {
+			for _, item := range arr.items {
+				if !hostScalarEnum(item) {
+					v.issue(at, keyword, schemaInvalidValue(keyword))
+					break
+				}
+			}
+		}
+	case "const":
+		if !hostScalarEnum(value) {
+			v.issue(at, keyword, schemaInvalidValue(keyword))
+		}
+	case "additionalProperties":
+		if s := scalarOf(value); !s.is('f') {
+			v.issue(at, keyword, schemaInvalidValue(keyword))
+		}
+	}
+}
+
+// schemaZeroOrOne reports whether a number token is an integer>=0 whose
+// numeric value is 0 or 1 (spec/24 Table A minItems, §5).
+func schemaZeroOrOne(token string) bool {
+	if !schemaNonNegativeInteger(token) {
+		return false
+	}
+	digits := strings.TrimPrefix(token, "-")
+	integer := digits
+	if dot := strings.IndexByte(digits, '.'); dot >= 0 {
+		integer = digits[:dot]
+	}
+	if !strings.ContainsAny(integer, "123456789") {
+		return true
+	}
+	return integer == "1"
+}
+
+// hostIsObjectSchema reports whether a subschema is an object schema for
+// the structural rules (spec/24 N-SC-18): a type naming object, or no
+// type with properties.
+func hostIsObjectSchema(object *schemaObject) bool {
+	ti := object.index("type")
+	if ti < 0 {
+		return object.index("properties") >= 0
+	}
+	switch value := object.values[ti].(type) {
+	case *schemaScalar:
+		return value.isString() && value.text == "object"
+	case *schemaArray:
+		for _, item := range value.items {
+			if s := scalarOf(item); s.isString() && s.text == "object" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// hostTypeSet collects the type names a subschema directly declares.
+func hostTypeSet(object *schemaObject) map[string]bool {
+	ti := object.index("type")
+	if ti < 0 {
+		return nil
+	}
+	set := map[string]bool{}
+	switch value := object.values[ti].(type) {
+	case *schemaScalar:
+		if value.isString() {
+			set[value.text] = true
+		}
+	case *schemaArray:
+		for _, item := range value.items {
+			if s := scalarOf(item); s.isString() {
+				set[s.text] = true
+			}
+		}
+	}
+	return set
+}
+
+// hostStructural applies the structural rules of the host profile to one
+// subschema, after its members are checked (spec/24 N-SC-19 rules 1–3,
+// N-SC-20 rules 1 and 3–5).
+func (v *schemaHostValidator) hostStructural(object *schemaObject, pointer string, atRoot, anyOfAt bool) {
+	if v.host == SchemaHostAnthropic {
+		// Rule 3: one loss for the combination, at the anyOf member
+		// position (N-SC-22).
+		if anyOfAt {
+			for _, keyword := range object.keys {
+				if keyword != "anyOf" && hostAnyOfSiblings[keyword] {
+					v.issue(pointer+"/anyOf", "anyOf", schemaAnyOfSiblingDetail)
+					break
+				}
+			}
+		}
+		// Rules 4 and 5: allOf composition, on two or more members.
+		if ai := object.index("allOf"); ai >= 0 {
+			if arr, ok := object.values[ai].(*schemaArray); ok && len(arr.items) >= 2 {
+				members := make([]*schemaObject, 0, len(arr.items))
+				for _, item := range arr.items {
+					member, _ := item.(*schemaObject)
+					members = append(members, member)
+				}
+				types := make([]map[string]bool, len(members))
+				for mi, member := range members {
+					if member == nil {
+						continue
+					}
+					types[mi] = hostTypeSet(member)
+					// Rule 5: directly held composition keywords in document order.
+					for _, keyword := range member.keys {
+						if keyword == "$ref" || keyword == "anyOf" || keyword == "allOf" {
+							at := pointer + "/allOf/" + strconv.Itoa(mi) + "/" + keyword
+							v.issue(at, keyword, schemaAllOfNestedDetail(keyword))
+						}
+					}
+					// Rule 4: directly declared types disjoint from an earlier
+					// member's, reported once at the later member.
+					if len(types[mi]) == 0 {
+						continue
+					}
+					for _, earlier := range types[:mi] {
+						if len(earlier) == 0 {
+							continue
+						}
+						disjoint := true
+						for name := range earlier {
+							if types[mi][name] {
+								disjoint = false
+								break
+							}
+						}
+						if disjoint {
+							v.issue(pointer+"/allOf/"+strconv.Itoa(mi), "allOf", schemaAllOfConflictDetail)
+							break
+						}
+					}
+				}
+			}
+		}
+	}
+	// Rules on every object schema: an explicit additionalProperties: false
+	// (Table O rule 2, Table A rule 1) and, on OpenAI, every property in
+	// required (Table O rule 3).
+	if hostIsObjectSchema(object) {
+		if object.index("additionalProperties") < 0 {
+			v.issue(pointer, "additionalProperties", schemaHostAdditionalPropertiesDetail)
+		}
+		if v.host == SchemaHostOpenAIStrict {
+			required := map[string]bool{}
+			if ri := object.index("required"); ri >= 0 {
+				if arr, ok := object.values[ri].(*schemaArray); ok {
+					for _, item := range arr.items {
+						if s := scalarOf(item); s.isString() {
+							required[s.text] = true
+						}
+					}
+				}
+			}
+			if pi := object.index("properties"); pi >= 0 {
+				if props, ok := object.values[pi].(*schemaObject); ok {
+					for _, name := range props.keys {
+						if !required[name] {
+							v.issue(pointer+"/properties/"+escapePointer(name), "required", schemaHostRequiredDetail)
+						}
+					}
+				}
+			}
+		}
+	}
+	// Table O rule 1: the root is a single-type object and not an anyOf.
+	if atRoot && v.host == SchemaHostOpenAIStrict {
+		rootObject := false
+		if ti := object.index("type"); ti >= 0 {
+			if s := scalarOf(object.values[ti]); s.isString() && s.text == "object" {
+				rootObject = true
+			}
+		}
+		if anyOfAt {
+			rootObject = false
+		}
+		if !rootObject {
+			v.issue("", "type", schemaHostRootDetail)
+		}
+	}
 }

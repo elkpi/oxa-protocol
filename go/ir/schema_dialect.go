@@ -153,13 +153,23 @@ func PlanSchemaHosted(site SchemaSite, target string, host string) (SchemaPlan, 
 	switch target {
 	case SchemaTargetJSONSchema:
 		// N-SC-8: rewrite a Gemini source, then check Table J.
-		planner := &schemaPlanner{dialect: SchemaDialectJSONSchema, rewrite: geminiSource, host: host}
+		planner := &schemaPlanner{dialect: SchemaDialectJSONSchema, rewrite: geminiSource}
 		planner.walk(root, "", true)
-		if host == SchemaHostAnthropic {
-			planner.issues = append(planner.issues, checkRefCycles(root, false)...)
-		}
 		if len(planner.issues) != 0 {
 			return SchemaPlan{Issues: planner.issues}, nil
+		}
+		// N-SC-18: the host check runs only after planning is clean and
+		// sees the rewritten schema.
+		if host != "" {
+			var cycle map[*schemaObject]bool
+			if host == SchemaHostAnthropic {
+				cycle = cycleNodeSet(root, false)
+			}
+			validator := &schemaHostValidator{host: host, cycle: cycle}
+			validator.walk(root, "", true)
+			if len(validator.issues) != 0 {
+				return SchemaPlan{Issues: validator.issues}, nil
+			}
 		}
 		return SchemaPlan{Host: SchemaDialectJSONSchema, Schema: renderSchema(root, text, planner.changed)}, nil
 	case SchemaTargetGemini:
@@ -167,10 +177,14 @@ func PlanSchemaHosted(site SchemaSite, target string, host string) (SchemaPlan, 
 			// N-SC-9: the schema came from this host and is written back as is.
 			return SchemaPlan{Host: SchemaDialectGeminiSchema, Schema: text}, nil
 		}
-		preferred := &schemaPlanner{dialect: SchemaDialectGeminiJSONSchema, rules: true}
+		// N-SC-21: the Table GJ cycle rule is part of the default check and
+		// emits its losses at each cycle subschema's pre-order position.
+		preferred := &schemaPlanner{
+			dialect: SchemaDialectGeminiJSONSchema,
+			rules:   true,
+			cycle:   cycleNodeSet(root, true),
+		}
 		preferred.walk(root, "", true)
-		// N-SC-21: the Table GJ cycle rule is part of the default check.
-		preferred.issues = append(preferred.issues, checkRefCycles(root, true)...)
 		if len(preferred.issues) == 0 {
 			return SchemaPlan{Host: SchemaDialectGeminiJSONSchema, Schema: text}, nil
 		}
