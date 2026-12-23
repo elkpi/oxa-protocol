@@ -115,7 +115,7 @@ func (p *schemaPlanner) walk(object *schemaObject, pointer string, atRoot bool) 
 				// A keyword neither table knows is reported in the host's
 				// own wording, unless Table A rule 3 covers it beside an
 				// anyOf (the structural pass reports that combination).
-				if !hostAnyOfSiblings[keyword] || object.index("anyOf") < 0 {
+				if p.host != SchemaHostAnthropic || !hostAnyOfSiblings[keyword] || object.index("anyOf") < 0 {
 					p.issue(at, keyword, schemaHostNoEquivalent(keyword))
 					continue
 				}
@@ -128,7 +128,7 @@ func (p *schemaPlanner) walk(object *schemaObject, pointer string, atRoot bool) 
 			// refused here, except a constraint keyword beside an anyOf,
 			// which the structural pass reports once as rule 3 (N-SC-22)
 			// and whose subschemas keep their own Table J checks.
-			if !hostAnyOfSiblings[keyword] || object.index("anyOf") < 0 {
+			if p.host != SchemaHostAnthropic || !hostAnyOfSiblings[keyword] || object.index("anyOf") < 0 {
 				p.issue(at, keyword, schemaHostNoEquivalent(keyword))
 				continue
 			}
