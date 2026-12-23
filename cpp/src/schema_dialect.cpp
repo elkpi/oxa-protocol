@@ -580,8 +580,9 @@ Status Planner::walk(json::Value& node, const std::string& pointer, bool at_root
         }
         const auto shape = shape_of(dialect, keyword);
         const bool host_allowed = host.empty() || host_table(host, keyword);
-        const bool any_of_sibling =
-            host_any_of_sibling(keyword) && node.find("anyOf") != nullptr;
+        const bool any_of_sibling = host == kSchemaHostAnthropic &&
+                                    host_any_of_sibling(keyword) &&
+                                    node.find("anyOf") != nullptr;
         if (!shape) {
             if (!host.empty()) {
                 // A keyword neither table knows is reported in the host's own
