@@ -188,6 +188,7 @@ public:
 
 private:
     mutable bool official_audio_ = false;
+    mutable bool host_schema_ = false;
 };
 
 class JevConverter : public oxa::vectest::Converter {
