@@ -142,6 +142,7 @@ def _build_signature_gate(
 def encode_request_strict_schema(
     req: Request,
     table: Table | None = None,
+    host_schema_validation: bool = False,
     *,
     signature_bindings: Sequence[SignatureBinding] | None = None,
     expected_signature_origin: SignatureOrigin | None = None,
@@ -150,7 +151,12 @@ def encode_request_strict_schema(
 
     Anthropic Messages needs no response format name.
     """
-    from oxa.ir.schema_dialect import StrictOptions, plan_strict_request, SCHEMA_TARGET_JSON_SCHEMA
+    from oxa.ir.schema_dialect import (
+        SCHEMA_HOST_ANTHROPIC,
+        SCHEMA_TARGET_JSON_SCHEMA,
+        StrictOptions,
+        plan_strict_request,
+    )
 
     gate = _build_signature_gate(
         req, signature_bindings, expected_signature_origin
@@ -158,6 +164,7 @@ def encode_request_strict_schema(
     _encode_request(req, table, gate)
     plan = plan_strict_request(req, SCHEMA_TARGET_JSON_SCHEMA, StrictOptions(
         response_format_name_required=False,
+        host_schema=SCHEMA_HOST_ANTHROPIC if host_schema_validation else "",
     ))
     if plan.request is None:
         return None, list(plan.losses)
@@ -167,6 +174,7 @@ def encode_request_strict_schema(
 def encode_request_json_strict_schema(
     req: Request,
     table: Table | None = None,
+    host_schema_validation: bool = False,
     *,
     signature_bindings: Sequence[SignatureBinding] | None = None,
     expected_signature_origin: SignatureOrigin | None = None,
@@ -175,11 +183,16 @@ def encode_request_json_strict_schema(
     schema source keeps its bytes on the document (N-SC-13)."""
     from oxa._raw_schema import serialize_json_with_schema
     from oxa._wire import dump_json
-    from oxa.ir.schema_dialect import StrictOptions, plan_strict_request, SCHEMA_TARGET_JSON_SCHEMA
+    from oxa.ir.schema_dialect import (
+        SCHEMA_TARGET_JSON_SCHEMA,
+        StrictOptions,
+        plan_strict_request,
+    )
 
     wire, losses = encode_request_strict_schema(
         req,
         table,
+        host_schema_validation,
         signature_bindings=signature_bindings,
         expected_signature_origin=expected_signature_origin,
     )
@@ -203,6 +216,7 @@ def encode_request(
     req: Request,
     table: Table | None = None,
     strict_schema: bool = False,
+    host_schema_validation: bool = False,
     *,
     signature_bindings: Sequence[SignatureBinding] | None = None,
     expected_signature_origin: SignatureOrigin | None = None,
@@ -216,6 +230,7 @@ def encode_request(
         return encode_request_strict_schema(
             req,
             table,
+            host_schema_validation,
             signature_bindings=signature_bindings,
             expected_signature_origin=expected_signature_origin,
         )

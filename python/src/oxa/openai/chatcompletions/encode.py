@@ -89,6 +89,7 @@ def encode_request_strict_schema(
     table: Table | None = None,
     gemini_compat_output: bool = False,
     schema_fallback_name: str = "",
+    host_schema_validation: bool = False,
     *,
     signature_bindings: Sequence[SignatureBinding] | None = None,
     expected_signature_origin: SignatureOrigin | None = None,
@@ -97,7 +98,12 @@ def encode_request_strict_schema(
 
     A refusal returns no request and only its refusal losses.
     """
-    from oxa.ir.schema_dialect import StrictOptions, plan_strict_request, SCHEMA_TARGET_JSON_SCHEMA
+    from oxa.ir.schema_dialect import (
+        SCHEMA_HOST_OPENAI_STRICT,
+        SCHEMA_TARGET_JSON_SCHEMA,
+        StrictOptions,
+        plan_strict_request,
+    )
 
     gate = _build_signature_gate(
         req, signature_bindings, expected_signature_origin
@@ -107,6 +113,7 @@ def encode_request_strict_schema(
         response_format_name_required=True,
         schema_fallback_name=schema_fallback_name,
         anonymous_name_loss_detail="Chat Completions requires a non-empty schema name",
+        host_schema=SCHEMA_HOST_OPENAI_STRICT if host_schema_validation else "",
     ))
     if plan.request is None:
         return None, list(plan.losses)
@@ -118,6 +125,7 @@ def encode_request_json_strict_schema(
     table: Table | None = None,
     gemini_compat_output: bool = False,
     schema_fallback_name: str = "",
+    host_schema_validation: bool = False,
     *,
     signature_bindings: Sequence[SignatureBinding] | None = None,
     expected_signature_origin: SignatureOrigin | None = None,
@@ -134,6 +142,7 @@ def encode_request_json_strict_schema(
         table,
         gemini_compat_output,
         schema_fallback_name,
+        host_schema_validation,
         signature_bindings=signature_bindings,
         expected_signature_origin=expected_signature_origin,
     )
@@ -168,6 +177,7 @@ def encode_request(
     gemini_compat_output: bool = False,
     strict_schema: bool = False,
     schema_fallback_name: str = "",
+    host_schema_validation: bool = False,
     *,
     signature_bindings: Sequence[SignatureBinding] | None = None,
     expected_signature_origin: SignatureOrigin | None = None,
@@ -183,6 +193,7 @@ def encode_request(
             table,
             gemini_compat_output,
             schema_fallback_name,
+            host_schema_validation,
             signature_bindings=signature_bindings,
             expected_signature_origin=expected_signature_origin,
         )
