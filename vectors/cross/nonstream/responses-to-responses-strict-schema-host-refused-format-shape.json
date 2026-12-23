@@ -1,0 +1,60 @@
+{
+  "name": "cross.nonstream.responses-to-responses-strict-schema-host-refused-format-shape",
+  "description": "A non-string format is refused by Table J planning; the host check does not run, so the request carries one wrong-shape loss, not a duplicate host domain loss (spec/24 N-SC-4, N-SC-18).",
+  "spec_version": "0.3.0",
+  "mode": "nonstream",
+  "conversion": "protocol-to-protocol",
+  "source": {
+    "protocol": "responses"
+  },
+  "target": {
+    "protocol": "responses"
+  },
+  "input": {
+    "model": "gpt",
+    "input": "hi",
+    "tools": [
+      {
+        "type": "function",
+        "name": "f",
+        "strict": true,
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "when": {
+              "type": "string",
+              "format": 5
+            }
+          },
+          "required": [
+            "when"
+          ],
+          "additionalProperties": false
+        }
+      }
+    ]
+  },
+  "expected_omitted": true,
+  "expected_losses": [
+    {
+      "path": "tools[0].input_schema/properties/when/format",
+      "field": "format",
+      "reason": "unsupported-semantic",
+      "detail": "schema keyword \"format\" has an invalid value"
+    }
+  ],
+  "tags": [
+    "cross",
+    "request",
+    "tools",
+    "strict-schema",
+    "host-schema-validation",
+    "loss",
+    "n-sc-4",
+    "n-sc-18"
+  ],
+  "provenance": {
+    "doc_url": "https://developers.openai.com/api/docs/guides/structured-outputs",
+    "retrieved": "2026-12-22"
+  }
+}

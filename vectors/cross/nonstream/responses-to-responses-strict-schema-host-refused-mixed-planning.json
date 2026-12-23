@@ -1,0 +1,61 @@
+{
+  "name": "cross.nonstream.responses-to-responses-strict-schema-host-refused-mixed-planning",
+  "description": "When §7 planning reports an unknown Table J keyword, the host check does not run: the request returns only the planning loss in its generic dialect detail, not the host-only title loss (spec/24 N-SC-18).",
+  "spec_version": "0.3.0",
+  "mode": "nonstream",
+  "conversion": "protocol-to-protocol",
+  "source": {
+    "protocol": "responses"
+  },
+  "target": {
+    "protocol": "responses"
+  },
+  "input": {
+    "model": "gpt",
+    "input": "hi",
+    "tools": [
+      {
+        "type": "function",
+        "name": "f",
+        "strict": true,
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "a": {
+              "type": "string",
+              "title": "A"
+            }
+          },
+          "required": [
+            "a"
+          ],
+          "additionalProperties": false,
+          "x-vendor": 1
+        }
+      }
+    ]
+  },
+  "expected_omitted": true,
+  "expected_losses": [
+    {
+      "path": "tools[0].input_schema/x-vendor",
+      "field": "x-vendor",
+      "reason": "unsupported-semantic",
+      "detail": "schema keyword \"x-vendor\" has no verified equivalent on the target schema dialect"
+    }
+  ],
+  "tags": [
+    "cross",
+    "request",
+    "tools",
+    "strict-schema",
+    "host-schema-validation",
+    "loss",
+    "n-sc-11",
+    "n-sc-18"
+  ],
+  "provenance": {
+    "doc_url": "https://developers.openai.com/api/docs/guides/structured-outputs",
+    "retrieved": "2026-12-22"
+  }
+}

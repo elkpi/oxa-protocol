@@ -1,0 +1,72 @@
+{
+  "name": "cross.nonstream.anthropic-to-anthropic-strict-schema-host-refused-allof-conflict",
+  "description": "Two allOf members with disjoint directly declared type sets are refused at the later member with one allOf loss (spec/24 Table A rule 4, N-SC-22).",
+  "spec_version": "0.3.0",
+  "mode": "nonstream",
+  "conversion": "protocol-to-protocol",
+  "source": {
+    "protocol": "anthropic"
+  },
+  "target": {
+    "protocol": "anthropic"
+  },
+  "input": {
+    "model": "claude",
+    "max_tokens": 64,
+    "messages": [
+      {
+        "role": "user",
+        "content": "hi"
+      }
+    ],
+    "tools": [
+      {
+        "name": "f",
+        "strict": true,
+        "input_schema": {
+          "type": "object",
+          "properties": {
+            "u": {
+              "allOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "number"
+                }
+              ]
+            }
+          },
+          "required": [
+            "u"
+          ],
+          "additionalProperties": false
+        }
+      }
+    ]
+  },
+  "expected_omitted": true,
+  "expected_losses": [
+    {
+      "path": "tools[0].input_schema/properties/u/allOf/1",
+      "field": "allOf",
+      "reason": "unsupported-semantic",
+      "detail": "schema keyword \"allOf\" cannot combine schemas with conflicting types"
+    }
+  ],
+  "tags": [
+    "cross",
+    "request",
+    "tools",
+    "strict-schema",
+    "host-schema-validation",
+    "loss",
+    "n-sc-18",
+    "n-sc-20",
+    "n-sc-22"
+  ],
+  "provenance": {
+    "doc_url": "https://platform.claude.com/docs/en/build-with-claude/structured-outputs/schema-rules",
+    "retrieved": "2026-12-22"
+  }
+}

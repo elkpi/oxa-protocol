@@ -1,0 +1,88 @@
+{
+  "name": "cross.nonstream.anthropic-to-anthropic-strict-schema-host-refused-allof-nested-order",
+  "description": "An allOf member directly holding allOf and $ref reports one rule 5 loss per keyword in document order, not in a fixed keyword order (spec/24 Table A rule 5, N-SC-22).",
+  "spec_version": "0.3.0",
+  "mode": "nonstream",
+  "conversion": "protocol-to-protocol",
+  "source": {
+    "protocol": "anthropic"
+  },
+  "target": {
+    "protocol": "anthropic"
+  },
+  "input": {
+    "model": "claude",
+    "max_tokens": 64,
+    "messages": [
+      {
+        "role": "user",
+        "content": "hi"
+      }
+    ],
+    "tools": [
+      {
+        "name": "f",
+        "strict": true,
+        "input_schema": {
+          "type": "object",
+          "properties": {
+            "u": {
+              "allOf": [
+                {
+                  "allOf": [
+                    {
+                      "type": "string"
+                    }
+                  ],
+                  "$ref": "#/$defs/a"
+                },
+                {
+                  "type": "string"
+                }
+              ]
+            }
+          },
+          "required": [
+            "u"
+          ],
+          "additionalProperties": false,
+          "$defs": {
+            "a": {
+              "type": "string"
+            }
+          }
+        }
+      }
+    ]
+  },
+  "expected_omitted": true,
+  "expected_losses": [
+    {
+      "path": "tools[0].input_schema/properties/u/allOf/0/allOf",
+      "field": "allOf",
+      "reason": "unsupported-semantic",
+      "detail": "schema keyword \"allOf\" cannot contain a member that directly holds \"allOf\""
+    },
+    {
+      "path": "tools[0].input_schema/properties/u/allOf/0/$ref",
+      "field": "$ref",
+      "reason": "unsupported-semantic",
+      "detail": "schema keyword \"allOf\" cannot contain a member that directly holds \"$ref\""
+    }
+  ],
+  "tags": [
+    "cross",
+    "request",
+    "tools",
+    "strict-schema",
+    "host-schema-validation",
+    "loss",
+    "n-sc-18",
+    "n-sc-20",
+    "n-sc-22"
+  ],
+  "provenance": {
+    "doc_url": "https://platform.claude.com/docs/en/build-with-claude/structured-outputs/schema-rules",
+    "retrieved": "2026-12-22"
+  }
+}
