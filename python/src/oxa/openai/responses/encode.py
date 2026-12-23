@@ -271,15 +271,13 @@ def encode_responses_grouped_tools(tools: Sequence[Tool], losses: list[Loss]) ->
     return out
 
 
-def encode_request_strict_schema(
+def _encode_request_strict_schema_with_plan(
     req: Request,
-    table: Table | None = None,
-    schema_fallback_name: str = "",
-    host_schema_validation: bool = False,
-    *,
-    official_audio_output: bool = False,
-) -> tuple[dict[str, Any] | None, list[Loss]]:
-    """encode_request with strict schema handling (spec/24 N-SC-2)."""
+    table: Table | None,
+    schema_fallback_name: str,
+    host_schema_validation: bool,
+    official_audio_output: bool,
+):
     from oxa.ir.schema_dialect import (
         SCHEMA_HOST_OPENAI_STRICT,
         SCHEMA_TARGET_JSON_SCHEMA,
@@ -295,8 +293,24 @@ def encode_request_strict_schema(
         host_schema=SCHEMA_HOST_OPENAI_STRICT if host_schema_validation else "",
     ))
     if plan.request is None:
-        return None, list(plan.losses)
-    return encode_request(plan.request, table, official_audio_output=official_audio_output)
+        return None, list(plan.losses), plan
+    wire, losses = encode_request(plan.request, table, official_audio_output=official_audio_output)
+    return wire, losses, plan
+
+
+def encode_request_strict_schema(
+    req: Request,
+    table: Table | None = None,
+    schema_fallback_name: str = "",
+    host_schema_validation: bool = False,
+    *,
+    official_audio_output: bool = False,
+) -> tuple[dict[str, Any] | None, list[Loss]]:
+    """encode_request with strict schema handling (spec/24 N-SC-2)."""
+    wire, losses, _ = _encode_request_strict_schema_with_plan(
+        req, table, schema_fallback_name, host_schema_validation, official_audio_output
+    )
+    return wire, losses
 
 
 def encode_request_json_strict_schema(
@@ -312,22 +326,15 @@ def encode_request_json_strict_schema(
     non-canonical number token such as `-0` survives the strict encode."""
     from oxa._raw_schema import serialize_json_with_schema
     from oxa._wire import dump_json
-    from oxa.ir.schema_dialect import StrictOptions, plan_strict_request, SCHEMA_TARGET_JSON_SCHEMA
 
-    wire, losses = encode_request_strict_schema(
-        req, table, schema_fallback_name, host_schema_validation,
-        official_audio_output=official_audio_output
+    wire, losses, plan = _encode_request_strict_schema_with_plan(
+        req, table, schema_fallback_name, host_schema_validation, official_audio_output
     )
     if wire is None:
         return None, losses
     # The plan rewrites schemas and carries the rewritten text as schema_raw;
     # read the format off the planned request so the splice never writes back
     # a source the plan replaced.
-    plan = plan_strict_request(req, SCHEMA_TARGET_JSON_SCHEMA, StrictOptions(
-        response_format_name_required=True,
-        schema_fallback_name=schema_fallback_name,
-        anonymous_name_loss_detail="Responses requires a non-empty schema name",
-    ))
     fmt = plan.request.params.response_format if plan.request and plan.request.params else None
     if isinstance(fmt, ResponseFormatJsonSchema) and fmt.schema_raw is not None:
         return (

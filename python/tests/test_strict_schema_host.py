@@ -7,6 +7,7 @@ from oxa.anthropic.messages import encode_request_json_strict_schema as anthropi
 from oxa.ir.schema_dialect import (
     SCHEMA_HOST_ANTHROPIC,
     SCHEMA_HOST_OPENAI_STRICT,
+    SCHEMA_DIALECT_GEMINI_SCHEMA,
     SCHEMA_DIALECT_JSON_SCHEMA,
     SCHEMA_TARGET_GEMINI,
     SCHEMA_TARGET_JSON_SCHEMA,
@@ -18,6 +19,7 @@ from oxa.ir.schema_dialect import (
     schema_loss,
 )
 from oxa.openai.chatcompletions import encode_request_strict_schema as cc_strict
+from oxa.openai.responses import encode_request_json_strict_schema as responses_strict
 
 JSON_SCHEMA = SCHEMA_DIALECT_JSON_SCHEMA
 
@@ -86,7 +88,17 @@ class TestPlanSchemaHostedOpenAI(unittest.TestCase):
             (
                 "vendor keyword outside both tables",
                 '{"type":"object","properties":{"a":{"type":"string","x-vendor":1}},"required":["a"],"additionalProperties":false}',
-                issue("/properties/a/x-vendor", "x-vendor", 'schema keyword "x-vendor" is not supported by the target host'),
+                issue("/properties/a/x-vendor", "x-vendor", 'schema keyword "x-vendor" has no verified equivalent on the target schema dialect'),
+            ),
+            (
+                "non-scalar enum",
+                '{"type":"object","properties":{"e":{"enum":["a",{}]}},"required":["e"],"additionalProperties":false}',
+                issue("/properties/e/enum", "enum", 'schema keyword "enum" has an invalid value'),
+            ),
+            (
+                "non-scalar const",
+                '{"type":"object","properties":{"e":{"const":{}}},"required":["e"],"additionalProperties":false}',
+                issue("/properties/e/const", "const", 'schema keyword "const" has an invalid value'),
             ),
             (
                 "external ref",
@@ -112,6 +124,11 @@ class TestPlanSchemaHostedAnthropic(unittest.TestCase):
                 "anyOf beside type",
                 '{"type":"object","anyOf":[{"type":"object","properties":{"a":{"type":"string"}},"required":["a"],"additionalProperties":false}],"additionalProperties":false}',
                 issue("/anyOf", "anyOf", 'schema keyword "anyOf" cannot be combined with constraint keywords'),
+            ),
+            (
+                "anyOf beside ref",
+                '{"type":"object","properties":{"x":{"anyOf":[{"type":"string"}],"$ref":"#/$defs/a"}},"required":["x"],"additionalProperties":false,"$defs":{"a":{"type":"string"}}}',
+                issue("/properties/x/anyOf", "anyOf", 'schema keyword "anyOf" cannot be combined with constraint keywords'),
             ),
             (
                 "allOf conflicting types",
@@ -143,11 +160,101 @@ class TestPlanSchemaHostedAnthropic(unittest.TestCase):
             got = hosted_issues(schema, SCHEMA_TARGET_JSON_SCHEMA, SCHEMA_HOST_ANTHROPIC)
             self.assertEqual(got, [want], name)
         passed = hosted_issues(
-            '{"type":"object","properties":{"c":{"const":"pii","description":"marker"},"n":{"type":"string","default":"n/a","title":"N"},"r":{"type":"string","pattern":"^re:","format":"uri"},"i":{"type":"array","items":{"type":"string"},"minItems":0}},"required":["c","n","r","i"],"additionalProperties":false}',
+            '{"type":"object","properties":{"c":{"const":"pii","description":"marker"},"n":{"type":"string","default":"n/a","title":"N"},"r":{"type":"string","pattern":"^re:","format":"uri"},"i":{"type":"array","items":{"type":"string"},"minItems":0.0},"j":{"type":"array","items":{"type":"string"},"minItems":1.0},"k":{"type":"array","items":{"type":"string"},"minItems":-0}},"required":["c","n","r","i","j","k"],"additionalProperties":false}',
             SCHEMA_TARGET_JSON_SCHEMA,
             SCHEMA_HOST_ANTHROPIC,
         )
         self.assertEqual(passed, [])
+
+
+class TestPlanSchemaHostedTwoPass(unittest.TestCase):
+    def test_planning_failure_suppresses_host_check(self) -> None:
+        mixed = hosted_issues(
+            '{"type":"object","properties":{"a":{"type":"string","title":"A"}},"required":["a"],"additionalProperties":false,"x-vendor":1}',
+            SCHEMA_TARGET_JSON_SCHEMA,
+            SCHEMA_HOST_OPENAI_STRICT,
+        )
+        self.assertEqual(
+            mixed,
+            [
+                issue(
+                    "/x-vendor",
+                    "x-vendor",
+                    'schema keyword "x-vendor" has no verified equivalent on the target schema dialect',
+                )
+            ],
+        )
+        shape = hosted_issues(
+            '{"type":"object","properties":{"w":{"type":"string","format":5}},"required":["w"],"additionalProperties":false}',
+            SCHEMA_TARGET_JSON_SCHEMA,
+            SCHEMA_HOST_OPENAI_STRICT,
+        )
+        self.assertEqual(
+            shape,
+            [issue("/properties/w/format", "format", 'schema keyword "format" has an invalid value')],
+        )
+
+    def test_host_check_sees_rewritten_schema(self) -> None:
+        def gemini_issues(text: str, host: str):
+            plan = plan_schema_hosted(
+                SchemaSite(
+                    path="tools[0].input_schema",
+                    schema=json.loads(text),
+                    source=SCHEMA_DIALECT_GEMINI_SCHEMA,
+                ),
+                SCHEMA_TARGET_JSON_SCHEMA,
+                host,
+            )
+            return list(plan.issues)
+
+        rewritten = gemini_issues(
+            '{"type":"OBJECT","properties":{"x":{"type":"ARRAY","items":{"type":"STRING"},"minItems":"2"}},"additionalProperties":false}',
+            SCHEMA_HOST_ANTHROPIC,
+        )
+        self.assertEqual(
+            rewritten,
+            [issue("/properties/x/minItems", "minItems", 'schema keyword "minItems" has an invalid value')],
+        )
+        nullable = gemini_issues(
+            '{"type":"OBJECT","nullable":true,"properties":{"a":{"type":"STRING"}},"required":["a"],"additionalProperties":false}',
+            SCHEMA_HOST_OPENAI_STRICT,
+        )
+        self.assertEqual(
+            nullable,
+            [issue("", "type", 'the schema root must declare type "object"')],
+        )
+        all_of = gemini_issues(
+            '{"type":"OBJECT","properties":{"u":{"allOf":[{"type":"STRING","nullable":true},{"type":"NULL"}]}},"required":["u"],"additionalProperties":false}',
+            SCHEMA_HOST_ANTHROPIC,
+        )
+        self.assertEqual(all_of, [])
+
+    def test_cycle_and_rule5_order(self) -> None:
+        cycle = hosted_issues(
+            '{"$defs":{"node":{"type":"object","properties":{"next":{"$ref":"#/$defs/node"}},"required":["next"],"additionalProperties":false}},"type":"object","properties":{"start":{"$ref":"#/$defs/node"},"z":{"type":"string","minLength":1}},"required":["start","z"],"additionalProperties":false}',
+            SCHEMA_TARGET_JSON_SCHEMA,
+            SCHEMA_HOST_ANTHROPIC,
+        )
+        self.assertEqual(
+            cycle,
+            [
+                issue("/$defs/node", "$ref", "recursive schemas are not supported by the target host"),
+                issue("/$defs/node/properties/next", "$ref", "recursive schemas are not supported by the target host"),
+                issue("/properties/z/minLength", "minLength", 'schema keyword "minLength" is not supported by the target host'),
+            ],
+        )
+        nested = hosted_issues(
+            '{"type":"object","properties":{"u":{"allOf":[{"allOf":[{"type":"string"}],"$ref":"#/$defs/a"},{"type":"string"}]}},"required":["u"],"additionalProperties":false,"$defs":{"a":{"type":"string"}}}',
+            SCHEMA_TARGET_JSON_SCHEMA,
+            SCHEMA_HOST_ANTHROPIC,
+        )
+        self.assertEqual(
+            nested,
+            [
+                issue('/properties/u/allOf/0/allOf', "allOf", 'schema keyword "allOf" cannot contain a member that directly holds "allOf"'),
+                issue('/properties/u/allOf/0/$ref', "$ref", 'schema keyword "allOf" cannot contain a member that directly holds "$ref"'),
+            ],
+        )
 
 
 class TestPlanSchemaAnthropicCycles(unittest.TestCase):
@@ -344,6 +451,45 @@ class TestFaceWiring(unittest.TestCase):
                 )
             ],
         )
+
+    def test_responses_gates(self) -> None:
+        from oxa.ir.constants import ROLE_USER
+        from oxa.ir.types import Message, TextBlock, Tool
+        from oxa.ir.types import Request as IrRequest
+
+        strict_tool = Tool(
+            name="g",
+            strict=True,
+            input_schema=json.loads(
+                '{"type":"object","properties":{"x":{"oneOf":[{"type":"string"}]}},"required":["x"],"additionalProperties":false}'
+            ),
+        )
+        req = IrRequest(
+            model="m",
+            messages=[Message(role=ROLE_USER, content=[TextBlock(text="hi")])],
+            tools=[strict_tool],
+        )
+        text, losses = responses_strict(req, host_schema_validation=True)
+        self.assertIsNone(text)
+        self.assertEqual(
+            [(loss.path, loss.field, loss.reason, loss.detail) for loss in losses],
+            [
+                (
+                    "tools[0].input_schema/properties/x/oneOf",
+                    "oneOf",
+                    "unsupported-semantic",
+                    'schema keyword "oneOf" is not supported by the target host',
+                )
+            ],
+        )
+        loose = IrRequest(
+            model="m",
+            messages=[Message(role=ROLE_USER, content=[TextBlock(text="hi")])],
+            tools=[Tool(name="loose", input_schema=strict_tool.input_schema)],
+        )
+        text, losses = responses_strict(loose, host_schema_validation=True)
+        self.assertIsNotNone(text)
+        self.assertEqual(losses, [])
 
 
 if __name__ == "__main__":
