@@ -519,6 +519,8 @@ func TestPlanSchemaHostedOpenAIStructure(t *testing.T) {
 			SchemaIssue{"/properties/a/title", "title", schemaHostNoEquivalent("title")}},
 		{"vendor keyword outside both tables", `{"type":"object","properties":{"a":{"type":"string","x-vendor":1}},"required":["a"],"additionalProperties":false}`,
 			SchemaIssue{"/properties/a/x-vendor", "x-vendor", schemaHostNoEquivalent("x-vendor")}},
+		{"external ref", `{"type":"object","properties":{"x":{"$ref":"https://example.invalid/schema.json"}},"required":["x"],"additionalProperties":false}`,
+			SchemaIssue{"/properties/x/$ref", "$ref", schemaHostRefInternalDetail}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -560,6 +562,8 @@ func TestPlanSchemaHostedAnthropic(t *testing.T) {
 			SchemaIssue{"", "additionalProperties", schemaHostAdditionalPropertiesDetail}},
 		{"numeric constraint", `{"type":"object","properties":{"n":{"type":"number","minimum":0}},"required":["n"],"additionalProperties":false}`,
 			SchemaIssue{"/properties/n/minimum", "minimum", schemaHostNoEquivalent("minimum")}},
+		{"external ref", `{"type":"object","properties":{"x":{"$ref":"https://example.invalid/schema.json"}},"required":["x"],"additionalProperties":false}`,
+			SchemaIssue{"/properties/x/$ref", "$ref", schemaHostRefInternalDetail}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

@@ -268,6 +268,10 @@ func (p *schemaPlanner) hostMember(keyword string, value schemaValue, at string)
 		return // reported by the whitelist branch above
 	}
 	switch keyword {
+	case "$ref":
+		if s := scalarOf(value); s.isString() && !strings.HasPrefix(s.text, "#") {
+			p.issue(at, keyword, schemaHostRefInternalDetail)
+		}
 	case "format":
 		if s := scalarOf(value); !s.isString() || !hostFormatValues[p.host][s.text] {
 			p.issue(at, keyword, schemaInvalidValue(keyword))

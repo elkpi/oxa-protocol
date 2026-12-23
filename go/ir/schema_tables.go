@@ -319,6 +319,7 @@ const (
 	schemaHostAdditionalPropertiesDetail = `schema keyword "additionalProperties" must be set to false on objects`
 	schemaHostRequiredDetail             = `every property of an object must be listed in "required"`
 	schemaHostRecursiveDetail            = "recursive schemas are not supported by the target host"
+	schemaHostRefInternalDetail          = `schema keyword "$ref" must be an internal reference`
 	schemaCyclicRequiredDetail           = "cyclic references are only supported in non-required properties"
 	schemaAnyOfSiblingDetail             = `schema keyword "anyOf" cannot be combined with constraint keywords`
 	schemaAllOfConflictDetail            = `schema keyword "allOf" cannot combine schemas with conflicting types`
