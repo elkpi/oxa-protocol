@@ -339,13 +339,13 @@ fn nonstream_cross_vectors() {
 
     assert_cross(&anthropic, &chatcompletions, 26);
     assert_cross(&anthropic, &responses, 24);
-    assert_cross(&anthropic, &anthropic, 13);
+    assert_cross(&anthropic, &anthropic, 14);
     assert_cross(&chatcompletions, &anthropic, 17);
     assert_cross(&chatcompletions, &responses, 14);
     assert_cross(&chatcompletions, &jev, 1);
     assert_cross(&responses, &anthropic, 31);
     assert_cross(&responses, &chatcompletions, 26);
-    assert_cross(&responses, &responses, 17);
+    assert_cross(&responses, &responses, 18);
     assert_cross(&responses, &jev, 1);
     assert_cross(&jev, &anthropic, 1);
     assert_cross(&jev, &chatcompletions, 1);
@@ -359,11 +359,11 @@ fn nonstream_cross_vectors() {
     assert_cross(&chatcompletions, &gemini, 7);
     assert_cross(&gemini, &responses, 7);
     assert_cross(&responses, &gemini, 7);
-    assert_cross(&gemini, &anthropic, 5);
+    assert_cross(&gemini, &anthropic, 6);
     assert_cross(&anthropic, &gemini, 4);
     assert_cross(&gemini, &jev, 1);
     assert_cross(&jev, &gemini, 1);
-    assert_cross(&gemini, &gemini, 3);
+    assert_cross(&gemini, &gemini, 4);
 
     let interactions = Interactions {
         config: gemini::Config::default(),

@@ -649,13 +649,16 @@ pub fn plan_strict_request(
     // The plan never edits the caller's request: rewrite into a clone.
     let mut out = req.clone();
     for (site, plan) in sites.iter().zip(&planned) {
-        if let Some(index) = tool_site_index(&site.path)
-            && let Some(tool) = out.tools.as_mut().and_then(|tools| tools.get_mut(index))
-            && (tool.input_schema.as_ref().map(Value::to_string).as_deref() != Some(&plan.schema)
-                || tool.input_schema_raw.as_deref() != Some(plan.schema.as_str()))
-        {
-            tool.input_schema = Some(schema_value_from_text(&plan.schema, &site.path, "tools")?);
-            tool.input_schema_raw = Some(plan.schema.clone());
+        if let Some(index) = tool_site_index(&site.path) {
+            if let Some(tool) = out.tools.as_mut().and_then(|tools| tools.get_mut(index))
+                && (tool.input_schema.as_ref().map(Value::to_string).as_deref()
+                    != Some(&plan.schema)
+                    || tool.input_schema_raw.as_deref() != Some(plan.schema.as_str()))
+            {
+                tool.input_schema =
+                    Some(schema_value_from_text(&plan.schema, &site.path, "tools")?);
+                tool.input_schema_raw = Some(plan.schema.clone());
+            }
             continue;
         }
         if let Some(params) = out.params.as_mut()
