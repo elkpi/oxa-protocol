@@ -192,9 +192,13 @@ Messages face. Callers do not name a profile. Leaving the option off is the
 default and changes nothing above. With the check enabled and a
 `json-schema` target, each site is additionally checked against the face's
 profile table (N-SC-19 or N-SC-20) after the planning of §7 found no
-violation. If the planning of §7 reports any violation, the host check is
-not run and only those violations are returned. When the host check runs,
-it sees the schema after the equivalence rewrites of §6. The check is gated
+violation for that site. If the planning of §7 reports any violation for a
+site, that site's host check is not run and only that site's planning
+violations are returned; other sites are planned and checked independently.
+When the host check runs, it sees the schema after the equivalence rewrites
+of §6. The check walks every schema object in pre-order, including
+subschemas under keywords the host table rejects; a rejected keyword's loss
+does not suppress checks on its subschemas. The check is gated
 by the site's own `strict` flag, which is
 what the providers scope their restrictions to:
 
@@ -253,8 +257,8 @@ Structural rules of Table A, each violation one loss:
 
 1. Every object schema must carry `additionalProperties` with the value
    `false`, as in Table O rule 2.
-2. No recursion: every subschema that carries a `$ref` participating in a
-   reference cycle (N-SC-21) is a violation.
+2. No recursion: every subschema that lies on a reference cycle (N-SC-21)
+   is a violation.
 3. An `anyOf` must not share its subschema with a constraint keyword:
    `type`, `properties`, `additionalProperties`, `required`, `items`,
    `enum`, `const`, `multipleOf`, `maximum`, `minimum`,
@@ -283,7 +287,8 @@ schema graph: an edge follows a `$ref` whose value is `#` or begins with
 `anyOf`, `allOf`, and `oneOf`, through a single-schema `items` and an
 object-valued `additionalProperties`; all other edges follow those same
 container members. A `$ref` that cannot be resolved participates in no
-cycle (rule 6 of its table covers external references). `reachRequired(N)`
+cycle (Table A rule 6 covers external references on both tables).
+`reachRequired(N)`
 holds when N still lies on a directed cycle after the graph drops every
 property edge that enters a non-required property; reference and container
 edges are never dropped. In Table GJ, a subschema N whose `reachRequired(N)`
@@ -307,8 +312,8 @@ pointer of the offending member, as N-SC-11 does elsewhere, except:
   member;
 - a Table A rule 5 loss is reported at the position of the keyword inside
   the member, `/allOf/` followed by the member index and the keyword name;
-- a cycle member (N-SC-21, Table A rule 2, Table GJ rule 4) is reported at
-  the pointer of the subschema on the cycle, with keyword `$ref`.
+- a cycle member (N-SC-21, Table A rule 2, Table GJ cycle rule) is reported
+  at the pointer of the subschema on the cycle, with keyword `$ref`.
 
 Each loss at a subschema is emitted in the order of its schema members;
 node-level structural losses and cycle-member losses follow that

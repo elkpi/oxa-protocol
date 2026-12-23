@@ -1,0 +1,95 @@
+{
+  "name": "cross.nonstream.gemini-to-anthropic-strict-schema-host-refused-rewritten-cycle",
+  "description": "Gemini-schema rewrites (type casing, nullable widening, dropping format enum) run before the Anthropic host check, so cycle members are reported at their rewritten pointers (spec/24 N-SC-18, Table A rule 2, N-SC-21, N-SC-22).",
+  "spec_version": "0.3.0",
+  "mode": "nonstream",
+  "conversion": "protocol-to-protocol",
+  "source": {
+    "protocol": "gemini"
+  },
+  "target": {
+    "protocol": "anthropic"
+  },
+  "input": {
+    "model": "gemini-3-pro",
+    "contents": [
+      {
+        "role": "user",
+        "parts": [
+          {
+            "text": "hi"
+          }
+        ]
+      }
+    ],
+    "generationConfig": {
+      "responseMimeType": "application/json",
+      "responseSchema": {
+        "$defs": {
+          "node": {
+            "type": "OBJECT",
+            "nullable": true,
+            "properties": {
+              "next": {
+                "$ref": "#/$defs/node"
+              }
+            },
+            "required": [
+              "next"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "type": "OBJECT",
+        "properties": {
+          "start": {
+            "$ref": "#/$defs/node"
+          },
+          "z": {
+            "type": "STRING",
+            "format": "enum",
+            "enum": [
+              "a"
+            ]
+          }
+        },
+        "required": [
+          "start",
+          "z"
+        ],
+        "additionalProperties": false
+      }
+    }
+  },
+  "expected_omitted": true,
+  "expected_losses": [
+    {
+      "path": "params.response_format.schema/$defs/node",
+      "field": "$ref",
+      "reason": "unsupported-semantic",
+      "detail": "recursive schemas are not supported by the target host"
+    },
+    {
+      "path": "params.response_format.schema/$defs/node/properties/next",
+      "field": "$ref",
+      "reason": "unsupported-semantic",
+      "detail": "recursive schemas are not supported by the target host"
+    }
+  ],
+  "tags": [
+    "cross",
+    "request",
+    "response_format",
+    "strict-schema",
+    "host-schema-validation",
+    "loss",
+    "n-sc-18",
+    "n-sc-20",
+    "n-sc-21",
+    "n-sc-22"
+  ],
+  "provenance": {
+    "doc_url": "https://platform.claude.com/docs/en/build-with-claude/structured-outputs/schema-rules",
+    "retrieved": "2026-12-22"
+  }
+}
