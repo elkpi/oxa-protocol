@@ -1059,6 +1059,14 @@ test("Table O structural rules and value domains (N-SC-19, N-SC-22)", () => {
         detail: `schema keyword "x-vendor" is not supported by the target host`,
       },
     ],
+    [
+      "external ref",
+      {
+        pointer: "/properties/x/$ref",
+        keyword: "$ref",
+        detail: `schema keyword "$ref" must be an internal reference`,
+      },
+    ],
   ];
   const schemas: readonly string[] = [
     `{"type":"array","items":{"type":"string"}}`,
@@ -1067,6 +1075,7 @@ test("Table O structural rules and value domains (N-SC-19, N-SC-22)", () => {
     `{"type":"object","properties":{"w":{"type":"string","format":"int64"}},"required":["w"],"additionalProperties":false}`,
     `{"type":"object","properties":{"a":{"type":"string","title":"A"}},"required":["a"],"additionalProperties":false}`,
     `{"type":"object","properties":{"a":{"type":"string","x-vendor":1}},"required":["a"],"additionalProperties":false}`,
+    `{"type":"object","properties":{"x":{"$ref":"https://example.invalid/schema.json"}},"required":["x"],"additionalProperties":false}`,
   ];
   for (const [index, [name, want]] of cases.entries()) {
     const got = hostedIssues(
@@ -1126,6 +1135,14 @@ test("Table A value domains and structural rules (N-SC-20, N-SC-22)", () => {
         detail: `schema keyword "minimum" is not supported by the target host`,
       },
     ],
+    [
+      "external ref",
+      {
+        pointer: "/properties/x/$ref",
+        keyword: "$ref",
+        detail: `schema keyword "$ref" must be an internal reference`,
+      },
+    ],
   ];
   const schemas: readonly string[] = [
     `{"type":"object","anyOf":[{"type":"object","properties":{"a":{"type":"string"}},"required":["a"],"additionalProperties":false}],"additionalProperties":false}`,
@@ -1133,6 +1150,7 @@ test("Table A value domains and structural rules (N-SC-20, N-SC-22)", () => {
     `{"type":"object","properties":{"u":{"allOf":[{"$ref":"#/definitions/x"},{"type":"object","properties":{"a":{"type":"string"}},"required":["a"],"additionalProperties":false}]}},"required":["u"],"additionalProperties":false}`,
     `{"type":"object","properties":{"i":{"type":"array","items":{"type":"string"},"minItems":2}},"required":["i"],"additionalProperties":false}`,
     `{"type":"object","properties":{"n":{"type":"number","minimum":0}},"required":["n"],"additionalProperties":false}`,
+    `{"type":"object","properties":{"x":{"$ref":"https://example.invalid/schema.json"}},"required":["x"],"additionalProperties":false}`,
   ];
   for (const [index, [name, want]] of cases.entries()) {
     const got = hostedIssues(

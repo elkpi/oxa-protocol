@@ -778,7 +778,10 @@ class Planner {
     at: readonly string[],
   ): void {
     if (!HOST_TABLES[this.host]!.has(keyword)) return;
-    if (keyword === "format") {
+    if (keyword === "$ref") {
+      if (typeof value === "string" && !value.startsWith("#"))
+        this.issue(at, keyword, HOST_REF_INTERNAL_DETAIL);
+    } else if (keyword === "format") {
       if (
         typeof value !== "string" ||
         !HOST_FORMAT_VALUES[this.host]!.has(value)
@@ -1294,6 +1297,8 @@ const HOST_ADDITIONAL_PROPERTIES_DETAIL = `schema keyword "additionalProperties"
 const HOST_REQUIRED_DETAIL = `every property of an object must be listed in "required"`;
 const HOST_RECURSIVE_DETAIL =
   "recursive schemas are not supported by the target host";
+const HOST_REF_INTERNAL_DETAIL =
+  'schema keyword "$ref" must be an internal reference';
 const CYCLIC_REQUIRED_DETAIL =
   "cyclic references are only supported in non-required properties";
 const ANY_OF_SIBLING_DETAIL = `schema keyword "anyOf" cannot be combined with constraint keywords`;
