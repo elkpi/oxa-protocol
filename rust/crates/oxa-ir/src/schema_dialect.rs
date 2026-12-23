@@ -1518,10 +1518,8 @@ impl Planner {
                     self.issue(at, keyword, invalid_value(keyword));
                 }
             }
-            "additionalProperties" => {
-                if !value.is_kind(ScalarKind::False) {
-                    self.issue(at, keyword, invalid_value(keyword));
-                }
+            "additionalProperties" if !value.is_kind(ScalarKind::False) => {
+                self.issue(at, keyword, invalid_value(keyword));
             }
             _ => {}
         }
