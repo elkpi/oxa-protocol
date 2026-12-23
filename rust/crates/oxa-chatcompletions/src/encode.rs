@@ -18,6 +18,24 @@ use crate::types::{
     TOOL_TYPE_FUNCTION, ToolWire, UsageWire,
 };
 
+type StrictEncodeWithPlan = (Option<Request>, Vec<Loss>, Option<IrRequest>);
+
+/// Strict-encoding helper that retains the planned request for JSON splices.
+fn encode_request_strict_with_plan(
+    req: &IrRequest,
+    config: &Config,
+    schema_fallback_name: &str,
+) -> Result<StrictEncodeWithPlan, Error> {
+    // N-SC-12: a structural error from the default encoder outranks a schema refusal.
+    encode_request(req, config)?;
+    let plan = plan_strict(req, config, schema_fallback_name)?;
+    let Some(planned) = plan.request else {
+        return Ok((None, plan.losses, None));
+    };
+    let (wire, losses) = encode_request(&planned, config)?;
+    Ok((Some(wire), losses, Some(planned)))
+}
+
 /// [`encode_request`] with strict schema handling (spec/24 N-SC-2). A refusal
 /// returns no request and only its refusal losses; `Err` is reserved for
 /// structural errors. `schema_fallback_name` names an anonymous json_schema
@@ -27,14 +45,8 @@ pub fn encode_request_strict_schema(
     config: &Config,
     schema_fallback_name: &str,
 ) -> Result<(Option<Request>, Vec<Loss>), Error> {
-    // N-SC-12: a structural error from the default encoder outranks a schema refusal.
-    encode_request(req, config)?;
-    let plan = plan_strict(req, config, schema_fallback_name)?;
-    let Some(planned) = plan.request else {
-        return Ok((None, plan.losses));
-    };
-    let (wire, losses) = encode_request(&planned, config)?;
-    Ok((Some(wire), losses))
+    let (wire, losses, _) = encode_request_strict_with_plan(req, config, schema_fallback_name)?;
+    Ok((wire, losses))
 }
 
 /// [`encode_request_strict_schema`] rendered to JSON text. Schemas keep their
@@ -46,12 +58,13 @@ pub fn encode_request_json_strict_schema(
     config: &Config,
     schema_fallback_name: &str,
 ) -> Result<(Option<String>, Vec<Loss>), Error> {
-    let (wire, losses) = encode_request_strict_schema(req, config, schema_fallback_name)?;
+    let (wire, losses, planned) =
+        encode_request_strict_with_plan(req, config, schema_fallback_name)?;
     let Some(wire) = wire else {
         return Ok((None, losses));
     };
+    let planned = planned.expect("a successful plan carries its request");
     let text = serde_json::to_string(&wire).map_err(|error| Error::new(error.to_string()))?;
-    let planned = plan_or_refuse(req, config, schema_fallback_name)?;
     let text = splice_chat_schema_text(&planned, text)?;
     Ok((Some(text), losses))
 }
@@ -133,15 +146,24 @@ pub fn encode_request_json_strict_schema_with_signatures(
     config: &Config,
     schema_fallback_name: &str,
 ) -> Result<(Option<String>, Vec<Loss>), Error> {
-    let (wire, losses) =
-        encode_request_strict_schema_with_signatures(req, options, config, schema_fallback_name)?;
-    let Some(wire) = wire else {
-        return Ok((None, losses));
-    };
-    let text = serde_json::to_string(&wire).map_err(|error| Error::new(error.to_string()))?;
-    let planned = plan_or_refuse(req, config, schema_fallback_name)?;
-    let text = splice_chat_schema_text(&planned, text)?;
-    Ok((Some(text), losses))
+    oxa_ir::encode_strict_request_with_signatures(
+        req,
+        options,
+        oxa_ir::SignatureTarget {
+            origin: oxa_ir::SignatureOrigin::GenerateContent,
+            name: "chatcompletions",
+        },
+        |planned| plan_strict(planned, config, schema_fallback_name),
+        |gate| encode_request_impl(req, config, gate).map(|_| ()),
+        |planned, _plan, gate| {
+            let (wire, losses) = encode_request_impl(planned, config, gate)?;
+            let text =
+                serde_json::to_string(&wire).map_err(|error| Error::new(error.to_string()))?;
+            let text = splice_chat_schema_text(planned, text)?;
+            Ok((text, losses))
+        },
+        |err| Error::new(err.to_string()),
+    )
 }
 
 /// Plans the request for the JSON Schema target, mapping a planning error to
@@ -167,17 +189,6 @@ fn plan_strict(
         },
     )
     .map_err(|err| Error::new(format!("chatcompletions: {err}")))
-}
-
-/// Plans a request that has already encoded once, so a refusal here is a bug.
-fn plan_or_refuse(
-    req: &IrRequest,
-    config: &Config,
-    schema_fallback_name: &str,
-) -> Result<IrRequest, Error> {
-    plan_strict(req, config, schema_fallback_name)?
-        .request
-        .ok_or_else(|| Error::new("chatcompletions: strict plan refused without an error"))
 }
 
 /// Converts an IR request to a Chat Completions wire request (IR → face).
