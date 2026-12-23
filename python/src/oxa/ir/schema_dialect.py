@@ -268,7 +268,7 @@ class _Planner:
     rewrite: bool = False
     upper: bool = False
     rules: bool = False
-    host: str = ""
+    cycle: set[int] = field(default_factory=set)
     issues: list[SchemaIssue] = field(default_factory=list)
     edits: list[_Edit] = field(default_factory=list)
     source: RawDocument | None = None
@@ -290,100 +290,6 @@ class _Planner:
 
     def _issue(self, path: SchemaPath, keyword: str, detail: str) -> None:
         self.issues.append(SchemaIssue(pointer=_pointer(path), keyword=keyword, detail=detail))
-
-    def _host_member(self, keyword: str, value: Any, at: SchemaPath) -> None:
-        if keyword not in _HOST_TABLES[self.host]:
-            return  # reported by the whitelist branch in walk
-        if keyword == "$ref":
-            if isinstance(value, str) and not value.startswith("#"):
-                self._issue(at, keyword, _HOST_REF_INTERNAL_DETAIL)
-        elif keyword == "format":
-            if not (isinstance(value, str) and value in _HOST_FORMAT_VALUES[self.host]):
-                self._issue(at, keyword, _invalid_value(keyword))
-        elif keyword == "minItems":
-            if self.host == SCHEMA_HOST_ANTHROPIC and not (
-                _is_number(value) and value in (0, 1)
-            ):
-                self._issue(at, keyword, _invalid_value(keyword))
-        elif keyword == "enum":
-            if self.host == SCHEMA_HOST_ANTHROPIC and isinstance(value, list):
-                if not all(_host_scalar_enum(item) for item in value):
-                    self._issue(at, keyword, _invalid_value(keyword))
-        elif keyword == "const":
-            if self.host == SCHEMA_HOST_ANTHROPIC and not _host_scalar_enum(value):
-                self._issue(at, keyword, _invalid_value(keyword))
-        elif keyword == "additionalProperties":
-            if value is not False:
-                self._issue(at, keyword, _invalid_value(keyword))
-
-    def _host_structural(self, obj: dict[str, Any], path: SchemaPath, at_root: bool) -> None:
-        if self.host == SCHEMA_HOST_ANTHROPIC:
-            # Rule 3: one loss for the combination, at the anyOf member
-            # position (N-SC-22).
-            if "anyOf" in obj:
-                for keyword in obj:
-                    if keyword != "anyOf" and keyword in _HOST_ANY_OF_SIBLINGS:
-                        self._issue(path + ("anyOf",), "anyOf", _ANY_OF_SIBLING_DETAIL)
-                        break
-            # Rules 4 and 5: allOf composition, on two or more members.
-            all_of = obj.get("allOf")
-            if isinstance(all_of, list) and len(all_of) >= 2:
-                members = [item if isinstance(item, dict) else None for item in all_of]
-                for mi, member in enumerate(members):
-                    if member is None:
-                        continue
-                    # Rule 5: a member directly carrying a composition keyword.
-                    for nested in ("$ref", "anyOf", "allOf"):
-                        if nested in member:
-                            self._issue(
-                                path + ("allOf", str(mi), nested),
-                                nested,
-                                _all_of_nested_detail(nested),
-                            )
-                    # Rule 4: directly declared types disjoint from an earlier
-                    # member's, reported once at the later member.
-                    types = _host_type_set(member)
-                    if types:
-                        for earlier in members[:mi]:
-                            if earlier is None:
-                                continue
-                            other = _host_type_set(earlier)
-                            if not other:
-                                continue
-                            if other.isdisjoint(types):
-                                self._issue(
-                                    path + ("allOf", str(mi)),
-                                    "allOf",
-                                    _ALL_OF_CONFLICT_DETAIL,
-                                )
-                                break
-        # Rules on every object schema: an explicit additionalProperties:
-        # false (Table O rule 2, Table A rule 1) and, on OpenAI, every
-        # property in required (Table O rule 3).
-        if _host_is_object_schema(obj):
-            if "additionalProperties" not in obj:
-                self._issue(path, "additionalProperties", _HOST_ADDITIONAL_PROPERTIES_DETAIL)
-            if self.host == SCHEMA_HOST_OPENAI_STRICT:
-                required = set()
-                req_list = obj.get("required")
-                if isinstance(req_list, list):
-                    required.update(item for item in req_list if isinstance(item, str))
-                properties = obj.get("properties")
-                if isinstance(properties, dict):
-                    for name in properties:
-                        if name not in required:
-                            self._issue(
-                                path + ("properties", name),
-                                "required",
-                                _HOST_REQUIRED_DETAIL,
-                            )
-        # Table O rule 1: the root is a single-type object and not an anyOf.
-        if at_root and self.host == SCHEMA_HOST_OPENAI_STRICT:
-            root_object = obj.get("type") == "object"
-            if "anyOf" in obj:
-                root_object = False
-            if not root_object:
-                self._issue(path, "type", _HOST_ROOT_DETAIL)
 
     def walk(self, obj: dict[str, Any], path: SchemaPath, depth: int) -> None:
         if depth > SCHEMA_MAX_DEPTH:
@@ -461,39 +367,10 @@ class _Planner:
                     self.edits.append(_Edit(at, int(value)))
                     continue
             shape = _shape_table(self.dialect).get(keyword)
-            host_allowed = not self.host or keyword in _HOST_TABLES[self.host]
             if shape is None:
-                if self.host:
-                    # A keyword neither table knows is reported in the host's
-                    # own wording, unless Table A rule 3 covers it beside an
-                    # anyOf (the structural pass reports that combination).
-                    if (
-                        self.host != SCHEMA_HOST_ANTHROPIC
-                        or keyword not in _HOST_ANY_OF_SIBLINGS
-                        or "anyOf" not in obj
-                    ):
-                        self._issue(at, keyword, _host_no_equivalent(keyword))
-                        continue
-                else:
-                    self._issue(at, keyword, _no_equivalent(keyword))
-                    continue
-            elif not host_allowed:
-                # In Table J but outside the host table (N-SC-19/20): refused
-                # here, except a constraint keyword beside an anyOf, which the
-                # structural pass reports once as rule 3 (N-SC-22) and whose
-                # subschemas keep their own Table J checks.
-                if (
-                    self.host != SCHEMA_HOST_ANTHROPIC
-                    or keyword not in _HOST_ANY_OF_SIBLINGS
-                    or "anyOf" not in obj
-                ):
-                    self._issue(at, keyword, _host_no_equivalent(keyword))
-                    continue
-            elif self.host:
-                self._host_member(keyword, value, at)
+                self._issue(at, keyword, _no_equivalent(keyword))
+                continue
             children.extend(self._check_shape(value, shape, at, keyword, depth))
-        if self.host:
-            self._host_structural(obj, path, at_root)
         if drop_format:
             self.edits.append(_Edit(path + ("format",), remove=True))
         if drop_nullable:
@@ -505,6 +382,8 @@ class _Planner:
                 self._issue(path, "$ref", _REF_SIBLING_DETAIL)
             if not at_root and "$defs" in obj:
                 self._issue(path + ("$defs",), "$defs", _DEFS_ROOT_DETAIL)
+        if id(obj) in self.cycle:
+            self._issue(path, "$ref", _CYCLIC_REQUIRED_DETAIL)
         for node, child_path, child_depth in children:
             self.walk(node, child_path, child_depth)
 
@@ -683,11 +562,8 @@ def _update_path(node: Any, path: SchemaPath, edit: _Edit) -> Any:
 
 
 def _common_issues(preferred: list[SchemaIssue], fallback: list[SchemaIssue]) -> tuple[SchemaIssue, ...]:
-    common = [
-        issue
-        for issue in preferred
-        if any(other.pointer == issue.pointer and other.keyword == issue.keyword for other in fallback)
-    ]
+    other = {(issue.pointer, issue.keyword) for issue in fallback}
+    common = [issue for issue in preferred if (issue.pointer, issue.keyword) in other]
     return tuple(common or preferred)
 
 
@@ -743,27 +619,40 @@ def plan_schema_hosted(site: SchemaSite, target: str, host: str) -> SchemaPlan:
     _container_depth(site.schema, 1)
     gemini_source = site.source == SCHEMA_DIALECT_GEMINI_SCHEMA
     if target == SCHEMA_TARGET_JSON_SCHEMA:
-        planner = _Planner(
-            SCHEMA_DIALECT_JSON_SCHEMA, rewrite=gemini_source, host=host, source=source
-        )
+        planner = _Planner(SCHEMA_DIALECT_JSON_SCHEMA, rewrite=gemini_source, source=source)
         planner.walk(site.schema, (), 1)
-        issues = list(planner.issues)
-        if host == SCHEMA_HOST_ANTHROPIC:
-            issues.extend(_check_ref_cycles(site.schema, required_only=False))
-        if issues:
-            return SchemaPlan(host="", schema=None, issues=tuple(issues))
+        if planner.issues:
+            return SchemaPlan(host="", schema=None, issues=tuple(planner.issues))
+        planned_schema = _rewritten(site.schema, planner)
+        if host:
+            # N-SC-18: the host check runs only after planning is clean and
+            # sees the rewritten schema.
+            cycle = (
+                _cycle_node_ids(planned_schema, required_only=False)
+                if host == SCHEMA_HOST_ANTHROPIC
+                else set()
+            )
+            validator = _HostValidator(host, cycle)
+            validator.walk(planned_schema, (), True)
+            if validator.issues:
+                return SchemaPlan(host="", schema=None, issues=tuple(validator.issues))
         return SchemaPlan(
             host=SCHEMA_DIALECT_JSON_SCHEMA,
-            schema=_rewritten(site.schema, planner),
+            schema=planned_schema,
             issues=(),
         )
     if target == SCHEMA_TARGET_GEMINI:
         if gemini_source:
             return SchemaPlan(host=SCHEMA_DIALECT_GEMINI_SCHEMA, schema=site.schema, issues=())
-        preferred = _Planner(SCHEMA_DIALECT_GEMINI_JSON_SCHEMA, rules=True, source=source)
+        # N-SC-21: the Table GJ cycle rule is part of the default check and
+        # emits its losses at each cycle subschema's pre-order position.
+        preferred = _Planner(
+            SCHEMA_DIALECT_GEMINI_JSON_SCHEMA,
+            rules=True,
+            cycle=_cycle_node_ids(site.schema, required_only=True),
+            source=source,
+        )
         preferred.walk(site.schema, (), 1)
-        # N-SC-21: the Table GJ cycle rule is part of the default check.
-        preferred.issues.extend(_check_ref_cycles(site.schema, required_only=True))
         if not preferred.issues:
             return SchemaPlan(host=SCHEMA_DIALECT_GEMINI_JSON_SCHEMA, schema=site.schema, issues=())
         fallback = _Planner(SCHEMA_DIALECT_GEMINI_SCHEMA, upper=True, source=source)
@@ -835,7 +724,7 @@ _HOST_ANY_OF_SIBLINGS = {
     "type", "properties", "additionalProperties", "required", "items", "enum",
     "const", "multipleOf", "maximum", "minimum", "exclusiveMaximum",
     "exclusiveMinimum", "maxLength", "minLength", "pattern", "minItems",
-    "maxItems", "allOf", "oneOf", "not", "if", "then", "else",
+    "maxItems", "allOf", "oneOf", "not", "if", "then", "else", "$ref",
 }
 
 
@@ -868,11 +757,163 @@ def _host_type_set(obj: dict[str, Any]) -> set[str] | None:
     return names
 
 
-def _check_ref_cycles(root: dict[str, Any], required_only: bool) -> list[SchemaIssue]:
-    """Reports one ``$ref`` issue per subschema on a cycle, in pre-order
-    (N-SC-21, N-SC-22). Table GJ drops every property edge entering a
-    non-required property before the analysis; Table A analyzes the full
-    graph."""
+class _HostValidator:
+    """Checks a planned schema against the host profile of N-SC-18
+    (spec/24 §5a). It runs only after planning reported no violation and sees
+    the rewritten schema."""
+
+    def __init__(self, host: str, cycle: set[int]) -> None:
+        self.host = host
+        self.cycle = cycle
+        self.issues: list[SchemaIssue] = []
+
+    def _issue(self, path: SchemaPath, keyword: str, detail: str) -> None:
+        self.issues.append(SchemaIssue(pointer=_pointer(path), keyword=keyword, detail=detail))
+
+    def walk(self, obj: dict[str, Any], path: SchemaPath, at_root: bool) -> None:
+        keys = list(obj.keys())
+        children: list[tuple[dict[str, Any], SchemaPath]] = []
+        any_of_at = "anyOf" in obj
+        table = _HOST_TABLES[self.host]
+        for keyword in keys:
+            value = obj[keyword]
+            at = path + (keyword,)
+            if keyword not in table:
+                if not (
+                    self.host == SCHEMA_HOST_ANTHROPIC
+                    and any_of_at
+                    and keyword in _HOST_ANY_OF_SIBLINGS
+                ):
+                    self._issue(at, keyword, _host_no_equivalent(keyword))
+            else:
+                self._host_member(keyword, value, at)
+            shape = _SHAPE_JSON_SCHEMA.get(keyword)
+            if shape is not None:
+                children.extend(_host_shape_children(value, shape, at))
+        self._host_structural(obj, path, at_root, any_of_at)
+        if id(obj) in self.cycle:
+            self._issue(path, "$ref", _HOST_RECURSIVE_DETAIL)
+        for child, child_path in children:
+            self.walk(child, child_path, False)
+
+    def _host_member(self, keyword: str, value: Any, at: SchemaPath) -> None:
+        if keyword == "$ref":
+            if isinstance(value, str) and not value.startswith("#"):
+                self._issue(at, keyword, _HOST_REF_INTERNAL_DETAIL)
+        elif keyword == "format":
+            if not (isinstance(value, str) and value in _HOST_FORMAT_VALUES[self.host]):
+                self._issue(at, keyword, _invalid_value(keyword))
+        elif keyword == "minItems":
+            if self.host == SCHEMA_HOST_ANTHROPIC and not (
+                _is_number(value) and value in (0, 1)
+            ):
+                self._issue(at, keyword, _invalid_value(keyword))
+        elif keyword == "enum":
+            if isinstance(value, list) and not all(_host_scalar_enum(item) for item in value):
+                self._issue(at, keyword, _invalid_value(keyword))
+        elif keyword == "const":
+            if not _host_scalar_enum(value):
+                self._issue(at, keyword, _invalid_value(keyword))
+        elif keyword == "additionalProperties":
+            if value is not False:
+                self._issue(at, keyword, _invalid_value(keyword))
+
+    def _host_structural(
+        self, obj: dict[str, Any], path: SchemaPath, at_root: bool, any_of_at: bool
+    ) -> None:
+        if self.host == SCHEMA_HOST_ANTHROPIC:
+            # Rule 3: one loss for the combination, at the anyOf member
+            # position (N-SC-22).
+            if any_of_at:
+                for keyword in obj:
+                    if keyword != "anyOf" and keyword in _HOST_ANY_OF_SIBLINGS:
+                        self._issue(path + ("anyOf",), "anyOf", _ANY_OF_SIBLING_DETAIL)
+                        break
+            # Rules 4 and 5: allOf composition, on two or more members.
+            all_of = obj.get("allOf")
+            if isinstance(all_of, list) and len(all_of) >= 2:
+                members = [item if isinstance(item, dict) else None for item in all_of]
+                types = [_host_type_set(member) if member is not None else None for member in members]
+                for mi, member in enumerate(members):
+                    if member is None:
+                        continue
+                    # Rule 5: directly held composition keywords in document order.
+                    for keyword in member:
+                        if keyword in ("$ref", "anyOf", "allOf"):
+                            self._issue(
+                                path + ("allOf", mi, keyword),
+                                keyword,
+                                _all_of_nested_detail(keyword),
+                            )
+                    # Rule 4: directly declared types disjoint from an earlier
+                    # member's, reported once at the later member.
+                    declared = types[mi]
+                    if declared:
+                        for earlier in types[:mi]:
+                            if earlier and earlier.isdisjoint(declared):
+                                self._issue(
+                                    path + ("allOf", mi),
+                                    "allOf",
+                                    _ALL_OF_CONFLICT_DETAIL,
+                                )
+                                break
+        # Rules on every object schema: an explicit additionalProperties:
+        # false (Table O rule 2, Table A rule 1) and, on OpenAI, every
+        # property in required (Table O rule 3).
+        if _host_is_object_schema(obj):
+            if "additionalProperties" not in obj:
+                self._issue(path, "additionalProperties", _HOST_ADDITIONAL_PROPERTIES_DETAIL)
+            if self.host == SCHEMA_HOST_OPENAI_STRICT:
+                required = set()
+                req_list = obj.get("required")
+                if isinstance(req_list, list):
+                    required.update(item for item in req_list if isinstance(item, str))
+                properties = obj.get("properties")
+                if isinstance(properties, dict):
+                    for name in properties:
+                        if name not in required:
+                            self._issue(
+                                path + ("properties", name),
+                                "required",
+                                _HOST_REQUIRED_DETAIL,
+                            )
+        # Table O rule 1: the root is a single-type object and not an anyOf.
+        if at_root and self.host == SCHEMA_HOST_OPENAI_STRICT:
+            root_object = obj.get("type") == "object"
+            if any_of_at:
+                root_object = False
+            if not root_object:
+                self._issue(path, "type", _HOST_ROOT_DETAIL)
+
+
+def _host_shape_children(
+    value: Any, shape: str, at: SchemaPath
+) -> list[tuple[dict[str, Any], SchemaPath]]:
+    if isinstance(value, list):
+        if shape != "schemaArray":
+            return []
+        return [
+            (item, at + (index,))
+            for index, item in enumerate(value)
+            if isinstance(item, dict)
+        ]
+    if not isinstance(value, dict):
+        return []
+    if shape == "schemas":
+        return [
+            (child, at + (name,))
+            for name, child in value.items()
+            if isinstance(child, dict)
+        ]
+    if shape in ("schema", "booleanOrSchema"):
+        return [(value, at)]
+    return []
+
+
+def _cycle_node_ids(root: dict[str, Any], required_only: bool) -> set[int]:
+    """Returns the ids of the subschemas on a reference cycle (N-SC-21).
+    Table GJ passes required_only=True to drop every property edge entering a
+    non-required property; Table A analyzes the full graph."""
     nodes: dict[int, dict[str, Any]] = {}
     order: list[int] = []
 
@@ -978,17 +1019,7 @@ def _check_ref_cycles(root: dict[str, Any], required_only: bool) -> list[SchemaI
                 parent = frames[-1][0]
                 if low[node_index] < low[parent]:
                     low[parent] = low[node_index]
-    issues = []
-    for index, node_id in enumerate(order):
-        if index in on_cycle:
-            issues.append(
-                SchemaIssue(
-                    pointer=nodes[node_id]["pointer"],
-                    keyword="$ref",
-                    detail=_CYCLIC_REQUIRED_DETAIL if required_only else _HOST_RECURSIVE_DETAIL,
-                )
-            )
-    return issues
+    return {order[index] for index in on_cycle}
 
 
 def _decode_ref_target(root: dict[str, Any], reference: str) -> dict[str, Any] | None:

@@ -84,20 +84,15 @@ def _build_signature_gate(
     )
 
 
-def encode_request_strict_schema(
+def _encode_request_strict_schema_with_plan(
     req: Request,
-    table: Table | None = None,
-    gemini_compat_output: bool = False,
-    schema_fallback_name: str = "",
-    host_schema_validation: bool = False,
-    *,
-    signature_bindings: Sequence[SignatureBinding] | None = None,
-    expected_signature_origin: SignatureOrigin | None = None,
-) -> tuple[dict[str, Any] | None, list[Loss]]:
-    """encode_request with strict schema handling (spec/24 N-SC-2).
-
-    A refusal returns no request and only its refusal losses.
-    """
+    table: Table | None,
+    gemini_compat_output: bool,
+    schema_fallback_name: str,
+    host_schema_validation: bool,
+    signature_bindings: Sequence[SignatureBinding] | None,
+    expected_signature_origin: SignatureOrigin | None,
+):
     from oxa.ir.schema_dialect import (
         SCHEMA_HOST_OPENAI_STRICT,
         SCHEMA_TARGET_JSON_SCHEMA,
@@ -116,8 +111,35 @@ def encode_request_strict_schema(
         host_schema=SCHEMA_HOST_OPENAI_STRICT if host_schema_validation else "",
     ))
     if plan.request is None:
-        return None, list(plan.losses)
-    return _encode_request(plan.request, table, gemini_compat_output, gate)
+        return None, list(plan.losses), plan
+    wire, losses = _encode_request(plan.request, table, gemini_compat_output, gate)
+    return wire, losses, plan
+
+
+def encode_request_strict_schema(
+    req: Request,
+    table: Table | None = None,
+    gemini_compat_output: bool = False,
+    schema_fallback_name: str = "",
+    host_schema_validation: bool = False,
+    *,
+    signature_bindings: Sequence[SignatureBinding] | None = None,
+    expected_signature_origin: SignatureOrigin | None = None,
+) -> tuple[dict[str, Any] | None, list[Loss]]:
+    """encode_request with strict schema handling (spec/24 N-SC-2).
+
+    A refusal returns no request and only its refusal losses.
+    """
+    wire, losses, _ = _encode_request_strict_schema_with_plan(
+        req,
+        table,
+        gemini_compat_output,
+        schema_fallback_name,
+        host_schema_validation,
+        signature_bindings,
+        expected_signature_origin,
+    )
+    return wire, losses
 
 
 def encode_request_json_strict_schema(
@@ -135,27 +157,21 @@ def encode_request_json_strict_schema(
     non-canonical number token such as `-0` survives the strict encode."""
     from oxa._raw_schema import serialize_json_with_schema
     from oxa._wire import dump_json
-    from oxa.ir.schema_dialect import StrictOptions, plan_strict_request, SCHEMA_TARGET_JSON_SCHEMA
 
-    wire, losses = encode_request_strict_schema(
+    wire, losses, plan = _encode_request_strict_schema_with_plan(
         req,
         table,
         gemini_compat_output,
         schema_fallback_name,
         host_schema_validation,
-        signature_bindings=signature_bindings,
-        expected_signature_origin=expected_signature_origin,
+        signature_bindings,
+        expected_signature_origin,
     )
     if wire is None:
         return None, losses
     # The plan rewrites schemas and carries the rewritten text as schema_raw;
     # read the format off the planned request so the splice never writes back
     # a source the plan replaced.
-    plan = plan_strict_request(req, SCHEMA_TARGET_JSON_SCHEMA, StrictOptions(
-        response_format_name_required=True,
-        schema_fallback_name=schema_fallback_name,
-        anonymous_name_loss_detail="Chat Completions requires a non-empty schema name",
-    ))
     fmt = plan.request.params.response_format if plan.request and plan.request.params else None
     if isinstance(fmt, ResponseFormatJsonSchema) and fmt.schema_raw is not None:
         return (
