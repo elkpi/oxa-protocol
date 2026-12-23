@@ -75,6 +75,8 @@ constexpr std::string_view kHostRequiredDetail =
     "every property of an object must be listed in \"required\"";
 constexpr std::string_view kHostRecursiveDetail =
     "recursive schemas are not supported by the target host";
+constexpr std::string_view kHostRefInternalDetail =
+    "schema keyword \"$ref\" must be an internal reference";
 constexpr std::string_view kCyclicRequiredDetail =
     "cyclic references are only supported in non-required properties";
 constexpr std::string_view kAnyOfSiblingDetail =
@@ -334,7 +336,11 @@ bool is_array_member(const json::Value& object, std::string_view key) {
 void Planner::host_member(const std::string& keyword, const json::Value& value,
                           const std::string& at) {
     if (!host_table(host, keyword)) return;
-    if (keyword == "format") {
+    if (keyword == "$ref") {
+        if (value.is_string() && !value.as_string().starts_with('#')) {
+            issue(at, keyword, std::string(kHostRefInternalDetail));
+        }
+    } else if (keyword == "format") {
         const bool bad = !(value.is_string() && host_format_value(host, value.as_string()));
         if (bad) issue(at, keyword, invalid_value(keyword));
     } else if (keyword == "minItems") {
