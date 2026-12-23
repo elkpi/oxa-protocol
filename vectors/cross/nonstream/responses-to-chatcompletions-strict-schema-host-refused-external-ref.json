@@ -32,9 +32,9 @@
       "detail": "schema keyword \"$ref\" must be an internal reference"
     }
   ],
-  "tags": ["cross", "request", "tools", "strict-schema", "host-schema-validation", "loss", "n-sc-19", "n-sc-20", "n-sc-22"],
+  "tags": ["cross", "request", "tools", "strict-schema", "host-schema-validation", "loss", "n-sc-18", "n-sc-19", "n-sc-20", "n-sc-22"],
   "provenance": {
-    "doc_url": "https://platform.claude.com/docs/en/build-with-claude/structured-outputs/schema-rules",
+    "doc_url": "https://developers.openai.com/api/docs/guides/structured-outputs",
     "retrieved": "2026-12-22"
   }
 }
