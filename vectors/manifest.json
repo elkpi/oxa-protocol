@@ -3441,6 +3441,24 @@
       "sha256": "fc33c00bcde6b37fb60666996770eb653dff055ea277a8fdb39bd6dedfdfd504"
     },
     {
+      "name": "cross.nonstream.anthropic-to-anthropic-strict-schema-host-refused-cycle-node-order",
+      "file": "cross/nonstream/anthropic-to-anthropic-strict-schema-host-refused-cycle-node-order.json",
+      "tags": [
+        "cross",
+        "request",
+        "tools",
+        "strict-schema",
+        "host-schema-validation",
+        "loss",
+        "n-sc-11",
+        "n-sc-18",
+        "n-sc-20",
+        "n-sc-21",
+        "n-sc-22"
+      ],
+      "sha256": "aa028d3ef7f87512755c43470fcf2556f337b13a2895dbe1fecdb2a251dc8a1b"
+    },
+    {
       "name": "cross.nonstream.anthropic-to-anthropic-strict-schema-host-refused-cycle-order",
       "file": "cross/nonstream/anthropic-to-anthropic-strict-schema-host-refused-cycle-order.json",
       "tags": [
@@ -4750,6 +4768,23 @@
       "sha256": "58955bea5ec30a4ffd4037ad8a6185f330f440c9c3952a2f7ebc472104dc4fe4"
     },
     {
+      "name": "cross.nonstream.gemini-to-anthropic-strict-schema-host-refused-rewritten-cycle",
+      "file": "cross/nonstream/gemini-to-anthropic-strict-schema-host-refused-rewritten-cycle.json",
+      "tags": [
+        "cross",
+        "request",
+        "response_format",
+        "strict-schema",
+        "host-schema-validation",
+        "loss",
+        "n-sc-18",
+        "n-sc-20",
+        "n-sc-21",
+        "n-sc-22"
+      ],
+      "sha256": "4f74ba9dbca47ce9fdc1710556fad9cf4b3df314feb980f800d998405f5ff44f"
+    },
+    {
       "name": "cross.nonstream.gemini-to-anthropic-strict-schema-host-refused-rewritten-minitems",
       "file": "cross/nonstream/gemini-to-anthropic-strict-schema-host-refused-rewritten-minitems.json",
       "tags": [
@@ -4916,6 +4951,21 @@
         "n-sc-22"
       ],
       "sha256": "e8d4697ebdf1946b1768e4fab32ae5abce70314bd1ddd4027fef602a0de9abb3"
+    },
+    {
+      "name": "cross.nonstream.gemini-to-gemini-strict-schema-cyclic-required-ref-order",
+      "file": "cross/nonstream/gemini-to-gemini-strict-schema-cyclic-required-ref-order.json",
+      "tags": [
+        "cross",
+        "request",
+        "tools",
+        "strict-schema",
+        "loss",
+        "n-sc-11",
+        "n-sc-21",
+        "n-sc-22"
+      ],
+      "sha256": "c0653cf44681a024c0784815e8c3b81ecf90d3210ab2448b07d43b2b190a5759"
     },
     {
       "name": "cross.nonstream.gemini-to-gemini-strict-schema-request",
@@ -6093,11 +6143,11 @@
         "strict-schema",
         "host-schema-validation",
         "loss",
-        "n-sc-18",
         "n-sc-19",
+        "n-sc-20",
         "n-sc-22"
       ],
-      "sha256": "244cd91023dfde72c5d155980bebe9971b9bb44d8f90090e74e28e19558331d1"
+      "sha256": "edf96e89116944147469f4c54f8f02dff614a1076611fbccd9428d7091acad1d"
     },
     {
       "name": "cross.nonstream.responses-to-chatcompletions-strict-schema-host-refused-tool",
@@ -6534,6 +6584,22 @@
         "n-sc-18"
       ],
       "sha256": "f71646ca0ef4f59776845b0fd09fad08dabbe98cdef7f50244859a703f6cccad"
+    },
+    {
+      "name": "cross.nonstream.responses-to-responses-strict-schema-host-refused-nested-outside-keyword",
+      "file": "cross/nonstream/responses-to-responses-strict-schema-host-refused-nested-outside-keyword.json",
+      "tags": [
+        "cross",
+        "request",
+        "tools",
+        "strict-schema",
+        "host-schema-validation",
+        "loss",
+        "n-sc-18",
+        "n-sc-19",
+        "n-sc-22"
+      ],
+      "sha256": "018cafbe434a8b438173736c6d0ecfd99ba1785cd8da64990d7197e26944295e"
     },
     {
       "name": "cross.nonstream.responses-to-responses-strict-schema-host-refused-partial",

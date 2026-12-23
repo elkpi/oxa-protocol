@@ -1,0 +1,98 @@
+{
+  "name": "cross.nonstream.gemini-to-gemini-strict-schema-cyclic-required-ref-order",
+  "description": "Table GJ cycle-member losses are emitted at each cycle subschema's pre-order position, before a later member's loss (spec/24 Table GJ cycle rule, N-SC-11, N-SC-21, N-SC-22).",
+  "spec_version": "0.3.0",
+  "mode": "nonstream",
+  "conversion": "protocol-to-protocol",
+  "source": {
+    "protocol": "gemini"
+  },
+  "target": {
+    "protocol": "gemini"
+  },
+  "input": {
+    "contents": [
+      {
+        "role": "user",
+        "parts": [
+          {
+            "text": "hi"
+          }
+        ]
+      }
+    ],
+    "tools": [
+      {
+        "functionDeclarations": [
+          {
+            "name": "g",
+            "parametersJsonSchema": {
+              "$defs": {
+                "node": {
+                  "type": "object",
+                  "properties": {
+                    "next": {
+                      "$ref": "#/$defs/node"
+                    }
+                  },
+                  "required": [
+                    "next"
+                  ]
+                }
+              },
+              "type": "object",
+              "properties": {
+                "start": {
+                  "$ref": "#/$defs/node"
+                },
+                "z": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              },
+              "required": [
+                "start",
+                "z"
+              ]
+            }
+          }
+        ]
+      }
+    ]
+  },
+  "expected_omitted": true,
+  "expected_losses": [
+    {
+      "path": "tools[0].input_schema/$defs/node",
+      "field": "$ref",
+      "reason": "unsupported-semantic",
+      "detail": "cyclic references are only supported in non-required properties"
+    },
+    {
+      "path": "tools[0].input_schema/$defs/node/properties/next",
+      "field": "$ref",
+      "reason": "unsupported-semantic",
+      "detail": "cyclic references are only supported in non-required properties"
+    },
+    {
+      "path": "tools[0].input_schema/properties/z/minLength",
+      "field": "minLength",
+      "reason": "unsupported-semantic",
+      "detail": "schema keyword \"minLength\" has no verified equivalent on the target schema dialect"
+    }
+  ],
+  "tags": [
+    "cross",
+    "request",
+    "tools",
+    "strict-schema",
+    "loss",
+    "n-sc-11",
+    "n-sc-21",
+    "n-sc-22"
+  ],
+  "provenance": {
+    "doc_url": "https://raw.githubusercontent.com/googleapis/python-genai/main/google/genai/types.py",
+    "retrieved": "2026-12-22"
+  }
+}
