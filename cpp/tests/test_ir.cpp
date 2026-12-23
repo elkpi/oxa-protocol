@@ -822,17 +822,16 @@ void schema_host_tests() {
         // The gate: an OpenAI profile checks strict sites only; the Anthropic
         // profile checks the format site unconditionally.
         auto parsed = oxa::json::parse(
-            R"({"model":"m","messages":[{"role":"user","content":"hi"}],"tools":[{"type":"function","name":"gated","strict":true,"input_schema":{"type":"object","properties":{"x":{"oneOf":[{"type":"string"}]}},"required":["x"],"additionalProperties":false}}],"response_format":{"type":"json_schema","name":"answer","strict":true,"schema":{"type":"object","properties":{"y":{"oneOf":[{"type":"string"}]}},"required":["y"],"additionalProperties":false}}})");
+            R"({"specVersion":"0.3.0","model":"m","messages":[{"role":"user","content":[{"type":"text","text":"hi"}]}],"tools":[{"name":"gated","strict":true,"input_schema":{"type":"object","properties":{"x":{"oneOf":[{"type":"string"}]}},"required":["x"],"additionalProperties":false}}],"params":{"response_format":{"type":"json_schema","name":"answer","strict":true,"schema":{"type":"object","properties":{"y":{"oneOf":[{"type":"string"}]}},"required":["y"],"additionalProperties":false}}}})");
         CHECK_MSG(parsed.ok(), "gate request must parse");
-        auto request = std::move(parsed).value();
-        auto decoded = decode_request(request, {});
-        CHECK_MSG(decoded.ok(), "gate request must decode");
+        auto request = load_request(*parsed);
+        CHECK_MSG(request.ok(), "gate request must decode");
         StrictOptions options;
         options.host_schema = std::string(kSchemaHostOpenAIStrict);
-        auto plan = plan_strict_request(decoded->value, kSchemaTargetJsonSchema, options);
+        auto plan = plan_strict_request(*request, kSchemaTargetJsonSchema, options);
         CHECK_MSG(plan.ok(), "planner must not raise");
-        CHECK_MSG(plan->request.has_value() == false, "both strict sites refuse");
-        CHECK_MSG(plan.losses.size() == 2, "one loss per refusing site");
+        CHECK_MSG(!plan->request.has_value(), "both strict sites refuse");
+        CHECK_MSG(plan->losses.size() == 2, "one loss per refusing site");
     }
 }
 

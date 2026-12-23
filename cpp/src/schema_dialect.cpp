@@ -6,7 +6,6 @@
 #include <charconv>
 #include <optional>
 #include <map>
-#include <regex>
 #include <set>
 #include <string>
 #include <utility>
@@ -99,6 +98,13 @@ constexpr const char* kHostAnthropicFormats[] = {
     "date-time", "time", "date", "duration", "email", "hostname", "uri", "ipv4",
     "ipv6", "uuid"};
 
+bool contains(const char* const* items, std::size_t count, std::string_view text) {
+    for (std::size_t i = 0; i < count; ++i) {
+        if (text == items[i]) return true;
+    }
+    return false;
+}
+
 bool host_format_value(std::string_view host, std::string_view value) {
     if (host == oxa::ir::kSchemaHostOpenAIStrict)
         return contains(kHostOpenAIFormats, sizeof(kHostOpenAIFormats) / sizeof(kHostOpenAIFormats[0]), value);
@@ -109,16 +115,6 @@ bool host_format_value(std::string_view host, std::string_view value) {
 
 // The keyword whitelists of Table O and Table A; shapes follow Table J and
 // are checked first (N-SC-19, N-SC-20).
-bool host_table(std::string_view host, std::string_view keyword) {
-    if (host == oxa::ir::kSchemaHostOpenAIStrict)
-        return contains(
-            kHostOpenAITable, sizeof(kHostOpenAITable) / sizeof(kHostOpenAITable[0]), keyword);
-    if (host == oxa::ir::kSchemaHostAnthropic)
-        return contains(kHostAnthropicTable, sizeof(kHostAnthropicTable) / sizeof(kHostAnthropicTable[0]),
-                        keyword);
-    return false;
-}
-
 constexpr const char* kHostOpenAITable[] = {
     "$ref", "$defs", "definitions", "properties", "required", "additionalProperties",
     "anyOf", "enum", "const", "minLength", "maxLength", "pattern", "format",
@@ -129,18 +125,28 @@ constexpr const char* kHostAnthropicTable[] = {
     "anyOf", "allOf", "enum", "const", "pattern", "format", "items", "minItems",
     "title", "description", "default", "type"};
 
-// The constraint keywords Table A rule 3 forbids beside anyOf, covering
-// keywords outside the table too (N-SC-20 rule 3).
-bool host_any_of_sibling(std::string_view keyword) {
-    return contains(kHostAnyOfSiblings, sizeof(kHostAnyOfSiblings) / sizeof(kHostAnyOfSiblings[0]),
-                    keyword);
+bool host_table(std::string_view host, std::string_view keyword) {
+    if (host == oxa::ir::kSchemaHostOpenAIStrict)
+        return contains(
+            kHostOpenAITable, sizeof(kHostOpenAITable) / sizeof(kHostOpenAITable[0]), keyword);
+    if (host == oxa::ir::kSchemaHostAnthropic)
+        return contains(kHostAnthropicTable, sizeof(kHostAnthropicTable) / sizeof(kHostAnthropicTable[0]),
+                        keyword);
+    return false;
 }
 
+// The constraint keywords Table A rule 3 forbids beside anyOf, covering
+// keywords outside the table too (N-SC-20 rule 3).
 constexpr const char* kHostAnyOfSiblings[] = {
     "type", "properties", "additionalProperties", "required", "items", "enum",
     "const", "multipleOf", "maximum", "minimum", "exclusiveMaximum",
     "exclusiveMinimum", "maxLength", "minLength", "pattern", "minItems",
     "maxItems", "allOf", "oneOf", "not", "if", "then", "else"};
+
+bool host_any_of_sibling(std::string_view keyword) {
+    return contains(kHostAnyOfSiblings, sizeof(kHostAnyOfSiblings) / sizeof(kHostAnyOfSiblings[0]),
+                    keyword);
+}
 
 // An allowed Table A enum element or const value: string, number, boolean, or
 // null.
@@ -175,13 +181,6 @@ std::optional<std::set<std::string>> host_type_set(const json::Value& member) {
         }
     }
     return names;
-}
-
-bool contains(const char* const* items, std::size_t count, std::string_view text) {
-    for (std::size_t i = 0; i < count; ++i) {
-        if (text == items[i]) return true;
-    }
-    return false;
 }
 
 bool is_type_name(std::string_view text) {
@@ -342,9 +341,10 @@ void Planner::host_member(const std::string& keyword, const json::Value& value,
         // The Table A value domain is 0 or 1, judged on the token like the
         // integer shape of Table J (N-SC-20).
         if (host == oxa::ir::kSchemaHostAnthropic) {
-            const bool bad = !(value.is_raw() &&
-                               (value.as_raw_text() == "0" || value.as_raw_text() == "1"));
-            if (bad) issue(at, keyword, invalid_value(keyword));
+            const bool zero_or_one =
+                (value.is_raw() && (value.as_raw_text() == "0" || value.as_raw_text() == "1")) ||
+                (value.is_int() && (value.as_int() == 0 || value.as_int() == 1));
+            if (!zero_or_one) issue(at, keyword, invalid_value(keyword));
         }
     } else if (keyword == "enum") {
         if (host == oxa::ir::kSchemaHostAnthropic && value.is_array()) {
@@ -1120,108 +1120,6 @@ std::string StrictRequestPlan::response_format_host() const {
 
 // --- spec/24 §5a: reference-graph analysis (N-SC-21) ---
 
-namespace {
-
-struct RefEdge {
-    const json::Value* to;
-    bool ref_edge;
-    bool property;
-    bool required;
-};
-
-struct RefNode {
-    std::string pointer;
-    std::vector<RefEdge> edges;
-};
-
-bool ref_keep(const RefEdge& edge, bool required_only) {
-    if (!required_only) return true;
-    return edge.ref_edge || !edge.property || edge.required;
-}
-
-// Walks the schema tree in pre-order; the walk order is the loss order of
-// N-SC-11. Edges keep the child's address, resolved against the node list by
-// cycle_members.
-void visit_ref_node(const json::Value& node, const std::string& pointer,
-                    const json::Value& root, std::vector<RefNode>& nodes,
-                    std::vector<const json::Value*>& order,
-                    std::map<const json::Value*, bool>& seen) {
-    const json::Value* key = &node;
-    if (seen.count(key) != 0) return;
-    seen.emplace(key, true);
-    order.push_back(key);
-    nodes.push_back(RefNode{pointer, {}});
-    std::vector<RefEdge>& edges = nodes.back().edges;
-    const json::Value* req_list = node.find("required");
-    std::set<std::string> required;
-    if (req_list != nullptr && req_list->is_array()) {
-        for (const json::Value& item : req_list->as_array()) {
-            if (item.is_string()) required.insert(item.as_string());
-        }
-    }
-    for (const std::string& keyword : json::detail::ordered_keys(node)) {
-        const json::Value* value = node.find(keyword);
-        if (value == nullptr) continue;
-        const std::string at = pointer + "/" + escape_pointer(keyword);
-        if (keyword == "$ref") {
-            if (value->is_string()) {
-                const json::Value* target = decode_ref_target(root, value->as_string());
-                if (target != nullptr) {
-                    edges.push_back(RefEdge{target, true, false, false});
-                }
-            }
-        } else if (keyword == "properties") {
-            if (value->is_object()) {
-                for (const std::string& name : json::detail::ordered_keys(*value)) {
-                    const json::Value* child = value->find(name);
-                    if (child != nullptr && child->is_object()) {
-                        edges.push_back(RefEdge{child, false, true, required.count(name) != 0});
-                        visit_ref_node(*child, at + "/" + escape_pointer(name), root, nodes, order, seen);
-                    }
-                }
-            }
-        } else if (keyword == "$defs" || keyword == "definitions" ||
-                   keyword == "patternProperties" || keyword == "dependentSchemas") {
-            if (value->is_object()) {
-                for (const std::string& name : json::detail::ordered_keys(*value)) {
-                    const json::Value* child = value->find(name);
-                    if (child != nullptr && child->is_object()) {
-                        edges.push_back(RefEdge{child, false, false, false});
-                        visit_ref_node(*child, at + "/" + escape_pointer(name), root, nodes, order, seen);
-                    }
-                }
-            }
-        } else if (keyword == "items" || keyword == "contains" || keyword == "propertyNames" ||
-                   keyword == "unevaluatedItems" || keyword == "unevaluatedProperties" ||
-                   keyword == "not" || keyword == "if" || keyword == "then" || keyword == "else" ||
-                   keyword == "contentSchema" || keyword == "additionalProperties") {
-            if (value->is_object()) {
-                edges.push_back(RefEdge{value, false, false, false});
-                visit_ref_node(*value, at, root, nodes, order, seen);
-            }
-        } else if (keyword == "prefixItems" || keyword == "anyOf" || keyword == "allOf" ||
-                   keyword == "oneOf") {
-            if (value->is_array()) {
-                for (std::size_t index = 0; index < value->as_array().size(); ++index) {
-                    const json::Value& item = value->as_array()[index];
-                    if (item.is_object()) {
-                        edges.push_back(RefEdge{&item, false, false, false});
-                        visit_ref_node(item, at + "/" + std::to_string(index), root, nodes, order,
-                                       seen);
-                    }
-                }
-            }
-        }
-    }
-}
-
-const json::Value* schema_member(const json::Value& object, std::string_view name) {
-    const json::Value* child = object.find(name);
-    return child != nullptr && child->is_object() ? child : nullptr;
-}
-
-}  // namespace
-
 // --- spec/24 §5a: reference-graph analysis (N-SC-21) ---
 
 namespace {
@@ -1254,8 +1152,8 @@ void visit_ref_node(const json::Value& node, const std::string& pointer,
     if (seen.count(key) != 0) return;
     seen.emplace(key, true);
     order.push_back(key);
+    const std::size_t node_index = nodes.size();
     nodes.push_back(RefNode{pointer, {}});
-    std::vector<RefEdge>& edges = nodes.back().edges;
     const json::Value* req_list = node.find("required");
     std::set<std::string> required;
     if (req_list != nullptr && req_list->is_array()) {
@@ -1271,7 +1169,7 @@ void visit_ref_node(const json::Value& node, const std::string& pointer,
             if (value->is_string()) {
                 const json::Value* target = decode_ref_target(root, value->as_string());
                 if (target != nullptr) {
-                    edges.push_back(RefEdge{target, true, false, false});
+                    nodes[node_index].edges.push_back(RefEdge{target, true, false, false});
                 }
             }
         } else if (keyword == "properties") {
@@ -1279,7 +1177,7 @@ void visit_ref_node(const json::Value& node, const std::string& pointer,
                 for (const std::string& name : json::detail::ordered_keys(*value)) {
                     const json::Value* child = value->find(name);
                     if (child != nullptr && child->is_object()) {
-                        edges.push_back(RefEdge{child, false, true, required.count(name) != 0});
+                        nodes[node_index].edges.push_back(RefEdge{child, false, true, required.count(name) != 0});
                         visit_ref_node(*child, at + "/" + escape_pointer(name), root, nodes, order, seen);
                     }
                 }
@@ -1290,7 +1188,7 @@ void visit_ref_node(const json::Value& node, const std::string& pointer,
                 for (const std::string& name : json::detail::ordered_keys(*value)) {
                     const json::Value* child = value->find(name);
                     if (child != nullptr && child->is_object()) {
-                        edges.push_back(RefEdge{child, false, false, false});
+                        nodes[node_index].edges.push_back(RefEdge{child, false, false, false});
                         visit_ref_node(*child, at + "/" + escape_pointer(name), root, nodes, order, seen);
                     }
                 }
@@ -1300,7 +1198,7 @@ void visit_ref_node(const json::Value& node, const std::string& pointer,
                    keyword == "not" || keyword == "if" || keyword == "then" || keyword == "else" ||
                    keyword == "contentSchema" || keyword == "additionalProperties") {
             if (value->is_object()) {
-                edges.push_back(RefEdge{value, false, false, false});
+                nodes[node_index].edges.push_back(RefEdge{value, false, false, false});
                 visit_ref_node(*value, at, root, nodes, order, seen);
             }
         } else if (keyword == "prefixItems" || keyword == "anyOf" || keyword == "allOf" ||
@@ -1309,7 +1207,7 @@ void visit_ref_node(const json::Value& node, const std::string& pointer,
                 for (std::size_t index = 0; index < value->as_array().size(); ++index) {
                     const json::Value& item = value->as_array()[index];
                     if (item.is_object()) {
-                        edges.push_back(RefEdge{&item, false, false, false});
+                        nodes[node_index].edges.push_back(RefEdge{&item, false, false, false});
                         visit_ref_node(item, at + "/" + std::to_string(index), root, nodes, order,
                                        seen);
                     }
@@ -1323,8 +1221,6 @@ const json::Value* schema_member(const json::Value& object, std::string_view nam
     const json::Value* child = object.find(name);
     return child != nullptr && child->is_object() ? child : nullptr;
 }
-
-}  // namespace
 
 const json::Value* decode_ref_target(const json::Value& root, std::string_view reference) {
     if (reference == "#") return &root;
@@ -1432,7 +1328,8 @@ std::vector<std::size_t> cycle_members(const std::vector<RefNode>& nodes,
         if (num[start] != UNVISITED) continue;
         frames.push_back({start, 0});
         while (!frames.empty()) {
-            auto& [v, next] = frames.back();
+            const std::size_t v = frames.back().first;
+            const std::size_t next = frames.back().second;
             if (next == 0 && num[v] == UNVISITED) {
                 num[v] = counter;
                 low[v] = counter;
@@ -1442,7 +1339,7 @@ std::vector<std::size_t> cycle_members(const std::vector<RefNode>& nodes,
             }
             if (next < adjacency[v].size()) {
                 std::size_t successor = adjacency[v][next];
-                ++next;
+                ++frames.back().second;
                 if (num[successor] == UNVISITED) {
                     frames.push_back({successor, 0});
                 } else if (on_stack[successor] && num[successor] < low[v]) {
@@ -1510,28 +1407,23 @@ std::string request_site_host(const Request& request, const SchemaSite& site,
         return "";
     if (site.path == "params.response_format.schema") {
         if (static_profile == std::string(oxa::ir::kSchemaHostAnthropic)) return static_profile;
-        if (request.response_format.has_value() &&
-            request.response_format->type == "json_schema" &&
-            request.response_format->strict.has_value() && *request.response_format->strict) {
+        if (request.params.has_value() && request.params->response_format.has_value() &&
+            request.params->response_format->type == "json_schema" &&
+            request.params->response_format->strict.has_value() &&
+            *request.params->response_format->strict) {
             return static_profile;
         }
         return "";
     }
-    // tools[i].input_schema
-    std::regex tool_pattern(R"(tools\[(\d+)\]\.input_schema)");
-    std::smatch match;
-    if (std::regex_match(site.path, match, tool_pattern)) {
-        const std::size_t index = static_cast<std::size_t>(std::stoul(match[1].str()));
-        if (index < request.tools.size() && request.tools[index].strict.has_value() &&
-            *request.tools[index].strict) {
-            return static_profile;
-        }
+    if (const auto index = tool_site_index(site.path); index && request.tools &&
+        *index < request.tools->size()) {
+        const auto& strict = (*request.tools)[*index].strict;
+        if (strict.has_value() && *strict) return static_profile;
     }
     return "";
 }
 
-
-
+}  // namespace
 }  // namespace oxa::ir
 
 
