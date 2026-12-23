@@ -518,7 +518,11 @@ func TestPlanSchemaHostedOpenAIStructure(t *testing.T) {
 		{"annotation outside the table", `{"type":"object","properties":{"a":{"type":"string","title":"A"}},"required":["a"],"additionalProperties":false}`,
 			SchemaIssue{"/properties/a/title", "title", schemaHostNoEquivalent("title")}},
 		{"vendor keyword outside both tables", `{"type":"object","properties":{"a":{"type":"string","x-vendor":1}},"required":["a"],"additionalProperties":false}`,
-			SchemaIssue{"/properties/a/x-vendor", "x-vendor", schemaHostNoEquivalent("x-vendor")}},
+			SchemaIssue{"/properties/a/x-vendor", "x-vendor", schemaNoEquivalent("x-vendor")}},
+		{"non-scalar enum", `{"type":"object","properties":{"e":{"enum":["a",{}]}},"required":["e"],"additionalProperties":false}`,
+			SchemaIssue{"/properties/e/enum", "enum", schemaInvalidValue("enum")}},
+		{"non-scalar const", `{"type":"object","properties":{"e":{"const":{}}},"required":["e"],"additionalProperties":false}`,
+			SchemaIssue{"/properties/e/const", "const", schemaInvalidValue("const")}},
 		{"external ref", `{"type":"object","properties":{"x":{"$ref":"https://example.invalid/schema.json"}},"required":["x"],"additionalProperties":false}`,
 			SchemaIssue{"/properties/x/$ref", "$ref", schemaHostRefInternalDetail}},
 	}
@@ -550,6 +554,8 @@ func TestPlanSchemaHostedAnthropic(t *testing.T) {
 			SchemaIssue{"/anyOf", "anyOf", schemaAnyOfSiblingDetail}},
 		{"anyOf beside properties only", `{"properties":{"a":{"type":"string"}},"required":["a"],"additionalProperties":false,"anyOf":[{"type":"string"}]}`,
 			SchemaIssue{"/anyOf", "anyOf", schemaAnyOfSiblingDetail}},
+		{"anyOf beside ref", `{"type":"object","properties":{"x":{"anyOf":[{"type":"string"}],"$ref":"#/$defs/a"}},"required":["x"],"additionalProperties":false,"$defs":{"a":{"type":"string"}}}`,
+			SchemaIssue{"/properties/x/anyOf", "anyOf", schemaAnyOfSiblingDetail}},
 		{"allOf conflicting types", `{"type":"object","properties":{"u":{"allOf":[{"type":"string"},{"type":"number"}]}},"required":["u"],"additionalProperties":false}`,
 			SchemaIssue{"/properties/u/allOf/1", "allOf", schemaAllOfConflictDetail}},
 		{"allOf member holding a ref", `{"type":"object","properties":{"u":{"allOf":[{"$ref":"#/definitions/x"},{"type":"object","properties":{"a":{"type":"string"}},"required":["a"],"additionalProperties":false}]}},"required":["u"],"additionalProperties":false}`,
@@ -573,9 +579,101 @@ func TestPlanSchemaHostedAnthropic(t *testing.T) {
 			}
 		})
 	}
-	pass := []byte(`{"type":"object","properties":{"c":{"const":"pii","description":"marker"},"n":{"type":"string","default":"n/a","title":"N"},"r":{"type":"string","pattern":"^re:","format":"uri"},"i":{"type":"array","items":{"type":"string"},"minItems":0}},"required":["c","n","r","i"],"additionalProperties":false}`)
+	pass := []byte(`{"type":"object","properties":{"c":{"const":"pii","description":"marker"},"n":{"type":"string","default":"n/a","title":"N"},"r":{"type":"string","pattern":"^re:","format":"uri"},"i":{"type":"array","items":{"type":"string"},"minItems":0.0},"j":{"type":"array","items":{"type":"string"},"minItems":1.0},"k":{"type":"array","items":{"type":"string"},"minItems":-0}},"required":["c","n","r","i","j","k"],"additionalProperties":false}`)
 	if issues := hostedIssues(t, SchemaSite{Schema: pass, Source: SchemaDialectJSONSchema}, SchemaTargetJSONSchema, SchemaHostAnthropic); len(issues) != 0 {
 		t.Fatalf("Issues = %+v, want none", issues)
+	}
+}
+
+func TestSchemaZeroOrOne(t *testing.T) {
+	for _, token := range []string{"0", "1", "0.0", "1.0", "-0", "-0.0", "1.00"} {
+		if !schemaZeroOrOne(token) {
+			t.Fatalf("schemaZeroOrOne(%q) = false, want true", token)
+		}
+	}
+	for _, token := range []string{"2", "-1", "01", "0e0", "1.5", "1e0"} {
+		if schemaZeroOrOne(token) {
+			t.Fatalf("schemaZeroOrOne(%q) = true, want false", token)
+		}
+	}
+}
+
+// Host checking runs only after §7 planning is clean and sees the rewritten
+// schema (spec/24 N-SC-18).
+func TestPlanSchemaHostedTwoPass(t *testing.T) {
+	mixed := hostedIssues(t, SchemaSite{
+		Schema: []byte(`{"type":"object","properties":{"a":{"type":"string","title":"A"}},"required":["a"],"additionalProperties":false,"x-vendor":1}`),
+		Source: SchemaDialectJSONSchema,
+	}, SchemaTargetJSONSchema, SchemaHostOpenAIStrict)
+	wantMixed := []SchemaIssue{{Pointer: "/x-vendor", Keyword: "x-vendor", Detail: schemaNoEquivalent("x-vendor")}}
+	if len(mixed) != 1 || mixed[0] != wantMixed[0] {
+		t.Fatalf("mixed Issues = %+v, want exactly %+v", mixed, wantMixed)
+	}
+	shape := hostedIssues(t, SchemaSite{
+		Schema: []byte(`{"type":"object","properties":{"w":{"type":"string","format":5}},"required":["w"],"additionalProperties":false}`),
+		Source: SchemaDialectJSONSchema,
+	}, SchemaTargetJSONSchema, SchemaHostOpenAIStrict)
+	wantShape := SchemaIssue{Pointer: "/properties/w/format", Keyword: "format", Detail: schemaInvalidValue("format")}
+	if len(shape) != 1 || shape[0] != wantShape {
+		t.Fatalf("format shape Issues = %+v, want exactly %+v", shape, wantShape)
+	}
+	rewritten := hostedIssues(t, SchemaSite{
+		Schema: []byte(`{"type":"OBJECT","properties":{"x":{"type":"ARRAY","items":{"type":"STRING"},"minItems":"2"}},"additionalProperties":false}`),
+		Source: SchemaDialectGeminiSchema,
+	}, SchemaTargetJSONSchema, SchemaHostAnthropic)
+	wantRewritten := SchemaIssue{Pointer: "/properties/x/minItems", Keyword: "minItems", Detail: schemaInvalidValue("minItems")}
+	if len(rewritten) != 1 || rewritten[0] != wantRewritten {
+		t.Fatalf("rewritten minItems Issues = %+v, want exactly %+v", rewritten, wantRewritten)
+	}
+	nullable := hostedIssues(t, SchemaSite{
+		Schema: []byte(`{"type":"OBJECT","nullable":true,"properties":{"a":{"type":"STRING"}},"required":["a"],"additionalProperties":false}`),
+		Source: SchemaDialectGeminiSchema,
+	}, SchemaTargetJSONSchema, SchemaHostOpenAIStrict)
+	wantNullable := SchemaIssue{Pointer: "", Keyword: "type", Detail: schemaHostRootDetail}
+	if len(nullable) != 1 || nullable[0] != wantNullable {
+		t.Fatalf("nullable root Issues = %+v, want exactly %+v", nullable, wantNullable)
+	}
+	allOf := hostedIssues(t, SchemaSite{
+		Schema: []byte(`{"type":"OBJECT","properties":{"u":{"allOf":[{"type":"STRING","nullable":true},{"type":"NULL"}]}},"required":["u"],"additionalProperties":false}`),
+		Source: SchemaDialectGeminiSchema,
+	}, SchemaTargetJSONSchema, SchemaHostAnthropic)
+	if len(allOf) != 0 {
+		t.Fatalf("rewritten allOf Issues = %+v, want none", allOf)
+	}
+}
+
+func TestPlanSchemaHostedCycleOrder(t *testing.T) {
+	schema := []byte(`{"$defs":{"node":{"type":"object","properties":{"next":{"$ref":"#/$defs/node"}},"required":["next"],"additionalProperties":false}},"type":"object","properties":{"start":{"$ref":"#/$defs/node"},"z":{"type":"string","minLength":1}},"required":["start","z"],"additionalProperties":false}`)
+	issues := hostedIssues(t, SchemaSite{Schema: schema, Source: SchemaDialectJSONSchema}, SchemaTargetJSONSchema, SchemaHostAnthropic)
+	want := []SchemaIssue{
+		{Pointer: "/$defs/node", Keyword: "$ref", Detail: schemaHostRecursiveDetail},
+		{Pointer: "/$defs/node/properties/next", Keyword: "$ref", Detail: schemaHostRecursiveDetail},
+		{Pointer: "/properties/z/minLength", Keyword: "minLength", Detail: schemaHostNoEquivalent("minLength")},
+	}
+	if len(issues) != len(want) {
+		t.Fatalf("Issues = %+v, want %d issues", issues, len(want))
+	}
+	for i := range want {
+		if issues[i] != want[i] {
+			t.Fatalf("Issues[%d] = %+v, want %+v", i, issues[i], want[i])
+		}
+	}
+}
+
+func TestPlanSchemaHostedAllOfNestedOrder(t *testing.T) {
+	schema := []byte(`{"type":"object","properties":{"u":{"allOf":[{"allOf":[{"type":"string"}],"$ref":"#/$defs/a"},{"type":"string"}]}},"required":["u"],"additionalProperties":false,"$defs":{"a":{"type":"string"}}}`)
+	issues := hostedIssues(t, SchemaSite{Schema: schema, Source: SchemaDialectJSONSchema}, SchemaTargetJSONSchema, SchemaHostAnthropic)
+	want := []SchemaIssue{
+		{Pointer: "/properties/u/allOf/0/allOf", Keyword: "allOf", Detail: schemaAllOfNestedDetail("allOf")},
+		{Pointer: "/properties/u/allOf/0/$ref", Keyword: "$ref", Detail: schemaAllOfNestedDetail("$ref")},
+	}
+	if len(issues) != len(want) {
+		t.Fatalf("Issues = %+v, want %d issues", issues, len(want))
+	}
+	for i := range want {
+		if issues[i] != want[i] {
+			t.Fatalf("Issues[%d] = %+v, want %+v", i, issues[i], want[i])
+		}
 	}
 }
 
