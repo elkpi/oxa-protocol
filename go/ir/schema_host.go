@@ -19,8 +19,7 @@ type refEdge struct {
 }
 
 type refNode struct {
-	pointer string
-	edges   []refEdge
+	edges []refEdge
 }
 
 // refGraph walks the schema tree in pre-order and numbers its nodes. The
@@ -28,12 +27,12 @@ type refNode struct {
 func refGraph(root *schemaObject) (map[*schemaObject]*refNode, []*schemaObject) {
 	nodes := map[*schemaObject]*refNode{}
 	var order []*schemaObject
-	var visit func(object *schemaObject, pointer string)
-	visit = func(object *schemaObject, pointer string) {
+	var visit func(object *schemaObject)
+	visit = func(object *schemaObject) {
 		if _, seen := nodes[object]; seen {
 			return
 		}
-		node := &refNode{pointer: pointer}
+		node := &refNode{}
 		nodes[object] = node
 		order = append(order, object)
 		required := map[string]bool{}
@@ -48,7 +47,6 @@ func refGraph(root *schemaObject) (map[*schemaObject]*refNode, []*schemaObject) 
 		}
 		for i, keyword := range object.keys {
 			value := object.values[i]
-			at := pointer + "/" + escapePointer(keyword)
 			switch keyword {
 			case "$ref":
 				if s := scalarOf(value); s.isString() {
@@ -61,16 +59,16 @@ func refGraph(root *schemaObject) (map[*schemaObject]*refNode, []*schemaObject) 
 					for pi, name := range props.keys {
 						if child, ok := props.values[pi].(*schemaObject); ok {
 							node.edges = append(node.edges, refEdge{to: child, property: true, required: required[name]})
-							visit(child, at+"/"+escapePointer(name))
+							visit(child)
 						}
 					}
 				}
 			case "$defs", "definitions", "patternProperties", "dependentSchemas":
 				if group, ok := value.(*schemaObject); ok {
-					for gi, name := range group.keys {
+					for gi := range group.keys {
 						if child, ok := group.values[gi].(*schemaObject); ok {
 							node.edges = append(node.edges, refEdge{to: child})
-							visit(child, at+"/"+escapePointer(name))
+							visit(child)
 						}
 					}
 				}
@@ -79,21 +77,21 @@ func refGraph(root *schemaObject) (map[*schemaObject]*refNode, []*schemaObject) 
 				"additionalProperties":
 				if child, ok := value.(*schemaObject); ok {
 					node.edges = append(node.edges, refEdge{to: child})
-					visit(child, at)
+					visit(child)
 				}
 			case "prefixItems", "anyOf", "allOf", "oneOf":
 				if arr, ok := value.(*schemaArray); ok {
-					for idx, item := range arr.items {
+					for _, item := range arr.items {
 						if child, ok := item.(*schemaObject); ok {
 							node.edges = append(node.edges, refEdge{to: child})
-							visit(child, at+"/"+strconv.Itoa(idx))
+							visit(child)
 						}
 					}
 				}
 			}
 		}
 	}
-	visit(root, "")
+	visit(root)
 	return nodes, order
 }
 
