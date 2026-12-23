@@ -1056,7 +1056,23 @@ test("Table O structural rules and value domains (N-SC-19, N-SC-22)", () => {
       {
         pointer: "/properties/a/x-vendor",
         keyword: "x-vendor",
-        detail: `schema keyword "x-vendor" is not supported by the target host`,
+        detail: noEquivalent("x-vendor"),
+      },
+    ],
+    [
+      "non-scalar enum",
+      {
+        pointer: "/properties/e/enum",
+        keyword: "enum",
+        detail: `schema keyword "enum" has an invalid value`,
+      },
+    ],
+    [
+      "non-scalar const",
+      {
+        pointer: "/properties/e/const",
+        keyword: "const",
+        detail: `schema keyword "const" has an invalid value`,
       },
     ],
     [
@@ -1075,6 +1091,8 @@ test("Table O structural rules and value domains (N-SC-19, N-SC-22)", () => {
     `{"type":"object","properties":{"w":{"type":"string","format":"int64"}},"required":["w"],"additionalProperties":false}`,
     `{"type":"object","properties":{"a":{"type":"string","title":"A"}},"required":["a"],"additionalProperties":false}`,
     `{"type":"object","properties":{"a":{"type":"string","x-vendor":1}},"required":["a"],"additionalProperties":false}`,
+    `{"type":"object","properties":{"e":{"enum":["a",{}]}},"required":["e"],"additionalProperties":false}`,
+    `{"type":"object","properties":{"e":{"const":{}}},"required":["e"],"additionalProperties":false}`,
     `{"type":"object","properties":{"x":{"$ref":"https://example.invalid/schema.json"}},"required":["x"],"additionalProperties":false}`,
   ];
   for (const [index, [name, want]] of cases.entries()) {
@@ -1099,6 +1117,14 @@ test("Table A value domains and structural rules (N-SC-20, N-SC-22)", () => {
       "anyOf beside type",
       {
         pointer: "/anyOf",
+        keyword: "anyOf",
+        detail: `schema keyword "anyOf" cannot be combined with constraint keywords`,
+      },
+    ],
+    [
+      "anyOf beside ref",
+      {
+        pointer: "/properties/x/anyOf",
         keyword: "anyOf",
         detail: `schema keyword "anyOf" cannot be combined with constraint keywords`,
       },
@@ -1146,6 +1172,7 @@ test("Table A value domains and structural rules (N-SC-20, N-SC-22)", () => {
   ];
   const schemas: readonly string[] = [
     `{"type":"object","anyOf":[{"type":"object","properties":{"a":{"type":"string"}},"required":["a"],"additionalProperties":false}],"additionalProperties":false}`,
+    `{"type":"object","properties":{"x":{"anyOf":[{"type":"string"}],"$ref":"#/$defs/a"}},"required":["x"],"additionalProperties":false,"$defs":{"a":{"type":"string"}}}`,
     `{"type":"object","properties":{"u":{"allOf":[{"type":"string"},{"type":"number"}]}},"required":["u"],"additionalProperties":false}`,
     `{"type":"object","properties":{"u":{"allOf":[{"$ref":"#/definitions/x"},{"type":"object","properties":{"a":{"type":"string"}},"required":["a"],"additionalProperties":false}]}},"required":["u"],"additionalProperties":false}`,
     `{"type":"object","properties":{"i":{"type":"array","items":{"type":"string"},"minItems":2}},"required":["i"],"additionalProperties":false}`,
@@ -1161,11 +1188,132 @@ test("Table A value domains and structural rules (N-SC-20, N-SC-22)", () => {
     assert.deepEqual(got, [want], name);
   }
   const pass = hostedIssues(
-    `{"type":"object","properties":{"c":{"const":"pii","description":"marker"},"n":{"type":"string","default":"n/a","title":"N"},"r":{"type":"string","pattern":"^re:","format":"uri"},"i":{"type":"array","items":{"type":"string"},"minItems":0}},"required":["c","n","r","i"],"additionalProperties":false}`,
+    `{"type":"object","properties":{"c":{"const":"pii","description":"marker"},"n":{"type":"string","default":"n/a","title":"N"},"r":{"type":"string","pattern":"^re:","format":"uri"},"i":{"type":"array","items":{"type":"string"},"minItems":0.0},"j":{"type":"array","items":{"type":"string"},"minItems":1.0},"k":{"type":"array","items":{"type":"string"},"minItems":-0}},"required":["c","n","r","i","j","k"],"additionalProperties":false}`,
     ir.SCHEMA_TARGET_JSON_SCHEMA,
     ANTHROPIC_HOST,
   );
   assert.deepEqual(pass, []);
+});
+
+test("host checking runs after planning and sees the rewritten schema (N-SC-18)", () => {
+  assert.deepEqual(
+    hostedIssues(
+      `{"type":"object","properties":{"a":{"type":"string","title":"A"}},"required":["a"],"additionalProperties":false,"x-vendor":1}`,
+      ir.SCHEMA_TARGET_JSON_SCHEMA,
+      OPENAI,
+    ),
+    [
+      {
+        pointer: "/x-vendor",
+        keyword: "x-vendor",
+        detail: noEquivalent("x-vendor"),
+      },
+    ],
+  );
+  assert.deepEqual(
+    hostedIssues(
+      `{"type":"object","properties":{"w":{"type":"string","format":5}},"required":["w"],"additionalProperties":false}`,
+      ir.SCHEMA_TARGET_JSON_SCHEMA,
+      OPENAI,
+    ),
+    [
+      {
+        pointer: "/properties/w/format",
+        keyword: "format",
+        detail: `schema keyword "format" has an invalid value`,
+      },
+    ],
+  );
+  const geminiSite = (text: string) => ({
+    path: "tools[0].input_schema",
+    schema: schema(text),
+    source: GEMINI,
+  });
+  assert.deepEqual(
+    ir.planSchemaHosted(
+      geminiSite(
+        `{"type":"OBJECT","properties":{"x":{"type":"ARRAY","items":{"type":"STRING"},"minItems":"2"}},"additionalProperties":false}`,
+      ),
+      ir.SCHEMA_TARGET_JSON_SCHEMA,
+      ANTHROPIC_HOST,
+    ).issues,
+    [
+      {
+        pointer: "/properties/x/minItems",
+        keyword: "minItems",
+        detail: `schema keyword "minItems" has an invalid value`,
+      },
+    ],
+  );
+  assert.deepEqual(
+    ir.planSchemaHosted(
+      geminiSite(
+        `{"type":"OBJECT","nullable":true,"properties":{"a":{"type":"STRING"}},"required":["a"],"additionalProperties":false}`,
+      ),
+      ir.SCHEMA_TARGET_JSON_SCHEMA,
+      OPENAI,
+    ).issues,
+    [
+      {
+        pointer: "",
+        keyword: "type",
+        detail: `the schema root must declare type "object"`,
+      },
+    ],
+  );
+  assert.deepEqual(
+    ir.planSchemaHosted(
+      geminiSite(
+        `{"type":"OBJECT","properties":{"u":{"allOf":[{"type":"STRING","nullable":true},{"type":"NULL"}]}},"required":["u"],"additionalProperties":false}`,
+      ),
+      ir.SCHEMA_TARGET_JSON_SCHEMA,
+      ANTHROPIC_HOST,
+    ).issues,
+    [],
+  );
+});
+
+test("host cycle losses keep pre-order document order (N-SC-11, N-SC-22)", () => {
+  const text = `{"$defs":{"node":{"type":"object","properties":{"next":{"$ref":"#/$defs/node"}},"required":["next"],"additionalProperties":false}},"type":"object","properties":{"start":{"$ref":"#/$defs/node"},"z":{"type":"string","minLength":1}},"required":["start","z"],"additionalProperties":false}`;
+  assert.deepEqual(
+    hostedIssues(text, ir.SCHEMA_TARGET_JSON_SCHEMA, ANTHROPIC_HOST),
+    [
+      {
+        pointer: "/$defs/node",
+        keyword: "$ref",
+        detail: "recursive schemas are not supported by the target host",
+      },
+      {
+        pointer: "/$defs/node/properties/next",
+        keyword: "$ref",
+        detail: "recursive schemas are not supported by the target host",
+      },
+      {
+        pointer: "/properties/z/minLength",
+        keyword: "minLength",
+        detail: `schema keyword "minLength" is not supported by the target host`,
+      },
+    ],
+  );
+});
+
+test("Table A rule 5 reports nested composition keywords in document order", () => {
+  const text = `{"type":"object","properties":{"u":{"allOf":[{"allOf":[{"type":"string"}],"$ref":"#/$defs/a"},{"type":"string"}]}},"required":["u"],"additionalProperties":false,"$defs":{"a":{"type":"string"}}}`;
+  assert.deepEqual(
+    hostedIssues(text, ir.SCHEMA_TARGET_JSON_SCHEMA, ANTHROPIC_HOST),
+    [
+      {
+        pointer: "/properties/u/allOf/0/allOf",
+        keyword: "allOf",
+        detail: `schema keyword "allOf" cannot contain a member that directly holds "allOf"`,
+      },
+      {
+        pointer: "/properties/u/allOf/0/$ref",
+        keyword: "$ref",
+        detail: `schema keyword "allOf" cannot contain a member that directly holds "$ref"`,
+      },
+    ],
+  );
 });
 
 test("Table A refuses every cycle member; the check-off stays clean (N-SC-20 rule 2)", () => {
