@@ -177,11 +177,12 @@ fn host_any_of_sibling(keyword: &str) -> bool {
             | "if"
             | "then"
             | "else"
+            | "$ref"
     )
 }
 
-/// An allowed Table A enum element or const value: string, number, boolean,
-/// or null.
+/// An allowed Table O or Table A enum element or const value: string, number,
+/// boolean, or null.
 fn host_scalar_enum(node: &Node) -> bool {
     matches!(
         node.scalar(),
@@ -435,27 +436,45 @@ pub fn plan_schema_hosted(
     match target {
         SCHEMA_TARGET_JSON_SCHEMA => {
             // N-SC-8: rewrite a Gemini source, then check Table J.
-            let static_host: &'static str = match host {
-                SCHEMA_HOST_OPENAI_STRICT => SCHEMA_HOST_OPENAI_STRICT,
-                SCHEMA_HOST_ANTHROPIC => SCHEMA_HOST_ANTHROPIC,
-                _ => "",
-            };
             let mut planner = Planner {
                 dialect: SCHEMA_DIALECT_JSON_SCHEMA,
                 rewrite: gemini_source,
-                host: static_host,
                 ..Planner::default()
             };
             planner.walk(&mut root, "", true);
-            if static_host == SCHEMA_HOST_ANTHROPIC {
-                planner.issues.extend(check_ref_cycles(&root, false));
-            }
             if !planner.issues.is_empty() {
                 return Ok(SchemaPlan {
                     host: String::new(),
                     schema: String::new(),
                     issues: planner.issues,
                 });
+            }
+            // N-SC-18: the host check runs only after planning is clean and
+            // sees the rewritten schema.
+            let static_host: &'static str = match host {
+                SCHEMA_HOST_OPENAI_STRICT => SCHEMA_HOST_OPENAI_STRICT,
+                SCHEMA_HOST_ANTHROPIC => SCHEMA_HOST_ANTHROPIC,
+                _ => "",
+            };
+            if !static_host.is_empty() {
+                let cycle = if static_host == SCHEMA_HOST_ANTHROPIC {
+                    cycle_node_set(&root, false)
+                } else {
+                    std::collections::HashSet::new()
+                };
+                let mut validator = HostValidator {
+                    host: static_host,
+                    cycle,
+                    issues: Vec::new(),
+                };
+                validator.walk(&root, "", true);
+                if !validator.issues.is_empty() {
+                    return Ok(SchemaPlan {
+                        host: String::new(),
+                        schema: String::new(),
+                        issues: validator.issues,
+                    });
+                }
             }
             Ok(SchemaPlan {
                 host: SCHEMA_DIALECT_JSON_SCHEMA.to_string(),
@@ -472,14 +491,15 @@ pub fn plan_schema_hosted(
                     issues: Vec::new(),
                 });
             }
+            // N-SC-21: the Table GJ cycle rule is part of the default check
+            // and emits its losses at each cycle subschema's pre-order position.
             let mut preferred = Planner {
                 dialect: SCHEMA_DIALECT_GEMINI_JSON_SCHEMA,
                 rules: true,
+                cycle: cycle_node_set(&root, true),
                 ..Planner::default()
             };
             preferred.walk(&mut root, "", true);
-            // N-SC-21: the Table GJ cycle rule is part of the default check.
-            preferred.issues.extend(check_ref_cycles(&root, true));
             if preferred.issues.is_empty() {
                 return Ok(SchemaPlan {
                     host: SCHEMA_DIALECT_GEMINI_JSON_SCHEMA.to_string(),
@@ -1262,8 +1282,8 @@ struct Planner {
     upper: bool,
     /// Apply the Table GJ structural rules (N-SC-6).
     rules: bool,
-    /// The host profile of N-SC-18: empty off, or a [`SCHEMA_HOST_*`] value.
-    host: &'static str,
+    /// Subschema pointers on a required-edge cycle (Table GJ).
+    cycle: std::collections::HashSet<*const Node>,
     issues: Vec<SchemaIssue>,
     changed: bool,
 }
@@ -1281,6 +1301,7 @@ impl Planner {
     /// edits of the rewriting modes are applied after the visit, so a rule
     /// can look at a sibling wherever it appears.
     fn walk(&mut self, node: &mut Node, pointer: &str, at_root: bool) {
+        let node_ptr = node as *const Node;
         let Some(members) = node.members_mut() else {
             return;
         };
@@ -1380,40 +1401,12 @@ impl Planner {
                 }
             }
             let shape = shape_table(self.dialect).get(keyword.as_str());
-            let host_allowed = self.host.is_empty() || host_table(self.host, keyword);
             if let Some(shape) = shape {
-                if !host_allowed {
-                    // In Table J but outside the host table (N-SC-19/20):
-                    // refused here, except a constraint keyword beside an
-                    // anyOf, which the structural pass reports once as rule 3
-                    // (N-SC-22) and whose subschemas keep their own Table J
-                    // checks.
-                    if self.host != SCHEMA_HOST_ANTHROPIC
-                        || !host_any_of_sibling(keyword)
-                        || member_index(members, "anyOf").is_none()
-                    {
-                        self.issue(&at, keyword, host_no_equivalent(keyword));
-                        continue;
-                    }
-                } else if !self.host.is_empty() {
-                    self.host_member(keyword, &members[index].2, &at);
-                }
                 children.extend(self.check_shape(&members[index].2, shape, &at, keyword, index));
-            } else if self.host.is_empty() {
+            } else {
                 self.issue(&at, keyword, no_equivalent(keyword));
                 continue;
-            } else if self.host != SCHEMA_HOST_ANTHROPIC
-                || !host_any_of_sibling(keyword)
-                || member_index(members, "anyOf").is_none()
-            {
-                // A keyword neither table knows is reported in the host's own
-                // wording, unless Table A rule 3 covers it beside an anyOf.
-                self.issue(&at, keyword, host_no_equivalent(keyword));
-                continue;
             }
-        }
-        if !self.host.is_empty() {
-            self.host_structural(members, pointer, at_root);
         }
         // Walk before removing members. Child indexes address the object as it
         // was checked; deleting nullable/format first makes them point at the
@@ -1435,6 +1428,9 @@ impl Planner {
                     DEFS_ROOT_DETAIL.to_string(),
                 );
             }
+        }
+        if self.cycle.contains(&node_ptr) {
+            self.issue(pointer, "$ref", CYCLIC_REQUIRED_DETAIL.to_string());
         }
         for (child_pointer, child_index) in children {
             let members = node.members_mut().expect("walked an object");
@@ -1480,190 +1476,6 @@ impl Planner {
                 if let Node::Object { members } = &mut members[index].2 {
                     self.walk(&mut members[child].2, pointer, false);
                 }
-            }
-        }
-    }
-
-    /// Checks one member against the host profile's table: the whitelist,
-    /// the format value domain, the Table A scalar domains, and the mandatory
-    /// false of additionalProperties (N-SC-19, N-SC-20).
-    fn host_member(&mut self, keyword: &str, value: &Node, at: &str) {
-        if !host_table(self.host, keyword) {
-            return; // reported by the whitelist branch in walk
-        }
-        match keyword {
-            "$ref" => {
-                if let Node::Scalar {
-                    text,
-                    kind: ScalarKind::String,
-                    ..
-                } = value
-                    && !text.starts_with('#')
-                {
-                    self.issue(at, keyword, HOST_REF_INTERNAL_DETAIL.to_string());
-                }
-            }
-            "format" => {
-                let bad = !matches!(
-                    value.scalar(),
-                    Some((_, text, ScalarKind::String))
-                        if host_format_value(self.host, text)
-                );
-                if bad {
-                    self.issue(at, keyword, invalid_value(keyword));
-                }
-            }
-            "minItems" if self.host == SCHEMA_HOST_ANTHROPIC => {
-                // The Table A value domain is 0 or 1, judged on the token
-                // like the integer shape of Table J (N-SC-20).
-                let bad = !matches!(
-                    value.scalar(),
-                    Some((raw, _, ScalarKind::Number)) if raw == "0" || raw == "1"
-                );
-                if bad {
-                    self.issue(at, keyword, invalid_value(keyword));
-                }
-            }
-            "enum" if self.host == SCHEMA_HOST_ANTHROPIC => {
-                if let Some(items) = value.items()
-                    && !items.iter().all(host_scalar_enum)
-                {
-                    self.issue(at, keyword, invalid_value(keyword));
-                }
-            }
-            "const" if self.host == SCHEMA_HOST_ANTHROPIC => {
-                if !host_scalar_enum(value) {
-                    self.issue(at, keyword, invalid_value(keyword));
-                }
-            }
-            "additionalProperties" if !value.is_kind(ScalarKind::False) => {
-                self.issue(at, keyword, invalid_value(keyword));
-            }
-            _ => {}
-        }
-    }
-
-    /// Applies the structural rules of the host profile to one subschema,
-    /// after its members are checked (Table O rules 1–3, Table A rules 1 and
-    /// 3–5). Cycle members come from the reference-graph pass of N-SC-21,
-    /// not from here.
-    fn host_structural(
-        &mut self,
-        members: &[(String, String, Node)],
-        pointer: &str,
-        at_root: bool,
-    ) {
-        if self.host == SCHEMA_HOST_ANTHROPIC {
-            // Rule 3: one loss for the combination, at the anyOf member
-            // position (N-SC-22).
-            if member_index(members, "anyOf").is_some() {
-                for (keyword, _, _) in members {
-                    if keyword != "anyOf" && host_any_of_sibling(keyword) {
-                        self.issue(
-                            &format!("{pointer}/anyOf"),
-                            "anyOf",
-                            ANY_OF_SIBLING_DETAIL.to_string(),
-                        );
-                        break;
-                    }
-                }
-            }
-            // Rules 4 and 5: allOf composition, on two or more members.
-            if let Some(all_of) = member_index(members, "allOf")
-                && let Some(items) = members[all_of].2.items()
-                && items.len() >= 2
-            {
-                let boxed: Vec<Option<&Node>> = items.iter().map(Some).collect();
-                for mi in 0..boxed.len() {
-                    let Some(member) = boxed[mi] else { continue };
-                    let member_members = member.members();
-                    // Rule 5: a member directly carrying a composition keyword.
-                    if let Some(member_members) = member_members {
-                        for nested in ["$ref", "anyOf", "allOf"] {
-                            if member_index(member_members, nested).is_some() {
-                                self.issue(
-                                    &format!("{pointer}/allOf/{mi}/{nested}"),
-                                    nested,
-                                    all_of_nested_detail(nested),
-                                );
-                            }
-                        }
-                        // Rule 4: directly declared types disjoint from an
-                        // earlier member's, reported once at the later member.
-                        if let Some(types) = host_type_set(member)
-                            && !types.is_empty()
-                        {
-                            for earlier in boxed.iter().take(mi).flatten() {
-                                let Some(other) = host_type_set(earlier) else {
-                                    continue;
-                                };
-                                if other.is_empty() {
-                                    continue;
-                                }
-                                if other.is_disjoint(&types) {
-                                    self.issue(
-                                        &format!("{pointer}/allOf/{mi}"),
-                                        "allOf",
-                                        ALL_OF_CONFLICT_DETAIL.to_string(),
-                                    );
-                                    break;
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        // Rules on every object schema: an explicit additionalProperties:
-        // false (Table O rule 2, Table A rule 1) and, on OpenAI, every
-        // property in required (Table O rule 3).
-        if host_is_object_schema(members) {
-            if member_index(members, "additionalProperties").is_none() {
-                self.issue(
-                    pointer,
-                    "additionalProperties",
-                    HOST_ADDITIONAL_PROPERTIES_DETAIL.to_string(),
-                );
-            }
-            if self.host == SCHEMA_HOST_OPENAI_STRICT {
-                let mut required = std::collections::BTreeSet::new();
-                if let Some(ri) = member_index(members, "required")
-                    && let Some(items) = members[ri].2.items()
-                {
-                    for item in items {
-                        if let Some((_, text, ScalarKind::String)) = item.scalar() {
-                            required.insert(text);
-                        }
-                    }
-                }
-                if let Some(pi) = member_index(members, "properties")
-                    && let Some(props) = members[pi].2.members()
-                {
-                    for (name, _, _) in props {
-                        if !required.contains(name.as_str()) {
-                            self.issue(
-                                &format!("{pointer}/properties/{}", escape_pointer(name)),
-                                "required",
-                                HOST_REQUIRED_DETAIL.to_string(),
-                            );
-                        }
-                    }
-                }
-            }
-        }
-        // Table O rule 1: the root is a single-type object and not an anyOf.
-        if at_root && self.host == SCHEMA_HOST_OPENAI_STRICT {
-            let mut root_object = member_index(members, "type").is_some_and(|ti| {
-                matches!(
-                    members[ti].2.scalar(),
-                    Some((_, text, ScalarKind::String)) if text == "object"
-                )
-            });
-            if member_index(members, "anyOf").is_some() {
-                root_object = false;
-            }
-            if !root_object {
-                self.issue(pointer, "type", HOST_ROOT_DETAIL.to_string());
             }
         }
     }
@@ -1867,6 +1679,277 @@ impl Planner {
             }
         }
     }
+}
+
+/// Checks a planned schema against the host profile of N-SC-18 (spec/24 §5a).
+/// It runs only after planning reported no violation and sees the rewritten
+/// schema.
+struct HostValidator {
+    host: &'static str,
+    cycle: std::collections::HashSet<*const Node>,
+    issues: Vec<SchemaIssue>,
+}
+
+impl HostValidator {
+    fn issue(&mut self, pointer: &str, keyword: &str, detail: String) {
+        self.issues.push(SchemaIssue {
+            pointer: pointer.to_string(),
+            keyword: keyword.to_string(),
+            detail,
+        });
+    }
+
+    fn walk(&mut self, node: &Node, pointer: &str, at_root: bool) {
+        let Some(members) = node.members() else {
+            return;
+        };
+        let any_of_at = member_index(members, "anyOf").is_some();
+        let mut children: Vec<(&Node, String)> = Vec::new();
+        for (keyword, _, value) in members {
+            let at = format!("{pointer}/{}", escape_pointer(keyword));
+            if !host_table(self.host, keyword) {
+                if !(self.host == SCHEMA_HOST_ANTHROPIC
+                    && any_of_at
+                    && host_any_of_sibling(keyword))
+                {
+                    let detail = host_no_equivalent(keyword);
+                    self.issue(&at, keyword, detail);
+                }
+            } else {
+                self.host_member(keyword, value, &at);
+            }
+            if let Some(shape) = shape_json_schema(keyword) {
+                collect_host_children(value, shape, &at, &mut children);
+            }
+        }
+        self.host_structural(members, pointer, at_root, any_of_at);
+        if self.cycle.contains(&(node as *const Node)) {
+            self.issue(pointer, "$ref", HOST_RECURSIVE_DETAIL.to_string());
+        }
+        for (child, child_pointer) in children {
+            self.walk(child, &child_pointer, false);
+        }
+    }
+
+    fn host_member(&mut self, keyword: &str, value: &Node, at: &str) {
+        match keyword {
+            "$ref" => {
+                if let Node::Scalar {
+                    text,
+                    kind: ScalarKind::String,
+                    ..
+                } = value
+                    && !text.starts_with('#')
+                {
+                    self.issue(at, keyword, HOST_REF_INTERNAL_DETAIL.to_string());
+                }
+            }
+            "format" => {
+                let bad = !matches!(
+                    value.scalar(),
+                    Some((_, text, ScalarKind::String))
+                        if host_format_value(self.host, text)
+                );
+                if bad {
+                    self.issue(at, keyword, invalid_value(keyword));
+                }
+            }
+            "minItems" if self.host == SCHEMA_HOST_ANTHROPIC => {
+                let bad = !matches!(
+                    value.scalar(),
+                    Some((raw, _, ScalarKind::Number)) if zero_or_one(raw)
+                );
+                if bad {
+                    self.issue(at, keyword, invalid_value(keyword));
+                }
+            }
+            "enum" => {
+                if let Some(items) = value.items()
+                    && !items.iter().all(host_scalar_enum)
+                {
+                    self.issue(at, keyword, invalid_value(keyword));
+                }
+            }
+            "const" => {
+                if !host_scalar_enum(value) {
+                    self.issue(at, keyword, invalid_value(keyword));
+                }
+            }
+            "additionalProperties" if !value.is_kind(ScalarKind::False) => {
+                self.issue(at, keyword, invalid_value(keyword));
+            }
+            _ => {}
+        }
+    }
+
+    fn host_structural(
+        &mut self,
+        members: &[(String, String, Node)],
+        pointer: &str,
+        at_root: bool,
+        any_of_at: bool,
+    ) {
+        if self.host == SCHEMA_HOST_ANTHROPIC {
+            // Rule 3: one loss for the combination, at the anyOf member
+            // position (N-SC-22).
+            if any_of_at {
+                for (keyword, _, _) in members {
+                    if keyword != "anyOf" && host_any_of_sibling(keyword) {
+                        self.issue(
+                            &format!("{pointer}/anyOf"),
+                            "anyOf",
+                            ANY_OF_SIBLING_DETAIL.to_string(),
+                        );
+                        break;
+                    }
+                }
+            }
+            // Rules 4 and 5: allOf composition, on two or more members.
+            if let Some(all_of) = member_index(members, "allOf")
+                && let Some(items) = members[all_of].2.items()
+                && items.len() >= 2
+            {
+                let type_sets: Vec<Option<std::collections::BTreeSet<String>>> = items
+                    .iter()
+                    .map(|member| {
+                        if member.members().is_some() {
+                            host_type_set(member)
+                        } else {
+                            None
+                        }
+                    })
+                    .collect();
+                for (mi, member) in items.iter().enumerate() {
+                    let Some(member_members) = member.members() else {
+                        continue;
+                    };
+                    // Rule 5: directly held composition keywords in document order.
+                    for (keyword, _, _) in member_members {
+                        if keyword == "$ref" || keyword == "anyOf" || keyword == "allOf" {
+                            self.issue(
+                                &format!("{pointer}/allOf/{mi}/{keyword}"),
+                                keyword,
+                                all_of_nested_detail(keyword),
+                            );
+                        }
+                    }
+                    // Rule 4: directly declared types disjoint from an earlier
+                    // member's, reported once at the later member.
+                    if let Some(types) = &type_sets[mi]
+                        && !types.is_empty()
+                    {
+                        for other in type_sets[..mi].iter().flatten() {
+                            if !other.is_empty() && other.is_disjoint(types) {
+                                self.issue(
+                                    &format!("{pointer}/allOf/{mi}"),
+                                    "allOf",
+                                    ALL_OF_CONFLICT_DETAIL.to_string(),
+                                );
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        // Rules on every object schema: an explicit additionalProperties:
+        // false (Table O rule 2, Table A rule 1) and, on OpenAI, every
+        // property in required (Table O rule 3).
+        if host_is_object_schema(members) {
+            if member_index(members, "additionalProperties").is_none() {
+                self.issue(
+                    pointer,
+                    "additionalProperties",
+                    HOST_ADDITIONAL_PROPERTIES_DETAIL.to_string(),
+                );
+            }
+            if self.host == SCHEMA_HOST_OPENAI_STRICT {
+                let mut required = std::collections::BTreeSet::new();
+                if let Some(ri) = member_index(members, "required")
+                    && let Some(items) = members[ri].2.items()
+                {
+                    for item in items {
+                        if let Some((_, text, ScalarKind::String)) = item.scalar() {
+                            required.insert(text);
+                        }
+                    }
+                }
+                if let Some(pi) = member_index(members, "properties")
+                    && let Some(props) = members[pi].2.members()
+                {
+                    for (name, _, _) in props {
+                        if !required.contains(name.as_str()) {
+                            self.issue(
+                                &format!("{pointer}/properties/{}", escape_pointer(name)),
+                                "required",
+                                HOST_REQUIRED_DETAIL.to_string(),
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        // Table O rule 1: the root is a single-type object and not an anyOf.
+        if at_root && self.host == SCHEMA_HOST_OPENAI_STRICT {
+            let mut root_object = member_index(members, "type").is_some_and(|ti| {
+                matches!(
+                    members[ti].2.scalar(),
+                    Some((_, text, ScalarKind::String)) if text == "object"
+                )
+            });
+            if any_of_at {
+                root_object = false;
+            }
+            if !root_object {
+                self.issue(pointer, "type", HOST_ROOT_DETAIL.to_string());
+            }
+        }
+    }
+}
+
+fn collect_host_children<'a>(
+    value: &'a Node,
+    shape: Shape,
+    at: &str,
+    out: &mut Vec<(&'a Node, String)>,
+) {
+    match value {
+        Node::Object { members } => match shape {
+            Shape::Schemas => {
+                for (name, _, child) in members {
+                    if child.members().is_some() {
+                        out.push((child, format!("{at}/{}", escape_pointer(name))));
+                    }
+                }
+            }
+            Shape::Schema | Shape::BooleanOrSchema => out.push((value, at.to_string())),
+            _ => {}
+        },
+        Node::Array { items } if shape == Shape::SchemaArray => {
+            for (index, item) in items.iter().enumerate() {
+                if item.members().is_some() {
+                    out.push((item, format!("{at}/{index}")));
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Whether a number token is an integer>=0 whose numeric value is 0 or 1
+/// (spec/24 Table A minItems, §5).
+fn zero_or_one(token: &str) -> bool {
+    if !number_non_negative(token) {
+        return false;
+    }
+    let digits = token.trim_start_matches('-');
+    let integer = digits
+        .split_once('.')
+        .map_or(digits, |(integer, _)| integer);
+    if !integer.contains(|ch: char| ('1'..='9').contains(&ch)) {
+        return true;
+    }
+    integer == "1"
 }
 
 /// Where a subschema lives inside the object being walked.
@@ -2107,13 +2190,13 @@ impl ShapeLookup {
 /// The violations two host checks share; when they share none, the preferred
 /// host's violations are the ones to fix (N-SC-9).
 fn common_issues(preferred: &[SchemaIssue], fallback: &[SchemaIssue]) -> Vec<SchemaIssue> {
+    let other: std::collections::HashSet<(&str, &str)> = fallback
+        .iter()
+        .map(|issue| (issue.pointer.as_str(), issue.keyword.as_str()))
+        .collect();
     let common: Vec<SchemaIssue> = preferred
         .iter()
-        .filter(|issue| {
-            fallback
-                .iter()
-                .any(|other| other.pointer == issue.pointer && other.keyword == issue.keyword)
-        })
+        .filter(|issue| other.contains(&(issue.pointer.as_str(), issue.keyword.as_str())))
         .cloned()
         .collect();
     if common.is_empty() {
@@ -2186,7 +2269,6 @@ struct RefEdge {
 }
 
 struct RefNode {
-    pointer: String,
     edges: Vec<RefEdge>,
 }
 
@@ -2197,13 +2279,12 @@ fn ref_graph(root: &Node) -> (Vec<RefNode>, Vec<*const Node>) {
     let mut nodes: Vec<RefNode> = Vec::new();
     let mut order: Vec<*const Node> = Vec::new();
     let mut seen: std::collections::HashMap<*const Node, ()> = std::collections::HashMap::new();
-    visit_ref_node(root, "", root, &mut nodes, &mut order, &mut seen);
+    visit_ref_node(root, root, &mut nodes, &mut order, &mut seen);
     (nodes, order)
 }
 
 fn visit_ref_node(
     node: &Node,
-    pointer: &str,
     root: &Node,
     nodes: &mut Vec<RefNode>,
     order: &mut Vec<*const Node>,
@@ -2215,10 +2296,7 @@ fn visit_ref_node(
     }
     seen.insert(key, ());
     order.push(key);
-    let mut entry = RefNode {
-        pointer: pointer.to_string(),
-        edges: Vec::new(),
-    };
+    let mut entry = RefNode { edges: Vec::new() };
     let Some(members) = node.members() else {
         nodes.push(entry);
         return;
@@ -2233,18 +2311,17 @@ fn visit_ref_node(
             }
         }
     }
-    let mut children: Vec<(&Node, String)> = Vec::new();
+    let mut children: Vec<&Node> = Vec::new();
     macro_rules! follow {
-        ($child:expr, $edge:expr, $at:expr $(,)?) => {{
+        ($child:expr, $edge:expr $(,)?) => {{
             let child = $child;
             if matches!(child, Node::Object { .. }) {
                 entry.edges.push($edge);
-                children.push((child, $at));
+                children.push(child);
             }
         }};
     }
     for (keyword, _, value) in members {
-        let at = format!("{pointer}/{}", escape_pointer(keyword));
         match keyword.as_str() {
             "$ref" => {
                 if let Some((_, text, ScalarKind::String)) = value.scalar()
@@ -2269,14 +2346,13 @@ fn visit_ref_node(
                                 property: true,
                                 required: required.contains(name.as_str()),
                             },
-                            format!("{at}/{}", escape_pointer(name)),
                         );
                     }
                 }
             }
             "$defs" | "definitions" | "patternProperties" | "dependentSchemas" => {
                 if let Some(group) = value.members() {
-                    for (name, _, child) in group {
+                    for (_, _, child) in group {
                         follow!(
                             child,
                             RefEdge {
@@ -2285,7 +2361,6 @@ fn visit_ref_node(
                                 property: false,
                                 required: false,
                             },
-                            format!("{at}/{}", escape_pointer(name)),
                         );
                     }
                 }
@@ -2309,12 +2384,11 @@ fn visit_ref_node(
                         property: false,
                         required: false,
                     },
-                    at.clone(),
                 );
             }
             "prefixItems" | "anyOf" | "allOf" | "oneOf" => {
                 if let Some(items) = value.items() {
-                    for (index, item) in items.iter().enumerate() {
+                    for item in items {
                         follow!(
                             item,
                             RefEdge {
@@ -2323,7 +2397,6 @@ fn visit_ref_node(
                                 property: false,
                                 required: false,
                             },
-                            format!("{at}/{index}"),
                         );
                     }
                 }
@@ -2332,8 +2405,8 @@ fn visit_ref_node(
         }
     }
     nodes.push(entry);
-    for (child, at) in children {
-        visit_ref_node(child, &at, root, nodes, order, seen);
+    for child in children {
+        visit_ref_node(child, root, nodes, order, seen);
     }
 }
 
@@ -2506,10 +2579,9 @@ fn cycle_members(
         .collect()
 }
 
-/// Reports one `$ref` issue per subschema on a cycle, in pre-order (N-SC-21,
-/// N-SC-22). Table GJ passes requiredOnly: the graph drops every property
-/// edge entering a non-required property. Table A passes false.
-fn check_ref_cycles(root: &Node, required_only: bool) -> Vec<SchemaIssue> {
+/// Returns the subschema pointers on a cycle of the graph: Table GJ passes
+/// requiredOnly true, Table A passes false (N-SC-21).
+fn cycle_node_set(root: &Node, required_only: bool) -> std::collections::HashSet<*const Node> {
     let (nodes, order) = ref_graph(root);
     let keep = |edge: &RefEdge| {
         if required_only {
@@ -2518,17 +2590,8 @@ fn check_ref_cycles(root: &Node, required_only: bool) -> Vec<SchemaIssue> {
             true
         }
     };
-    let mut issues = Vec::new();
-    for index in cycle_members(&nodes, &order, keep) {
-        issues.push(SchemaIssue {
-            pointer: nodes[index].pointer.clone(),
-            keyword: "$ref".to_string(),
-            detail: if required_only {
-                CYCLIC_REQUIRED_DETAIL.to_string()
-            } else {
-                HOST_RECURSIVE_DETAIL.to_string()
-            },
-        });
-    }
-    issues
+    cycle_members(&nodes, &order, keep)
+        .into_iter()
+        .map(|index| order[index])
+        .collect()
 }

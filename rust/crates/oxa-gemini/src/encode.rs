@@ -792,14 +792,17 @@ pub fn encode_request_json_with_signatures(
     Ok((out, losses))
 }
 
-/// [`encode_request`] with strict schema handling (spec/24 N-SC-2). Each schema
-/// is written to the host the plan chose (N-SC-9). A refusal returns no request
-/// and only its refusal losses. Gemini needs no response format name.
-pub fn encode_request_strict_schema(
+type StrictEncodeWithPlan = (
+    Option<WireRequest>,
+    Vec<Loss>,
+    Option<oxa_ir::StrictRequestPlan>,
+);
+
+/// Strict-encoding helper that retains the plan for JSON splices.
+fn encode_request_strict_with_plan(
     request: &oxa_ir::Request,
     config: &Config,
-    _schema_fallback_name: &str,
-) -> Result<(Option<WireRequest>, Vec<Loss>), Error> {
+) -> Result<StrictEncodeWithPlan, Error> {
     encode_request(request, config)?;
     let plan = oxa_ir::plan_strict_request(
         request,
@@ -808,10 +811,22 @@ pub fn encode_request_strict_schema(
     )
     .map_err(|err| Error::new(format!("gemini: {err}")))?;
     let Some(planned) = plan.request.clone() else {
-        return Ok((None, plan.losses));
+        return Ok((None, plan.losses, None));
     };
     let (wire, losses) = encode_request_with_plan(&planned, config, Some(&plan), None)?;
-    Ok((Some(wire), losses))
+    Ok((Some(wire), losses, Some(plan)))
+}
+
+/// [`encode_request`] with strict schema handling (spec/24 N-SC-2). Each schema
+/// is written to the host the plan chose (N-SC-9). A refusal returns no request
+/// and only its refusal losses. Gemini needs no response format name.
+pub fn encode_request_strict_schema(
+    request: &oxa_ir::Request,
+    config: &Config,
+    _schema_fallback_name: &str,
+) -> Result<(Option<WireRequest>, Vec<Loss>), Error> {
+    let (wire, losses, _) = encode_request_strict_with_plan(request, config)?;
+    Ok((wire, losses))
 }
 
 fn encode_request_with_plan(
@@ -1497,13 +1512,14 @@ pub fn encode_response_with_terminal(
 pub fn encode_request_json_strict_schema(
     request: &oxa_ir::Request,
     config: &Config,
-    schema_fallback_name: &str,
+    _schema_fallback_name: &str,
 ) -> Result<(Option<String>, Vec<Loss>), Error> {
-    match encode_request_strict_schema(request, config, schema_fallback_name)? {
-        (None, losses) => Ok((None, losses)),
-        (Some(wire), losses) => {
+    match encode_request_strict_with_plan(request, config)? {
+        (None, losses, _) => Ok((None, losses)),
+        (Some(wire), losses, plan) => {
+            let plan = plan.expect("a successful plan carries its request");
             let raw = serde_json::to_string(&wire).map_err(|err| Error::new(err.to_string()))?;
-            let raw = splice_tool_schema_text(request, raw)?;
+            let raw = splice_tool_schema_text(&plan, raw)?;
             Ok((Some(raw), losses))
         }
     }
@@ -1544,33 +1560,38 @@ pub fn encode_request_json_strict_schema_with_signatures(
     request: &oxa_ir::Request,
     options: &oxa_ir::SignatureOptions,
     config: &Config,
-    schema_fallback_name: &str,
+    _schema_fallback_name: &str,
 ) -> Result<(Option<String>, Vec<Loss>), Error> {
-    match encode_request_strict_schema_with_signatures(
+    oxa_ir::encode_strict_request_with_signatures(
         request,
         options,
-        config,
-        schema_fallback_name,
-    )? {
-        (None, losses) => Ok((None, losses)),
-        (Some(wire), losses) => {
+        oxa_ir::SignatureTarget {
+            origin: oxa_ir::SignatureOrigin::GenerateContent,
+            name: "gemini",
+        },
+        |planned| {
+            oxa_ir::plan_strict_request(
+                planned,
+                oxa_ir::SCHEMA_TARGET_GEMINI,
+                &oxa_ir::StrictOptions::default(),
+            )
+            .map_err(|err| Error::new(format!("gemini: {err}")))
+        },
+        |gate| encode_request_with_plan(request, config, None, gate).map(|_| ()),
+        |planned, plan, gate| {
+            let (wire, losses) = encode_request_with_plan(planned, config, Some(plan), gate)?;
             let raw = serde_json::to_string(&wire).map_err(|err| Error::new(err.to_string()))?;
-            let raw = splice_tool_schema_text(request, raw)?;
-            Ok((Some(raw), losses))
-        }
-    }
+            let raw = splice_tool_schema_text(plan, raw)?;
+            Ok((raw, losses))
+        },
+        |err| Error::new(err.to_string()),
+    )
 }
 
 /// Writes each planned tool schema's verified source text back into the
 /// rendered document (N-SC-13). The plan also fixes which member —
 /// `parameters` or `parametersJsonSchema` — the splice targets.
-fn splice_tool_schema_text(request: &oxa_ir::Request, raw: String) -> Result<String, Error> {
-    let plan = oxa_ir::plan_strict_request(
-        request,
-        oxa_ir::SCHEMA_TARGET_GEMINI,
-        &oxa_ir::StrictOptions::default(),
-    )
-    .map_err(|err| Error::new(format!("gemini: {err}")))?;
+fn splice_tool_schema_text(plan: &oxa_ir::StrictRequestPlan, raw: String) -> Result<String, Error> {
     let Some(planned) = plan.request.clone() else {
         return Err(Error::new("gemini: strict plan refused without an error"));
     };

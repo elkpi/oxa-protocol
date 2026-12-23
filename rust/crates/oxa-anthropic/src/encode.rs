@@ -348,16 +348,12 @@ fn tool_change_op_wire(op: ToolChangeOp) -> &'static str {
     }
 }
 
-/// [`encode_request`] with strict schema handling (spec/24 N-SC-2). Anthropic
-/// Messages needs no response format name. A refusal returns no request and
-/// only its refusal losses.
-pub fn encode_request_strict_schema(
+/// Plans the request for the JSON Schema target (spec/24 §7).
+fn plan_anthropic_strict(
     req: &IrRequest,
     config: &Config,
-    _schema_fallback_name: &str,
-) -> Result<(Option<Request>, Vec<Loss>), Error> {
-    encode_request(req, config)?;
-    let plan = oxa_ir::plan_strict_request(
+) -> Result<oxa_ir::StrictRequestPlan, Error> {
+    oxa_ir::plan_strict_request(
         req,
         oxa_ir::SCHEMA_TARGET_JSON_SCHEMA,
         &oxa_ir::StrictOptions {
@@ -369,12 +365,34 @@ pub fn encode_request_strict_schema(
             ..oxa_ir::StrictOptions::default()
         },
     )
-    .map_err(|err| Error::new(format!("anthropic: {err}")))?;
+    .map_err(|err| Error::new(format!("anthropic: {err}")))
+}
+
+type StrictEncodeWithPlan = (Option<Request>, Vec<Loss>, Option<IrRequest>);
+
+fn encode_request_strict_with_plan(
+    req: &IrRequest,
+    config: &Config,
+) -> Result<StrictEncodeWithPlan, Error> {
+    encode_request(req, config)?;
+    let plan = plan_anthropic_strict(req, config)?;
     let Some(planned) = plan.request else {
-        return Ok((None, plan.losses));
+        return Ok((None, plan.losses, None));
     };
     let (wire, losses) = encode_request(&planned, config)?;
-    Ok((Some(wire), losses))
+    Ok((Some(wire), losses, Some(planned)))
+}
+
+/// [`encode_request`] with strict schema handling (spec/24 N-SC-2). Anthropic
+/// Messages needs no response format name. A refusal returns no request and
+/// only its refusal losses.
+pub fn encode_request_strict_schema(
+    req: &IrRequest,
+    config: &Config,
+    _schema_fallback_name: &str,
+) -> Result<(Option<Request>, Vec<Loss>), Error> {
+    let (wire, losses, _) = encode_request_strict_with_plan(req, config)?;
+    Ok((wire, losses))
 }
 
 /// [`encode_request_strict_schema`] rendered to JSON text. Tool input schemas
@@ -384,35 +402,16 @@ pub fn encode_request_strict_schema(
 pub fn encode_request_json_strict_schema(
     req: &IrRequest,
     config: &Config,
-    schema_fallback_name: &str,
+    _schema_fallback_name: &str,
 ) -> Result<(Option<String>, Vec<Loss>), Error> {
-    let (wire, losses) = encode_request_strict_schema(req, config, schema_fallback_name)?;
+    let (wire, losses, planned) = encode_request_strict_with_plan(req, config)?;
     let Some(wire) = wire else {
         return Ok((None, losses));
     };
+    let planned = planned.expect("a successful plan carries its request");
     let text = serde_json::to_string(&wire).map_err(|error| Error::new(error.to_string()))?;
-    let planned = strict_planned_request(req, config)?;
     let text = splice_anthropic_schema_text(&planned, text)?;
     Ok((Some(text), losses))
-}
-
-/// The planned request the JSON entries splice verified schema text against.
-fn strict_planned_request(req: &IrRequest, config: &Config) -> Result<IrRequest, Error> {
-    let plan = oxa_ir::plan_strict_request(
-        req,
-        oxa_ir::SCHEMA_TARGET_JSON_SCHEMA,
-        &oxa_ir::StrictOptions {
-            host_schema: if config.host_schema_validation {
-                oxa_ir::SCHEMA_HOST_ANTHROPIC.to_string()
-            } else {
-                String::new()
-            },
-            ..oxa_ir::StrictOptions::default()
-        },
-    )
-    .map_err(|err| Error::new(format!("anthropic: {err}")))?;
-    plan.request
-        .ok_or_else(|| Error::new("anthropic: strict plan refused without an error"))
 }
 
 /// Writes each planned tool schema's and the response format's verified
@@ -472,21 +471,7 @@ pub fn encode_request_strict_schema_with_signatures(
             origin: oxa_ir::SignatureOrigin::Anthropic,
             name: "anthropic",
         },
-        |planned| {
-            oxa_ir::plan_strict_request(
-                planned,
-                oxa_ir::SCHEMA_TARGET_JSON_SCHEMA,
-                &oxa_ir::StrictOptions {
-                    host_schema: if config.host_schema_validation {
-                        oxa_ir::SCHEMA_HOST_ANTHROPIC.to_string()
-                    } else {
-                        String::new()
-                    },
-                    ..oxa_ir::StrictOptions::default()
-                },
-            )
-            .map_err(|err| Error::new(format!("anthropic: {err}")))
-        },
+        |planned| plan_anthropic_strict(planned, config),
         |gate| encode_request_impl(req, config, gate).map(|_| ()),
         |planned, _plan, gate| encode_request_impl(planned, config, gate),
         |err| Error::new(err.to_string()),
@@ -500,15 +485,25 @@ pub fn encode_request_json_strict_schema_with_signatures(
     config: &Config,
     schema_fallback_name: &str,
 ) -> Result<(Option<String>, Vec<Loss>), Error> {
-    let (wire, losses) =
-        encode_request_strict_schema_with_signatures(req, options, config, schema_fallback_name)?;
-    let Some(wire) = wire else {
-        return Ok((None, losses));
-    };
-    let text = serde_json::to_string(&wire).map_err(|error| Error::new(error.to_string()))?;
-    let planned = strict_planned_request(req, config)?;
-    let text = splice_anthropic_schema_text(&planned, text)?;
-    Ok((Some(text), losses))
+    let _ = schema_fallback_name;
+    oxa_ir::encode_strict_request_with_signatures(
+        req,
+        options,
+        oxa_ir::SignatureTarget {
+            origin: oxa_ir::SignatureOrigin::Anthropic,
+            name: "anthropic",
+        },
+        |planned| plan_anthropic_strict(planned, config),
+        |gate| encode_request_impl(req, config, gate).map(|_| ()),
+        |planned, _plan, gate| {
+            let (wire, losses) = encode_request_impl(planned, config, gate)?;
+            let text =
+                serde_json::to_string(&wire).map_err(|error| Error::new(error.to_string()))?;
+            let text = splice_anthropic_schema_text(planned, text)?;
+            Ok((text, losses))
+        },
+        |err| Error::new(err.to_string()),
+    )
 }
 
 pub fn encode_request(req: &IrRequest, config: &Config) -> Result<(Request, Vec<Loss>), Error> {
