@@ -250,6 +250,18 @@ class TestPlanStrictRequestHostGate(unittest.TestCase):
 
 
 class TestSchemaRefCyclesTermination(unittest.TestCase):
+    def test_single_node_self_reference_is_refused(self) -> None:
+        schema = '{"$ref":"#"}'
+        cases = [
+            (SCHEMA_TARGET_JSON_SCHEMA, SCHEMA_HOST_ANTHROPIC,
+             "recursive schemas are not supported by the target host"),
+            (SCHEMA_TARGET_GEMINI, "",
+             "cyclic references are only supported in non-required properties"),
+        ]
+        for target, host, detail in cases:
+            with self.subTest(target=target):
+                self.assertEqual(hosted_issues(schema, target, host), [issue("", "$ref", detail)])
+
     def test_terminates(self) -> None:
         root = '{"type":"object","properties":{"self":{"$ref":"#"}},"required":["self"],"additionalProperties":false}'
         self.assertEqual(len(hosted_issues(root, SCHEMA_TARGET_JSON_SCHEMA, SCHEMA_HOST_ANTHROPIC)), 2)

@@ -960,7 +960,7 @@ def _check_ref_cycles(root: dict[str, Any], required_only: bool) -> list[SchemaI
                     component.append(top)
                     if top == node_index:
                         break
-                if len(component) >= 2:
+                if len(component) >= 2 or node_index in adjacency[node_index]:
                     on_cycle.update(component)
             if frames:
                 parent = frames[-1][0]
