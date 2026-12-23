@@ -25,7 +25,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   pointer). Options: Go `WithHostSchemaValidation`, TypeScript
   `hostSchemaValidation`, Rust `Config.host_schema_validation`, Python
   `host_schema_validation`, C++ `Options.host_schema_validation`; vector tag
-  `host-schema-validation`. 13 new golden vectors (suite 1099). Interactions
+  `host-schema-validation`. 14 new golden vectors (suite 1100). Interactions
   stays unverified. Specified in PR #126.
 
 - Gemini grounding web citations (spec/01 §4.3, spec/11 N-R-25,
