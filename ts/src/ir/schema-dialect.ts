@@ -538,7 +538,11 @@ class Planner {
           // A keyword neither table knows is reported in the host's own
           // wording, unless Table A rule 3 covers it beside an anyOf (the
           // structural pass reports that combination).
-          if (!HOST_ANY_OF_SIBLINGS.has(keyword) || !("anyOf" in object)) {
+          if (
+            this.host !== SCHEMA_HOST_ANTHROPIC ||
+            !HOST_ANY_OF_SIBLINGS.has(keyword) ||
+            !("anyOf" in object)
+          ) {
             this.issue(at, keyword, hostNoEquivalent(keyword));
             continue;
           }
@@ -551,7 +555,11 @@ class Planner {
         // here, except a constraint keyword beside an anyOf, which the
         // structural pass reports once as rule 3 (N-SC-22) and whose
         // subschemas keep their own Table J checks.
-        if (!HOST_ANY_OF_SIBLINGS.has(keyword) || !("anyOf" in object)) {
+        if (
+          this.host !== SCHEMA_HOST_ANTHROPIC ||
+          !HOST_ANY_OF_SIBLINGS.has(keyword) ||
+          !("anyOf" in object)
+        ) {
           this.issue(at, keyword, hostNoEquivalent(keyword));
           continue;
         }
