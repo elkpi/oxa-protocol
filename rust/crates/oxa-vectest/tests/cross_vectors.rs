@@ -15,7 +15,7 @@ macro_rules! converter {
         converter!(@new $name, $face, $provider, with_strict, none);
     };
     ($name:ident, $face:literal, $provider:ident, citations) => {
-        converter!(@new $name, $face, $provider, with_strict, citations);
+        converter!(@new $name, $face, $provider, with_gemini_strict, citations);
     };
     // Jev has no strict entry (spec/24 §1). The trait default refuses a strict
     // vector instead of calling the default encoder.
@@ -99,6 +99,19 @@ macro_rules! converter {
             strict_document($provider::encode_request_json_strict_schema(
                 request,
                 &config,
+                fallback_name,
+            ))
+        }
+    };
+    (@strict with_gemini_strict, $provider:ident) => {
+        fn encode_request_ir_strict(
+            &self,
+            request: &oxa_ir::Request,
+            fallback_name: &str,
+        ) -> Result<oxa_vectest::StrictEncode, String> {
+            strict_document($provider::encode_request_json_strict_schema(
+                request,
+                &self.config,
                 fallback_name,
             ))
         }
@@ -321,17 +334,18 @@ fn nonstream_cross_vectors() {
     };
     let jev = Jev {
         config: jev::Config::default(),
+        host: std::cell::Cell::new(false),
     };
 
     assert_cross(&anthropic, &chatcompletions, 26);
     assert_cross(&anthropic, &responses, 24);
-    assert_cross(&anthropic, &anthropic, 2);
+    assert_cross(&anthropic, &anthropic, 6);
     assert_cross(&chatcompletions, &anthropic, 17);
     assert_cross(&chatcompletions, &responses, 14);
     assert_cross(&chatcompletions, &jev, 1);
     assert_cross(&responses, &anthropic, 31);
-    assert_cross(&responses, &chatcompletions, 23);
-    assert_cross(&responses, &responses, 6);
+    assert_cross(&responses, &chatcompletions, 24);
+    assert_cross(&responses, &responses, 12);
     assert_cross(&responses, &jev, 1);
     assert_cross(&jev, &anthropic, 1);
     assert_cross(&jev, &chatcompletions, 1);
@@ -339,6 +353,7 @@ fn nonstream_cross_vectors() {
 
     let gemini = Gemini {
         config: gemini::Config::default(),
+        host: std::cell::Cell::new(false),
     };
     assert_cross(&gemini, &chatcompletions, 7);
     assert_cross(&chatcompletions, &gemini, 7);
@@ -348,7 +363,7 @@ fn nonstream_cross_vectors() {
     assert_cross(&anthropic, &gemini, 4);
     assert_cross(&gemini, &jev, 1);
     assert_cross(&jev, &gemini, 1);
-    assert_cross(&gemini, &gemini, 1);
+    assert_cross(&gemini, &gemini, 3);
 
     let interactions = Interactions {
         config: gemini::Config::default(),
