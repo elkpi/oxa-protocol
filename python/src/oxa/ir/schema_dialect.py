@@ -464,7 +464,11 @@ class _Planner:
                     # A keyword neither table knows is reported in the host's
                     # own wording, unless Table A rule 3 covers it beside an
                     # anyOf (the structural pass reports that combination).
-                    if keyword not in _HOST_ANY_OF_SIBLINGS or "anyOf" not in obj:
+                    if (
+                        self.host != SCHEMA_HOST_ANTHROPIC
+                        or keyword not in _HOST_ANY_OF_SIBLINGS
+                        or "anyOf" not in obj
+                    ):
                         self._issue(at, keyword, _host_no_equivalent(keyword))
                         continue
                 else:
@@ -475,7 +479,11 @@ class _Planner:
                 # here, except a constraint keyword beside an anyOf, which the
                 # structural pass reports once as rule 3 (N-SC-22) and whose
                 # subschemas keep their own Table J checks.
-                if keyword not in _HOST_ANY_OF_SIBLINGS or "anyOf" not in obj:
+                if (
+                    self.host != SCHEMA_HOST_ANTHROPIC
+                    or keyword not in _HOST_ANY_OF_SIBLINGS
+                    or "anyOf" not in obj
+                ):
                     self._issue(at, keyword, _host_no_equivalent(keyword))
                     continue
             elif self.host:
