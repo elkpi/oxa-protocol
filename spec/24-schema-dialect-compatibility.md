@@ -173,8 +173,9 @@ differences:
 - `$defs` is accepted at the schema root only.
 - A subschema that carries `$ref` carries no other keyword whose name does not
   start with `$`.
-- A `$ref` that participates in a reference cycle must be reachable only
-  through non-required properties (N-SC-21).
+- A subschema lying on a reference cycle violates this table when a cycle
+  through it uses only required property edges; a cycle that uses a
+  non-required property edge on every closure is allowed (N-SC-21).
 
 **N-SC-7.** A schema position that holds `true`, `false`, `null`, or another
 non-object instead of a subschema is a violation of the keyword that holds
@@ -191,7 +192,10 @@ Messages face. Callers do not name a profile. Leaving the option off is the
 default and changes nothing above. With the check enabled and a
 `json-schema` target, each site is additionally checked against the face's
 profile table (N-SC-19 or N-SC-20) after the planning of §7 found no
-violation. The check is gated by the site's own `strict` flag, which is
+violation. If the planning of §7 reports any violation, the host check is
+not run and only those violations are returned. When the host check runs,
+it sees the schema after the equivalence rewrites of §6. The check is gated
+by the site's own `strict` flag, which is
 what the providers scope their restrictions to:
 
 | Profile | `params.response_format.schema` site | `tools[i].input_schema` site |
@@ -215,7 +219,7 @@ all appear in this table with the listed shapes (shapes as in §5):
 |---|---|
 | Reference | `$ref`: `string` naming an internal reference (N-SC-21); `$defs`, `definitions`: `schemas` |
 | Object | `properties`: `schemas`; `required`: non-empty array of `string`; `additionalProperties`: `false` |
-| Composition | `anyOf`: `schema[]`; `enum`: array; `const`: `any` |
+| Composition | `anyOf`: `schema[]`; `enum`, `const`: elements/values of `string`, `number`, `boolean`, or `null` only |
 | String | `minLength`, `maxLength`: `integer>=0`; `pattern`: `string`; `format`: `string`, one of `date-time`, `time`, `date`, `duration`, `email`, `hostname`, `ipv4`, `ipv6`, `uuid` |
 | Number | `multipleOf`: `number` greater than zero; `maximum`, `minimum`, `exclusiveMaximum`, `exclusiveMinimum`: `number` |
 | Array | `items`: `schema`; `minItems`, `maxItems`: `integer>=0` |
@@ -241,7 +245,7 @@ checked site's members must all appear in this table with the listed shapes:
 | Object | `properties`: `schemas`; `required`: non-empty array of `string`; `additionalProperties`: `false` |
 | Composition | `anyOf`: `schema[]`; `allOf`: `schema[]` subject to rules 4 and 5 below; `enum`, `const`: elements/values of `string`, `number`, `boolean`, or `null` only |
 | String | `pattern`: `string`; `format`: `string`, one of `date-time`, `time`, `date`, `duration`, `email`, `hostname`, `uri`, `ipv4`, `ipv6`, `uuid` |
-| Array | `items`: `schema`; `minItems`: `integer>=0` and `0` or `1` |
+| Array | `items`: `schema`; `minItems`: `integer>=0` whose numeric value is `0` or `1` (so `0.0` and `1.0` are accepted, and `-0` is `0`) |
 | Annotation | `title`, `description`: `string`; `default`: `any` |
 | Type | `type`: lowercase `type-name` or non-empty array of them, as in Table J |
 
@@ -256,15 +260,16 @@ Structural rules of Table A, each violation one loss:
    `enum`, `const`, `multipleOf`, `maximum`, `minimum`,
    `exclusiveMaximum`, `exclusiveMinimum`, `maxLength`, `minLength`,
    `pattern`, `minItems`, `maxItems`, `allOf`, `oneOf`, `not`, `if`,
-   `then`, `else`. The annotations `title`, `description`, `default`, and
-   `$defs` may share the subschema. The combination is one loss of this
-   rule, reported at the anyOf member position; a constraint keyword
-   outside the table is covered by this rule and is not reported a second
-   time as an outside-table keyword.
+   `then`, `else`, and `$ref`. The annotations `title`, `description`,
+   `default`, `$defs`, and `definitions` may share the subschema. The
+   combination is one loss of this rule, reported at the anyOf member
+   position; a constraint keyword outside the table is covered by this rule
+   and is not reported a second time as an outside-table keyword.
 4. Two `allOf` members whose declared `type` sets — the names a member's
    own `type` names, absent meaning unconstrained — are disjoint is a
    violation of `allOf` reported at the later member. Only directly
-   declared types compare; a `$ref` is not followed.
+   declared types compare; a `$ref` is not followed. Each later member
+   that is disjoint from at least one earlier member contributes one loss.
 5. An `allOf` with two or more members, one of which directly carries
    `$ref`, `anyOf`, or `allOf`, is a violation of that keyword inside that
    member.
@@ -274,20 +279,19 @@ Structural rules of Table A, each violation one loss:
 **N-SC-21 (reference cycles).** A reference cycle is read from the site's
 schema graph: an edge follows a `$ref` whose value is `#` or begins with
 `#/`, resolved by pointer segments over the member names of `properties`,
-`$defs`, and `definitions`, over the element indexes of `items`,
-`prefixItems`, `anyOf`, `allOf`, and `oneOf`, and through an object-valued
-`additionalProperties`; all other edges follow those same container
-members. A `$ref` that cannot be resolved participates in no cycle (rule 6
-of its table covers external references). `reachRequired(N)` holds when N
-still sits on a cycle after the graph drops every property edge that
-enters a non-required property; reference and container edges are never
-dropped. A cycle that survives the drop cannot be unrolled to a finite
-form. In Table GJ, a `$ref` whose subschema satisfies `reachRequired` is a
-violation; a cycle that keeps a non-required property edge on every
-closure can be unrolled and is allowed. Table A ignores `reachRequired`
-and reports every subschema on a cycle; Table O checks no cycles. A
-cycle's members are reported once each, at the pointer of the subschema
-carrying the `$ref` member.
+`$defs`, and `definitions`, over the element indexes of `prefixItems`,
+`anyOf`, `allOf`, and `oneOf`, through a single-schema `items` and an
+object-valued `additionalProperties`; all other edges follow those same
+container members. A `$ref` that cannot be resolved participates in no
+cycle (rule 6 of its table covers external references). `reachRequired(N)`
+holds when N still lies on a directed cycle after the graph drops every
+property edge that enters a non-required property; reference and container
+edges are never dropped. In Table GJ, a subschema N whose `reachRequired(N)`
+holds is a violation, and a cycle that uses a non-required property edge on
+every closure can be unrolled and is allowed. Table A ignores
+`reachRequired` and reports every subschema that lies on any reference
+cycle; Table O checks no cycles. A cycle's members are reported once each,
+at the pointer of each subschema on the cycle, with keyword `$ref`.
 
 **N-SC-22 (host loss positions).** A host violation is reported at the
 pointer of the offending member, as N-SC-11 does elsewhere, except:
@@ -303,8 +307,20 @@ pointer of the offending member, as N-SC-11 does elsewhere, except:
   member;
 - a Table A rule 5 loss is reported at the position of the keyword inside
   the member, `/allOf/` followed by the member index and the keyword name;
-- a cycle member (N-SC-21, Table A rule 2) is reported at the pointer of
-  the subschema carrying the `$ref` member.
+- a cycle member (N-SC-21, Table A rule 2, Table GJ rule 4) is reported at
+  the pointer of the subschema on the cycle, with keyword `$ref`.
+
+Each loss at a subschema is emitted in the order of its schema members;
+node-level structural losses and cycle-member losses follow that
+subschema's member losses and precede the losses of its subschema
+children. Table A rule 5 reports directly held `$ref`, `anyOf`, and
+`allOf` keywords in their document order.
+
+Unless a bullet above names another keyword, `Field` is the keyword of
+the detail row: `type` for Table O rule 1, `additionalProperties` for
+Table O rule 2 and Table A rule 1, `required` for Table O rule 3, `$ref`
+for Table A rule 2 and cycle members, `anyOf` for Table A rule 3, `allOf`
+for Table A rule 4, and the nested keyword for Table A rule 5.
 
 ## 6. Equivalence rewrites
 
@@ -397,9 +413,10 @@ One refused site refuses the whole request.
 
 Loss positions follow N-SC-22. A host value that is in the table but
 outside a listed value domain — a `format` value, a Table A `minItems`
-other than `0` or `1`, a Table A `enum` element or `const` value that is
-not an allowed scalar, or an `additionalProperties` other than `false` —
-uses the wrong-value-shape text above.
+whose numeric value is not `0` or `1`, a Table O or Table A `enum` element
+or `const` value that is not an allowed scalar, or an
+`additionalProperties` other than `false` — uses the wrong-value-shape
+text above.
 
 Losses are ordered by site — `tools[i]` by ascending `i`, then
 `params.response_format.schema` — and inside a site by a pre-order walk of
@@ -431,10 +448,11 @@ schema that no rule changed is written exactly as it arrived, including the
 whitespace inside its outer braces. This applies independently to each site,
 even when another site is rewritten. The input is never modified in place.
 
-**N-SC-14.** Strict-schema encoding verifies the schema language and, when
-the caller enables the host check (N-SC-18), the published keyword subsets
-of N-SC-19, N-SC-20, and N-SC-21 for the gated sites. It does not verify,
-and MUST NOT be read as a promise of:
+**N-SC-14.** Strict-schema encoding verifies the schema language and, for a
+`gemini` target, the Table GJ cycle rule of N-SC-21. When the caller enables
+the host check (N-SC-18), it additionally verifies the published keyword
+subsets of N-SC-19, N-SC-20, and the Table A cycle rule of N-SC-21 for the
+gated sites. It does not verify, and MUST NOT be read as a promise of:
 
 - restrictions on hosts without a public subset list, such as Interactions;
 - uniqueness of `type`, `enum`, or `required` elements;
@@ -528,7 +546,8 @@ and is ignored by the default ones.
 - The keyword tables may grow in a minor version when a provider documents
   support. A keyword that leaves a table is a breaking change. The same
   applies to the host tables of §5a and to the host profile option.
-- The host check of N-SC-18 is off by default, so every call that does not
-  select a profile is unaffected. The N-SC-21 cycle rule of Table GJ tightens
-  an existing default check: a schema the Gemini face accepted before this
-  rule can now be refused with one loss per required-path cycle member.
+- The host check of N-SC-18 is off by default, so a call that does not
+  select a profile gets no Table O or Table A check. The N-SC-21 cycle rule
+  of Table GJ is part of the default `gemini` planning check, not the host
+  option: a schema the Gemini face accepted before this rule can now be
+  refused with one loss per subschema on a required-edge cycle.
