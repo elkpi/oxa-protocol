@@ -538,10 +538,7 @@ class Planner {
           // A keyword neither table knows is reported in the host's own
           // wording, unless Table A rule 3 covers it beside an anyOf (the
           // structural pass reports that combination).
-          if (
-            !HOST_ANY_OF_SIBLINGS.has(keyword) ||
-            !("anyOf" in object)
-          ) {
+          if (!HOST_ANY_OF_SIBLINGS.has(keyword) || !("anyOf" in object)) {
             this.issue(at, keyword, hostNoEquivalent(keyword));
             continue;
           }
@@ -767,10 +764,17 @@ class Planner {
   /** Checks one member against the host profile's table: the whitelist,
    * the format value domain, the Table A scalar domains, and the mandatory
    * false of additionalProperties (N-SC-19, N-SC-20). */
-  private hostMember(keyword: string, value: JsonValue, at: readonly string[]): void {
+  private hostMember(
+    keyword: string,
+    value: JsonValue,
+    at: readonly string[],
+  ): void {
     if (!HOST_TABLES[this.host]!.has(keyword)) return;
     if (keyword === "format") {
-      if (typeof value !== "string" || !HOST_FORMAT_VALUES[this.host]!.has(value))
+      if (
+        typeof value !== "string" ||
+        !HOST_FORMAT_VALUES[this.host]!.has(value)
+      )
         this.issue(at, keyword, invalidValue(keyword));
     } else if (keyword === "minItems") {
       // The Table A value domain is 0 or 1, judged on the token like the
@@ -862,7 +866,11 @@ class Planner {
     // required (Table O rule 3).
     if (hostIsObjectSchema(object)) {
       if (!("additionalProperties" in object))
-        this.issue(path, "additionalProperties", HOST_ADDITIONAL_PROPERTIES_DETAIL);
+        this.issue(
+          path,
+          "additionalProperties",
+          HOST_ADDITIONAL_PROPERTIES_DETAIL,
+        );
       if (this.host === SCHEMA_HOST_OPENAI_STRICT) {
         const required = new Set<string>();
         const reqList = object["required"];
@@ -1167,7 +1175,11 @@ function requestSiteHost(
   if (tool) {
     const index = Number(tool[1]!);
     const candidate = (req.tools ?? [])[index]!;
-    if (candidate !== undefined && "strict" in candidate && candidate.strict === true)
+    if (
+      candidate !== undefined &&
+      "strict" in candidate &&
+      candidate.strict === true
+    )
       return profile;
   }
   return "";
@@ -1292,12 +1304,27 @@ function allOfNestedDetail(keyword: string): string {
 /** The format value domains of the two host tables (N-SC-19, N-SC-20). */
 const HOST_FORMAT_VALUES: Readonly<Record<string, ReadonlySet<string>>> = {
   [SCHEMA_HOST_OPENAI_STRICT]: new Set([
-    "date-time", "time", "date", "duration", "email", "hostname", "ipv4",
-    "ipv6", "uuid",
+    "date-time",
+    "time",
+    "date",
+    "duration",
+    "email",
+    "hostname",
+    "ipv4",
+    "ipv6",
+    "uuid",
   ]),
   [SCHEMA_HOST_ANTHROPIC]: new Set([
-    "date-time", "time", "date", "duration", "email", "hostname", "uri",
-    "ipv4", "ipv6", "uuid",
+    "date-time",
+    "time",
+    "date",
+    "duration",
+    "email",
+    "hostname",
+    "uri",
+    "ipv4",
+    "ipv6",
+    "uuid",
   ]),
 };
 
@@ -1305,26 +1332,78 @@ const HOST_FORMAT_VALUES: Readonly<Record<string, ReadonlySet<string>>> = {
  * are checked first (N-SC-19, N-SC-20). */
 const HOST_TABLES: Readonly<Record<string, ReadonlySet<string>>> = {
   [SCHEMA_HOST_OPENAI_STRICT]: new Set([
-    "$ref", "$defs", "definitions", "properties", "required",
-    "additionalProperties", "anyOf", "enum", "const", "minLength",
-    "maxLength", "pattern", "format", "multipleOf", "maximum", "minimum",
-    "exclusiveMaximum", "exclusiveMinimum", "minItems", "maxItems", "items",
-    "description", "type",
+    "$ref",
+    "$defs",
+    "definitions",
+    "properties",
+    "required",
+    "additionalProperties",
+    "anyOf",
+    "enum",
+    "const",
+    "minLength",
+    "maxLength",
+    "pattern",
+    "format",
+    "multipleOf",
+    "maximum",
+    "minimum",
+    "exclusiveMaximum",
+    "exclusiveMinimum",
+    "minItems",
+    "maxItems",
+    "items",
+    "description",
+    "type",
   ]),
   [SCHEMA_HOST_ANTHROPIC]: new Set([
-    "$ref", "$defs", "definitions", "properties", "required",
-    "additionalProperties", "anyOf", "allOf", "enum", "const", "pattern",
-    "format", "items", "minItems", "title", "description", "default", "type",
+    "$ref",
+    "$defs",
+    "definitions",
+    "properties",
+    "required",
+    "additionalProperties",
+    "anyOf",
+    "allOf",
+    "enum",
+    "const",
+    "pattern",
+    "format",
+    "items",
+    "minItems",
+    "title",
+    "description",
+    "default",
+    "type",
   ]),
 };
 
 /** The constraint keywords Table A rule 3 forbids beside anyOf, covering
  * keywords outside the table too (N-SC-20 rule 3). */
 const HOST_ANY_OF_SIBLINGS: ReadonlySet<string> = new Set([
-  "type", "properties", "additionalProperties", "required", "items", "enum",
-  "const", "multipleOf", "maximum", "minimum", "exclusiveMaximum",
-  "exclusiveMinimum", "maxLength", "minLength", "pattern", "minItems",
-  "maxItems", "allOf", "oneOf", "not", "if", "then", "else",
+  "type",
+  "properties",
+  "additionalProperties",
+  "required",
+  "items",
+  "enum",
+  "const",
+  "multipleOf",
+  "maximum",
+  "minimum",
+  "exclusiveMaximum",
+  "exclusiveMinimum",
+  "maxLength",
+  "minLength",
+  "pattern",
+  "minItems",
+  "maxItems",
+  "allOf",
+  "oneOf",
+  "not",
+  "if",
+  "then",
+  "else",
 ]);
 
 /** An allowed Table A enum element or const value: string, number, boolean,
@@ -1344,8 +1423,7 @@ function hostIsObjectSchema(object: JsonObject): boolean {
   const type = object["type"];
   if (type === undefined) return "properties" in object;
   if (typeof type === "string") return type === "object";
-  if (Array.isArray(type))
-    return type.some((item) => item === "object");
+  if (Array.isArray(type)) return type.some((item) => item === "object");
   return false;
 }
 
@@ -1374,9 +1452,10 @@ interface RefNode {
 
 /** Walks the schema tree in pre-order and numbers its nodes; the walk order
  * is the loss order of N-SC-11. */
-function refGraph(
-  root: JsonObject,
-): { nodes: Map<JsonObject, RefNode>; order: JsonObject[] } {
+function refGraph(root: JsonObject): {
+  nodes: Map<JsonObject, RefNode>;
+  order: JsonObject[];
+} {
   const nodes = new Map<JsonObject, RefNode>();
   const order: JsonObject[] = [];
   const visit = (object: JsonObject, pointer: string): void => {
@@ -1396,7 +1475,12 @@ function refGraph(
         if (typeof value === "string") {
           const target = decodeRefTarget(root, value);
           if (target !== null)
-            node.edges.push({ to: target, ref: true, property: false, required: false });
+            node.edges.push({
+              to: target,
+              ref: true,
+              property: false,
+              required: false,
+            });
         }
       } else if (keyword === "properties") {
         if (isObject(value))
@@ -1404,43 +1488,70 @@ function refGraph(
             const child = value[name]!;
             if (isObject(child)) {
               node.edges.push({
-                to: child, ref: false, property: true,
+                to: child,
+                ref: false,
+                property: true,
                 required: required.has(name),
               });
               visit(child, `${at}/${escapePointer(name)}`);
             }
           }
       } else if (
-        keyword === "$defs" || keyword === "definitions" ||
-        keyword === "patternProperties" || keyword === "dependentSchemas"
+        keyword === "$defs" ||
+        keyword === "definitions" ||
+        keyword === "patternProperties" ||
+        keyword === "dependentSchemas"
       ) {
         if (isObject(value))
           for (const name of sourceKeysOf(value)) {
             const child = value[name]!;
             if (isObject(child)) {
-              node.edges.push({ to: child, ref: false, property: false, required: false });
+              node.edges.push({
+                to: child,
+                ref: false,
+                property: false,
+                required: false,
+              });
               visit(child, `${at}/${escapePointer(name)}`);
             }
           }
       } else if (
-        keyword === "items" || keyword === "contains" ||
-        keyword === "propertyNames" || keyword === "unevaluatedItems" ||
-        keyword === "unevaluatedProperties" || keyword === "not" ||
-        keyword === "if" || keyword === "then" || keyword === "else" ||
-        keyword === "contentSchema" || keyword === "additionalProperties"
+        keyword === "items" ||
+        keyword === "contains" ||
+        keyword === "propertyNames" ||
+        keyword === "unevaluatedItems" ||
+        keyword === "unevaluatedProperties" ||
+        keyword === "not" ||
+        keyword === "if" ||
+        keyword === "then" ||
+        keyword === "else" ||
+        keyword === "contentSchema" ||
+        keyword === "additionalProperties"
       ) {
         if (isObject(value)) {
-          node.edges.push({ to: value, ref: false, property: false, required: false });
+          node.edges.push({
+            to: value,
+            ref: false,
+            property: false,
+            required: false,
+          });
           visit(value, at);
         }
       } else if (
-        keyword === "prefixItems" || keyword === "anyOf" ||
-        keyword === "allOf" || keyword === "oneOf"
+        keyword === "prefixItems" ||
+        keyword === "anyOf" ||
+        keyword === "allOf" ||
+        keyword === "oneOf"
       ) {
         if (Array.isArray(value))
           value.forEach((item, index) => {
             if (isObject(item)) {
-              node.edges.push({ to: item, ref: false, property: false, required: false });
+              node.edges.push({
+                to: item,
+                ref: false,
+                property: false,
+                required: false,
+              });
               visit(item, `${at}/${index}`);
             }
           });
@@ -1472,13 +1583,17 @@ function decodeRefTarget(root: JsonObject, ref: string): JsonObject | null {
       continue;
     }
     if (
-      segment === "prefixItems" || segment === "anyOf" ||
-      segment === "allOf" || segment === "oneOf"
+      segment === "prefixItems" ||
+      segment === "anyOf" ||
+      segment === "allOf" ||
+      segment === "oneOf"
     ) {
       const arr = current[segment];
       if (!Array.isArray(arr) || i + 1 >= segments.length) return null;
       i++;
-      const index = Number(segments[i]!.replace(/~1/g, "/").replace(/~0/g, "~"));
+      const index = Number(
+        segments[i]!.replace(/~1/g, "/").replace(/~0/g, "~"),
+      );
       if (!Number.isInteger(index) || index < 0 || index >= arr.length)
         return null;
       const child = arr[index]!;
@@ -1487,7 +1602,8 @@ function decodeRefTarget(root: JsonObject, ref: string): JsonObject | null {
       continue;
     }
     if (
-      segment === "properties" || segment === "$defs" ||
+      segment === "properties" ||
+      segment === "$defs" ||
       segment === "definitions"
     ) {
       const group = current[segment];
@@ -1507,10 +1623,7 @@ function decodeRefTarget(root: JsonObject, ref: string): JsonObject | null {
   return inGroup ? null : current;
 }
 
-function schemaMember(
-  object: JsonObject,
-  name: string,
-): JsonObject | null {
+function schemaMember(object: JsonObject, name: string): JsonObject | null {
   const child = object[name];
   return isObject(child) ? child : null;
 }
@@ -1559,7 +1672,8 @@ function cycleMembers(
       if (current.next < successors.length) {
         const successor = successors[current.next]!;
         current.next++;
-        if (num[successor] === UNVISITED) frames.push({ v: successor, next: 0 });
+        if (num[successor] === UNVISITED)
+          frames.push({ v: successor, next: 0 });
         else if (onStack[successor] && num[successor]! < low[current.v]!)
           low[current.v] = num[successor]!;
         continue;
@@ -1594,7 +1708,10 @@ function cycleMembers(
 /** Reports one `$ref` issue per subschema on a cycle, in pre-order (N-SC-21,
  * N-SC-22). Table GJ passes requiredOnly: the graph drops every property
  * edge entering a non-required property. Table A passes false. */
-function checkRefCycles(root: JsonObject, requiredOnly: boolean): SchemaIssue[] {
+function checkRefCycles(
+  root: JsonObject,
+  requiredOnly: boolean,
+): SchemaIssue[] {
   const { nodes, order } = refGraph(root);
   const keep = requiredOnly
     ? (edge: RefEdge) => edge.ref || !edge.property || edge.required
