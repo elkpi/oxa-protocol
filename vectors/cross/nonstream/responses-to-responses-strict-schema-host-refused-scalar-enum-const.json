@@ -1,0 +1,74 @@
+{
+  "name": "cross.nonstream.responses-to-responses-strict-schema-host-refused-scalar-enum-const",
+  "description": "OpenAI strict mode accepts only scalar enum elements and const values; an object in each is refused at its member position in document order (spec/24 Table O, N-SC-22).",
+  "spec_version": "0.3.0",
+  "mode": "nonstream",
+  "conversion": "protocol-to-protocol",
+  "source": {
+    "protocol": "responses"
+  },
+  "target": {
+    "protocol": "responses"
+  },
+  "input": {
+    "model": "gpt",
+    "input": "hi",
+    "tools": [
+      {
+        "type": "function",
+        "name": "f",
+        "strict": true,
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "x": {
+              "enum": [
+                "a",
+                {
+                  "nested": 1
+                }
+              ],
+              "const": {
+                "nested": 1
+              }
+            }
+          },
+          "required": [
+            "x"
+          ],
+          "additionalProperties": false
+        }
+      }
+    ]
+  },
+  "expected_omitted": true,
+  "expected_losses": [
+    {
+      "path": "tools[0].input_schema/properties/x/enum",
+      "field": "enum",
+      "reason": "unsupported-semantic",
+      "detail": "schema keyword \"enum\" has an invalid value"
+    },
+    {
+      "path": "tools[0].input_schema/properties/x/const",
+      "field": "const",
+      "reason": "unsupported-semantic",
+      "detail": "schema keyword \"const\" has an invalid value"
+    }
+  ],
+  "tags": [
+    "cross",
+    "request",
+    "tools",
+    "strict-schema",
+    "host-schema-validation",
+    "loss",
+    "n-sc-18",
+    "n-sc-19",
+    "n-sc-22"
+  ],
+  "provenance": {
+    "doc_url": "https://developers.openai.com/api/docs/guides/structured-outputs",
+    "retrieved": "2026-12-22"
+  }
+}

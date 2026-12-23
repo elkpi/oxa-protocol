@@ -1,0 +1,63 @@
+{
+  "name": "cross.nonstream.responses-to-responses-strict-schema-host-refused-required",
+  "description": "An OpenAI strict tool whose object lists properties/ but omits one name from required is refused at /properties/<name> with one required loss (spec/24 Table O rule 3, N-SC-22).",
+  "spec_version": "0.3.0",
+  "mode": "nonstream",
+  "conversion": "protocol-to-protocol",
+  "source": {
+    "protocol": "responses"
+  },
+  "target": {
+    "protocol": "responses"
+  },
+  "input": {
+    "model": "gpt",
+    "input": "hi",
+    "tools": [
+      {
+        "type": "function",
+        "name": "f",
+        "strict": true,
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "a": {
+              "type": "string"
+            },
+            "b": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "a"
+          ],
+          "additionalProperties": false
+        }
+      }
+    ]
+  },
+  "expected_omitted": true,
+  "expected_losses": [
+    {
+      "path": "tools[0].input_schema/properties/b",
+      "field": "required",
+      "reason": "unsupported-semantic",
+      "detail": "every property of an object must be listed in \"required\""
+    }
+  ],
+  "tags": [
+    "cross",
+    "request",
+    "tools",
+    "strict-schema",
+    "host-schema-validation",
+    "loss",
+    "n-sc-18",
+    "n-sc-19",
+    "n-sc-22"
+  ],
+  "provenance": {
+    "doc_url": "https://developers.openai.com/api/docs/guides/structured-outputs",
+    "retrieved": "2026-12-22"
+  }
+}

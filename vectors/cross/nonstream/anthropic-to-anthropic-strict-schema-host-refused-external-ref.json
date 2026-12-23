@@ -54,6 +54,7 @@
     "strict-schema",
     "host-schema-validation",
     "loss",
+    "n-sc-18",
     "n-sc-20",
     "n-sc-22"
   ],
