@@ -688,6 +688,154 @@ void schema_loss_order_tests() {
     }
 }
 
+// --- spec/24 §5a: host keyword-subset checks (N-SC-18..22) ---
+
+void schema_host_tests() {
+    auto hosted = [](const char* schema, const char* target, const char* host) {
+        SchemaSite site;
+        site.path = "tools[0].input_schema";
+        site.schema = *oxa::json::parse(schema);
+        site.source = "json-schema";
+        auto planned = plan_schema_hosted(site, target, host);
+        CHECK_MSG(planned.ok(), "planner must not raise");
+        return planned.value().issues;
+    };
+    auto issue = [](const char* pointer, const char* keyword, const char* detail) {
+        return SchemaIssue{pointer, keyword, detail};
+    };
+
+    {
+        auto issues = hosted(
+            R"({"type":"object","properties":{"x":{"oneOf":[{"type":"string"}]}},"required":["x"],"additionalProperties":false})",
+            "json-schema", "openai-strict");
+        CHECK_MSG(issues.size() == 1 && issues[0] == issue("/properties/x/oneOf", "oneOf",
+                                                          "schema keyword \"oneOf\" is not supported by the target host"),
+                  "oneOf refused on the OpenAI host table");
+        auto off = hosted(
+            R"({"type":"object","properties":{"x":{"oneOf":[{"type":"string"}]}},"required":["x"],"additionalProperties":false})",
+            "json-schema", "");
+        CHECK_MSG(off.empty(), "check off stays clean");
+    }
+    {
+        struct Case {
+            const char* name;
+            const char* schema;
+            SchemaIssue want;
+        };
+        const Case cases[] = {
+            {"root array", R"({"type":"array","items":{"type":"string"}})",
+             issue("", "type", "the schema root must declare type \"object\"")},
+            {"missing additionalProperties",
+             R"({"type":"object","properties":{"a":{"type":"string"}},"required":["a"]})",
+             issue("", "additionalProperties",
+                   "schema keyword \"additionalProperties\" must be set to false on objects")},
+            {"property not in required",
+             R"({"type":"object","properties":{"a":{"type":"string"},"b":{"type":"number"}},"required":["a"],"additionalProperties":false})",
+             issue("/properties/b", "required", "every property of an object must be listed in \"required\"")},
+            {"format outside the domain",
+             R"({"type":"object","properties":{"w":{"type":"string","format":"int64"}},"required":["w"],"additionalProperties":false})",
+             issue("/properties/w/format", "format", "schema keyword \"format\" has an invalid value")},
+            {"annotation outside the table",
+             R"({"type":"object","properties":{"a":{"type":"string","title":"A"}},"required":["a"],"additionalProperties":false})",
+             issue("/properties/a/title", "title", "schema keyword \"title\" is not supported by the target host")},
+            {"vendor keyword outside both tables",
+             R"({"type":"object","properties":{"a":{"type":"string","x-vendor":1}},"required":["a"],"additionalProperties":false})",
+             issue("/properties/a/x-vendor", "x-vendor", "schema keyword \"x-vendor\" is not supported by the target host")},
+        };
+        for (const Case& test : cases) {
+            auto issues = hosted(test.schema, "json-schema", "openai-strict");
+            CHECK_MSG(issues.size() == 1 && issues[0] == test.want,
+                      std::string(test.name) + ": issues != the single expected violation");
+        }
+        auto pass = hosted(
+            R"({"$defs":{"node":{"type":"object","properties":{"value":{"type":"string"},"next":{"anyOf":[{"$ref":"#/$defs/node"},{"type":"null"}]}},"required":["value","next"],"additionalProperties":false}},"type":"object","properties":{"root":{"$ref":"#/$defs/node","description":"root"},"tags":{"type":"array","items":{"type":"string"},"minItems":1,"maxItems":5},"id":{"type":"string","format":"uuid","pattern":"^[a-f0-9-]+$"},"kind":{"const":"pii"}},"required":["root","tags","id","kind"],"additionalProperties":false})",
+            "json-schema", "openai-strict");
+        CHECK_MSG(pass.empty(), "Table O pass stays clean");
+    }
+    {
+        struct Case {
+            const char* name;
+            const char* schema;
+            SchemaIssue want;
+        };
+        const Case cases[] = {
+            {"anyOf beside type",
+             R"({"type":"object","anyOf":[{"type":"object","properties":{"a":{"type":"string"}},"required":["a"],"additionalProperties":false}],"additionalProperties":false})",
+             issue("/anyOf", "anyOf", "schema keyword \"anyOf\" cannot be combined with constraint keywords")},
+            {"allOf conflicting types",
+             R"({"type":"object","properties":{"u":{"allOf":[{"type":"string"},{"type":"number"}]}},"required":["u"],"additionalProperties":false})",
+             issue("/properties/u/allOf/1", "allOf", "schema keyword \"allOf\" cannot combine schemas with conflicting types")},
+            {"allOf member holding a ref",
+             R"({"type":"object","properties":{"u":{"allOf":[{"$ref":"#/definitions/x"},{"type":"object","properties":{"a":{"type":"string"}},"required":["a"],"additionalProperties":false}]}},"required":["u"],"additionalProperties":false})",
+             issue("/properties/u/allOf/0/$ref", "$ref", "schema keyword \"allOf\" cannot contain a member that directly holds \"$ref\"")},
+            {"minItems beyond one",
+             R"({"type":"object","properties":{"i":{"type":"array","items":{"type":"string"},"minItems":2}},"required":["i"],"additionalProperties":false})",
+             issue("/properties/i/minItems", "minItems", "schema keyword \"minItems\" has an invalid value")},
+            {"numeric constraint",
+             R"({"type":"object","properties":{"n":{"type":"number","minimum":0}},"required":["n"],"additionalProperties":false})",
+             issue("/properties/n/minimum", "minimum", "schema keyword \"minimum\" is not supported by the target host")},
+        };
+        for (const Case& test : cases) {
+            auto issues = hosted(test.schema, "json-schema", "anthropic");
+            CHECK_MSG(issues.size() == 1 && issues[0] == test.want,
+                      std::string(test.name) + ": issues != the single expected violation");
+        }
+        auto pass = hosted(
+            R"({"type":"object","properties":{"c":{"const":"pii","description":"marker"},"n":{"type":"string","default":"n/a","title":"N"},"r":{"type":"string","pattern":"^re:","format":"uri"},"i":{"type":"array","items":{"type":"string"},"minItems":0}},"required":["c","n","r","i"],"additionalProperties":false})",
+            "json-schema", "anthropic");
+        CHECK_MSG(pass.empty(), "Table A pass stays clean");
+    }
+    {
+        auto issues = hosted(
+            R"({"$defs":{"node":{"type":"object","properties":{"next":{"$ref":"#/$defs/node"}},"required":["next"],"additionalProperties":false}},"type":"object","properties":{"start":{"$ref":"#/$defs/node"}},"required":["start"],"additionalProperties":false})",
+            "json-schema", "anthropic");
+        const std::vector<SchemaIssue> want{
+            issue("/$defs/node", "$ref", "recursive schemas are not supported by the target host"),
+            issue("/$defs/node/properties/next", "$ref", "recursive schemas are not supported by the target host"),
+        };
+        CHECK_MSG(issues == want, "every cycle member is reported, in document order");
+        auto off = hosted(
+            R"({"$defs":{"node":{"type":"object","properties":{"next":{"$ref":"#/$defs/node"}},"required":["next"],"additionalProperties":false}},"type":"object","properties":{"start":{"$ref":"#/$defs/node"}},"required":["start"],"additionalProperties":false})",
+            "json-schema", "");
+        CHECK_MSG(off.empty(), "check off stays clean");
+    }
+    {
+        auto required = hosted(
+            R"({"$defs":{"node":{"type":"object","properties":{"next":{"$ref":"#/$defs/node"}},"required":["next"]}},"type":"object","properties":{"start":{"$ref":"#/$defs/node"}},"required":["start"]})",
+            "gemini", "");
+        const std::vector<SchemaIssue> want{
+            issue("/$defs/node", "$ref", "cyclic references are only supported in non-required properties"),
+            issue("/$defs/node/properties/next", "$ref", "cyclic references are only supported in non-required properties"),
+        };
+        CHECK_MSG(required == want, "GJ refuses a required closure");
+        auto optional_plan = plan_schema_hosted(
+            SchemaSite{"tools[0].input_schema",
+                       *oxa::json::parse(
+                           R"({"$defs":{"node":{"type":"object","properties":{"value":{"type":"string"},"next":{"$ref":"#/$defs/node"}},"required":["value"]}},"type":"object","properties":{"start":{"$ref":"#/$defs/node"}},"required":["start"]})"),
+                       "json-schema"},
+            "gemini", "");
+        CHECK_MSG(optional_plan.ok(), "planner must not raise");
+        CHECK_MSG(optional_plan.value().host == "gemini-json-schema", "optional cycle stays on the GJ host");
+        CHECK_MSG(optional_plan.value().issues.empty(), "optional cycle is accepted");
+    }
+    {
+        // The gate: an OpenAI profile checks strict sites only; the Anthropic
+        // profile checks the format site unconditionally.
+        auto parsed = oxa::json::parse(
+            R"({"model":"m","messages":[{"role":"user","content":"hi"}],"tools":[{"type":"function","name":"gated","strict":true,"input_schema":{"type":"object","properties":{"x":{"oneOf":[{"type":"string"}]}},"required":["x"],"additionalProperties":false}}],"response_format":{"type":"json_schema","name":"answer","strict":true,"schema":{"type":"object","properties":{"y":{"oneOf":[{"type":"string"}]}},"required":["y"],"additionalProperties":false}}})");
+        CHECK_MSG(parsed.ok(), "gate request must parse");
+        auto request = std::move(parsed).value();
+        auto decoded = decode_request(request, {});
+        CHECK_MSG(decoded.ok(), "gate request must decode");
+        StrictOptions options;
+        options.host_schema = std::string(kSchemaHostOpenAIStrict);
+        auto plan = plan_strict_request(decoded->value, kSchemaTargetJsonSchema, options);
+        CHECK_MSG(plan.ok(), "planner must not raise");
+        CHECK_MSG(plan->request.has_value() == false, "both strict sites refuse");
+        CHECK_MSG(plan.losses.size() == 2, "one loss per refusing site");
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -697,6 +845,7 @@ int main() {
     checker_tests();
     audio_request_role_tests();
     schema_loss_order_tests();
+    schema_host_tests();
     std::puts("test_ir: all checks passed");
     return 0;
 }

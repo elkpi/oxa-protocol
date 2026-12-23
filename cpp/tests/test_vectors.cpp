@@ -50,6 +50,7 @@ public:
     std::string_view face() const override { return "chatcompletions"; }
     void set_vector_tags(const std::vector<std::string>& tags) const override {
         gemini_compat_ = std::find(tags.begin(), tags.end(), "gemini-compat-encode") != tags.end();
+        host_schema_ = std::find(tags.begin(), tags.end(), "host-schema-validation") != tags.end();
     }
     oxa::StatusOr<oxa::Conversion<oxa::ir::Request>> decode_request(const oxa::json::Value& wire) const override {
         return oxa::openai::chatcompletions::decode_request(wire);
@@ -65,6 +66,7 @@ public:
     oxa::StatusOr<oxa::ir::StrictWire> encode_request_strict(const oxa::ir::Request& req, std::string_view fallback) const override {
         oxa::openai::chatcompletions::Options opts;
         opts.gemini_compat_output = gemini_compat_;
+        opts.host_schema_validation = host_schema_;
         return oxa::openai::chatcompletions::encode_request_strict_schema(req, opts, fallback);
     }
     oxa::StatusOr<oxa::Conversion<oxa::json::Value>> encode_response(const oxa::ir::Response& resp) const override {
@@ -74,6 +76,7 @@ public:
     }
 private:
     mutable bool gemini_compat_ = false;
+    mutable bool host_schema_ = false;
 };
 
 // A registered Gemini converter must be invoked even before its real C++
@@ -123,6 +126,9 @@ public:
 class AnthropicConverter : public oxa::vectest::Converter {
 public:
     std::string_view face() const override { return "anthropic"; }
+    void set_vector_tags(const std::vector<std::string>& tags) const override {
+        host_schema_ = std::find(tags.begin(), tags.end(), "host-schema-validation") != tags.end();
+    }
     oxa::StatusOr<oxa::Conversion<oxa::ir::Request>> decode_request(const oxa::json::Value& wire) const override {
         return oxa::anthropic::messages::decode_request(wire);
     }
@@ -133,11 +139,16 @@ public:
         return oxa::anthropic::messages::encode_request(req);
     }
     oxa::StatusOr<oxa::ir::StrictWire> encode_request_strict(const oxa::ir::Request& req, std::string_view) const override {
-        return oxa::anthropic::messages::encode_request_strict_schema(req);
+        oxa::anthropic::messages::Options opts;
+        opts.host_schema_validation = host_schema_;
+        return oxa::anthropic::messages::encode_request_strict_schema(req, opts);
     }
     oxa::StatusOr<oxa::Conversion<oxa::json::Value>> encode_response(const oxa::ir::Response& resp) const override {
         return oxa::anthropic::messages::encode_response(resp);
     }
+
+private:
+    mutable bool host_schema_ = false;
 };
 
 class ResponsesConverter : public oxa::vectest::Converter {
@@ -147,6 +158,7 @@ public:
     // nested input_audio shape.
     void set_vector_tags(const std::vector<std::string>& tags) const override {
         official_audio_ = std::find(tags.begin(), tags.end(), "official-audio-encode") != tags.end();
+        host_schema_ = std::find(tags.begin(), tags.end(), "host-schema-validation") != tags.end();
     }
     oxa::StatusOr<oxa::Conversion<oxa::ir::Request>> decode_request(const oxa::json::Value& wire) const override {
         return oxa::openai::responses::decode_request(wire);
@@ -162,6 +174,7 @@ public:
     oxa::StatusOr<oxa::ir::StrictWire> encode_request_strict(const oxa::ir::Request& req, std::string_view fallback) const override {
         oxa::openai::responses::Options opts;
         opts.official_audio_output = official_audio_;
+        opts.host_schema_validation = host_schema_;
         return oxa::openai::responses::encode_request_strict_schema(req, opts, fallback);
     }
     oxa::StatusOr<oxa::Conversion<oxa::json::Value>> encode_response(const oxa::ir::Response& resp) const override {

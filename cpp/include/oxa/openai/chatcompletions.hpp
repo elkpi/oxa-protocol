@@ -52,6 +52,9 @@ struct Options {
     // spec/01 §3.10, spec/20 §2.6: explicit signature bindings and source
     // declaration. Off by default; legacy entries are unchanged.
     ir::SignatureOptions signatures;
+    // spec/24 N-SC-18: enables the host keyword-subset check on the strict
+    // schema encoder; off by default.
+    bool host_schema_validation = false;
 };
 
 // Non-streaming converters (spec/10 §4).

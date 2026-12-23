@@ -21,6 +21,10 @@ inline constexpr std::string_view kSchemaTargetJsonSchema = "json-schema";
 inline constexpr std::string_view kSchemaTargetGemini = "gemini";
 inline constexpr std::string_view kAnonymousResponseFormatLossDetail =
     "the target face requires a non-empty response format name";
+// The host profiles of N-SC-18: the face fixes the profile; callers only
+// enable the check.
+inline constexpr std::string_view kSchemaHostOpenAIStrict = "openai-strict";
+inline constexpr std::string_view kSchemaHostAnthropic = "anthropic";
 
 struct SchemaSite {
     std::string path;
@@ -48,6 +52,10 @@ struct StrictOptions {
     bool response_format_name_required = false;
     std::string schema_fallback_name;
     std::string anonymous_name_loss_detail;
+    // Enables the host check of N-SC-18: kSchemaHostOpenAIStrict or
+    // kSchemaHostAnthropic on the face that fixes that profile. Empty, the
+    // default, changes nothing above.
+    std::string host_schema;
 };
 
 // `request` is the request to encode. A refusal has no request: `losses` then
@@ -76,6 +84,12 @@ std::string tool_schema_dialect(const Tool& tool);
 std::string response_schema_dialect(const Request& request);
 Status validate_schema_fallback_name(std::string_view name);
 StatusOr<SchemaPlan> plan_schema(const SchemaSite& site, std::string_view target);
+// Plans one site for a target with the host profile of N-SC-18: host is ""
+// for off, or a kSchemaHost* value checked against the gated sites of a
+// json-schema target. The Gemini target ignores host except for the default
+// cycle rule of N-SC-21, which both entries apply.
+StatusOr<SchemaPlan> plan_schema_hosted(const SchemaSite& site, std::string_view target,
+                                        std::string_view host);
 StatusOr<StrictRequestPlan> plan_strict_request(const Request& request, std::string_view target,
                                                 const StrictOptions& options);
 

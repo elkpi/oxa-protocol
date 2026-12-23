@@ -97,6 +97,9 @@ struct Options {
     // encoding gap for the non-document WebCitation companion on MessageDelta.
     // Off by default.
     bool citations = false;
+    // spec/24 N-SC-18: enables the host keyword-subset check on the strict
+    // schema encoder; off by default.
+    bool host_schema_validation = false;
 };
 
 // Non-streaming converters (spec/11 §4).

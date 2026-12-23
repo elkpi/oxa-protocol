@@ -1916,6 +1916,9 @@ StatusOr<Conversion<json::Value>> encode_request(const ir::Request& req,
 StatusOr<ir::StrictWire> encode_request_strict_schema(const ir::Request& req, const Options& opts,
                                                      std::string_view schema_fallback_name) {
     ir::StrictOptions strict;
+    strict.host_schema = opts.host_schema_validation
+                              ? std::string(oxa::ir::kSchemaHostOpenAIStrict)
+                              : std::string();
     strict.response_format_name_required = true;
     strict.schema_fallback_name = std::string(schema_fallback_name);
     strict.anonymous_name_loss_detail = "Chat Completions requires a non-empty schema name";
