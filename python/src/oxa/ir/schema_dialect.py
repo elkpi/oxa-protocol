@@ -294,7 +294,10 @@ class _Planner:
     def _host_member(self, keyword: str, value: Any, at: SchemaPath) -> None:
         if keyword not in _HOST_TABLES[self.host]:
             return  # reported by the whitelist branch in walk
-        if keyword == "format":
+        if keyword == "$ref":
+            if isinstance(value, str) and not value.startswith("#"):
+                self._issue(at, keyword, _HOST_REF_INTERNAL_DETAIL)
+        elif keyword == "format":
             if not (isinstance(value, str) and value in _HOST_FORMAT_VALUES[self.host]):
                 self._issue(at, keyword, _invalid_value(keyword))
         elif keyword == "minItems":
@@ -786,6 +789,7 @@ _HOST_ADDITIONAL_PROPERTIES_DETAIL = (
 )
 _HOST_REQUIRED_DETAIL = 'every property of an object must be listed in "required"'
 _HOST_RECURSIVE_DETAIL = "recursive schemas are not supported by the target host"
+_HOST_REF_INTERNAL_DETAIL = 'schema keyword "$ref" must be an internal reference'
 _CYCLIC_REQUIRED_DETAIL = "cyclic references are only supported in non-required properties"
 _ANY_OF_SIBLING_DETAIL = 'schema keyword "anyOf" cannot be combined with constraint keywords'
 _ALL_OF_CONFLICT_DETAIL = 'schema keyword "allOf" cannot combine schemas with conflicting types'
