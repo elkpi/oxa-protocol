@@ -5937,6 +5937,22 @@
       "sha256": "cc1c3156e5501b26d4fa8f387d080149715a061d1f4484d3060b8daf7b9e8e2a"
     },
     {
+      "name": "cross.nonstream.responses-to-chatcompletions-strict-schema-host-refused-anyof-oneof",
+      "file": "cross/nonstream/responses-to-chatcompletions-strict-schema-host-refused-anyof-oneof.json",
+      "tags": [
+        "cross",
+        "request",
+        "tools",
+        "strict-schema",
+        "host-schema-validation",
+        "loss",
+        "n-sc-18",
+        "n-sc-19",
+        "n-sc-22"
+      ],
+      "sha256": "f865b73815719fc5e2c2fe1aaa6d3c7e87bd86679ddb0d417df4bf432c829ea3"
+    },
+    {
       "name": "cross.nonstream.responses-to-chatcompletions-strict-schema-host-refused-tool",
       "file": "cross/nonstream/responses-to-chatcompletions-strict-schema-host-refused-tool.json",
       "tags": [
