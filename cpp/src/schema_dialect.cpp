@@ -49,10 +49,12 @@ enum class Shape {
 
 // The reference-graph pass and the request gate of spec/24 §5a are defined
 // after the planner; these declarations keep the early callers compiling.
-std::vector<SchemaIssue> check_ref_cycles(const json::Value& root, bool required_only);
+std::set<const json::Value*> cycle_node_set(const json::Value& root, bool required_only);
 const json::Value* decode_ref_target(const json::Value& root, std::string_view reference);
 std::string request_site_host(const Request& request, const SchemaSite& site,
                               std::string_view target, std::string_view profile);
+bool numeric_value(const json::Value& value);
+bool non_negative_integer_token(std::string_view token);
 
 std::string no_equivalent(std::string_view keyword) {
     return "schema keyword \"" + std::string(keyword) +
@@ -143,17 +145,28 @@ constexpr const char* kHostAnyOfSiblings[] = {
     "type", "properties", "additionalProperties", "required", "items", "enum",
     "const", "multipleOf", "maximum", "minimum", "exclusiveMaximum",
     "exclusiveMinimum", "maxLength", "minLength", "pattern", "minItems",
-    "maxItems", "allOf", "oneOf", "not", "if", "then", "else"};
+    "maxItems", "allOf", "oneOf", "not", "if", "then", "else", "$ref"};
 
 bool host_any_of_sibling(std::string_view keyword) {
     return contains(kHostAnyOfSiblings, sizeof(kHostAnyOfSiblings) / sizeof(kHostAnyOfSiblings[0]),
                     keyword);
 }
 
-// An allowed Table A enum element or const value: string, number, boolean, or
-// null.
+// An allowed Table O or Table A enum element or const value: string, number,
+// boolean, or null.
 bool host_scalar_enum(const json::Value& value) {
-    return value.is_string() || value.is_number() || value.is_bool() || value.is_null();
+    return value.is_string() || value.is_bool() || value.is_null() || numeric_value(value);
+}
+
+// Whether a number token is an integer>=0 whose numeric value is 0 or 1
+// (spec/24 Table A minItems, §5).
+bool zero_or_one_token(std::string_view token) {
+    if (!non_negative_integer_token(token)) return false;
+    if (!token.empty() && token.front() == '-') token.remove_prefix(1);
+    const auto dot = token.find('.');
+    const auto integer = dot == std::string_view::npos ? token : token.substr(0, dot);
+    if (integer.find_first_not_of('0') == std::string_view::npos) return true;
+    return integer == "1";
 }
 
 // A subschema is an object schema for the structural rules when its type
@@ -300,7 +313,7 @@ struct Planner {
     bool rewrite = false;
     bool upper = false;
     bool rules = false;
-    std::string host;
+    std::set<const json::Value*> cycle;
     bool changed = false;
     std::vector<SchemaIssue> issues;
     int depth = 0;
@@ -310,8 +323,6 @@ struct Planner {
     }
 
     Status walk(json::Value& node, const std::string& pointer, bool at_root);
-    void host_member(const std::string& keyword, const json::Value& value, const std::string& at);
-    Status host_structural(const json::Value& node, const std::string& pointer, bool at_root);
 
     std::vector<Child> check_shape(json::Value& value, Shape shape, const std::string& at,
                                    const std::string& keyword);
@@ -333,27 +344,108 @@ bool is_array_member(const json::Value& object, std::string_view key) {
     return value != nullptr && value->is_array();
 }
 
-void Planner::host_member(const std::string& keyword, const json::Value& value,
-                          const std::string& at) {
-    if (!host_table(host, keyword)) return;
-    if (keyword == "$ref") {
-        if (value.is_string() && !value.as_string().starts_with('#')) {
-            issue(at, keyword, std::string(kHostRefInternalDetail));
+struct HostChild {
+    const json::Value* node = nullptr;
+    std::string pointer;
+};
+
+// Checks a planned schema against the host profile of N-SC-18 (spec/24 §5a).
+// It runs only after planning reported no violation and sees the rewritten
+// schema.
+struct HostValidator {
+    std::string host;
+    std::set<const json::Value*> cycle;
+    std::vector<SchemaIssue> issues;
+
+    void issue(std::string pointer, std::string keyword, std::string detail) {
+        issues.push_back(SchemaIssue{std::move(pointer), std::move(keyword), std::move(detail)});
+    }
+
+    void walk(const json::Value& node, const std::string& pointer, bool at_root);
+    void host_member(const std::string& keyword, const json::Value& value, const std::string& at);
+    void host_structural(const json::Value& node, const std::string& pointer, bool at_root,
+                         const std::vector<std::string>& keys,
+                         const std::vector<std::string>& property_keys);
+};
+
+void collect_host_children(const json::Value& value, Shape shape, const std::string& at,
+                           const std::vector<std::string>* keys, std::vector<HostChild>& out) {
+    if (value.is_array() && shape == Shape::SchemaArray) {
+        for (std::size_t index = 0; index < value.as_array().size(); ++index) {
+            const json::Value& item = value.as_array()[index];
+            if (item.is_object()) out.push_back(HostChild{&item, at + "/" + std::to_string(index)});
         }
+        return;
+    }
+    if (!value.is_object()) return;
+    if (shape == Shape::Schemas) {
+        if (keys != nullptr) {
+            for (const std::string& name : *keys) {
+                const json::Value* child = value.find(name);
+                if (child != nullptr && child->is_object())
+                    out.push_back(HostChild{child, at + "/" + escape_pointer(name)});
+            }
+            return;
+        }
+        for (const std::string& name : json::detail::ordered_keys(value)) {
+            const json::Value* child = value.find(name);
+            if (child != nullptr && child->is_object())
+                out.push_back(HostChild{child, at + "/" + escape_pointer(name)});
+        }
+        return;
+    }
+    if (shape == Shape::Schema || shape == Shape::BooleanOrSchema)
+        out.push_back(HostChild{&value, at});
+}
+
+void HostValidator::walk(const json::Value& node, const std::string& pointer, bool at_root) {
+    if (!node.is_object()) return;
+    const auto keys = json::detail::ordered_keys(node);
+    std::vector<std::string> property_keys;
+    if (const json::Value* properties = node.find("properties");
+        properties != nullptr && properties->is_object())
+        property_keys = json::detail::ordered_keys(*properties);
+    std::vector<HostChild> children;
+    const bool any_of_at = node.find("anyOf") != nullptr;
+    for (const std::string& keyword : keys) {
+        const json::Value* value = node.find(keyword);
+        if (value == nullptr) continue;
+        const std::string at = pointer + "/" + escape_pointer(keyword);
+        if (!host_table(host, keyword)) {
+            if (!(host == oxa::ir::kSchemaHostAnthropic && any_of_at &&
+                  host_any_of_sibling(keyword))) {
+                issue(at, keyword, host_no_equivalent(keyword));
+            }
+        } else {
+            host_member(keyword, *value, at);
+        }
+        if (const auto shape = shape_of(kSchemaDialectJsonSchema, keyword)) {
+            const std::vector<std::string>* override_keys =
+                (keyword == "properties" && *shape == Shape::Schemas) ? &property_keys : nullptr;
+            collect_host_children(*value, *shape, at, override_keys, children);
+        }
+    }
+    host_structural(node, pointer, at_root, keys, property_keys);
+    if (cycle.count(&node) != 0) issue(pointer, "$ref", std::string(kHostRecursiveDetail));
+    for (const HostChild& child : children) {
+        if (child.node != nullptr) walk(*child.node, child.pointer, false);
+    }
+}
+
+void HostValidator::host_member(const std::string& keyword, const json::Value& value,
+                                const std::string& at) {
+    if (keyword == "$ref") {
+        if (value.is_string() && !value.as_string().starts_with('#'))
+            issue(at, keyword, std::string(kHostRefInternalDetail));
     } else if (keyword == "format") {
         const bool bad = !(value.is_string() && host_format_value(host, value.as_string()));
         if (bad) issue(at, keyword, invalid_value(keyword));
     } else if (keyword == "minItems") {
-        // The Table A value domain is 0 or 1, judged on the token like the
-        // integer shape of Table J (N-SC-20).
-        if (host == oxa::ir::kSchemaHostAnthropic) {
-            const bool zero_or_one =
-                (value.is_raw() && (value.as_raw_text() == "0" || value.as_raw_text() == "1")) ||
-                (value.is_int() && (value.as_int() == 0 || value.as_int() == 1));
-            if (!zero_or_one) issue(at, keyword, invalid_value(keyword));
-        }
+        if (host == oxa::ir::kSchemaHostAnthropic &&
+            !zero_or_one_token(number_token(value)))
+            issue(at, keyword, invalid_value(keyword));
     } else if (keyword == "enum") {
-        if (host == oxa::ir::kSchemaHostAnthropic && value.is_array()) {
+        if (value.is_array()) {
             for (const json::Value& item : value.as_array()) {
                 if (!host_scalar_enum(item)) {
                     issue(at, keyword, invalid_value(keyword));
@@ -362,23 +454,20 @@ void Planner::host_member(const std::string& keyword, const json::Value& value,
             }
         }
     } else if (keyword == "const") {
-        if (host == oxa::ir::kSchemaHostAnthropic && !host_scalar_enum(value)) {
-            issue(at, keyword, invalid_value(keyword));
-        }
+        if (!host_scalar_enum(value)) issue(at, keyword, invalid_value(keyword));
     } else if (keyword == "additionalProperties") {
-        if (!(value.is_bool() && !value.as_bool())) {
-            issue(at, keyword, invalid_value(keyword));
-        }
+        if (!(value.is_bool() && !value.as_bool())) issue(at, keyword, invalid_value(keyword));
     }
 }
 
-Status Planner::host_structural(const json::Value& node, const std::string& pointer,
-                                bool at_root) {
+void HostValidator::host_structural(const json::Value& node, const std::string& pointer,
+                                    bool at_root, const std::vector<std::string>& keys,
+                                    const std::vector<std::string>& property_keys) {
     if (host == oxa::ir::kSchemaHostAnthropic) {
         // Rule 3: one loss for the combination, at the anyOf member position
         // (N-SC-22).
         if (node.find("anyOf") != nullptr) {
-            for (const std::string& keyword : json::detail::ordered_keys(node)) {
+            for (const std::string& keyword : keys) {
                 if (keyword != "anyOf" && host_any_of_sibling(keyword)) {
                     issue(pointer + "/anyOf", "anyOf", std::string(kAnyOfSiblingDetail));
                     break;
@@ -388,37 +477,37 @@ Status Planner::host_structural(const json::Value& node, const std::string& poin
         // Rules 4 and 5: allOf composition, on two or more members.
         if (const json::Value* all_of = node.find("allOf"); all_of != nullptr && all_of->is_array() &&
                                                               all_of->as_array().size() >= 2) {
-            for (std::size_t mi = 0; mi < all_of->as_array().size(); ++mi) {
-                const json::Value& member = all_of->as_array()[mi];
+            const auto& members = all_of->as_array();
+            std::vector<std::optional<std::set<std::string>>> type_sets;
+            type_sets.reserve(members.size());
+            for (const json::Value& member : members)
+                type_sets.push_back(member.is_object() ? host_type_set(member) : std::nullopt);
+            for (std::size_t mi = 0; mi < members.size(); ++mi) {
+                const json::Value& member = members[mi];
                 if (!member.is_object()) continue;
-                // Rule 5: a member directly carrying a composition keyword.
-                for (const char* nested : {"$ref", "anyOf", "allOf"}) {
-                    if (member.find(nested) != nullptr) {
-                        issue(pointer + "/allOf/" + std::to_string(mi) + "/" + nested, nested,
-                              all_of_nested_detail(nested));
+                // Rule 5: directly held composition keywords in document order.
+                for (const std::string& keyword : json::detail::ordered_keys(member)) {
+                    if (keyword == "$ref" || keyword == "anyOf" || keyword == "allOf") {
+                        issue(pointer + "/allOf/" + std::to_string(mi) + "/" + keyword, keyword,
+                              all_of_nested_detail(keyword));
                     }
                 }
                 // Rule 4: directly declared types disjoint from an earlier
                 // member's, reported once at the later member.
-                auto types = host_type_set(member);
-                if (types && !types->empty()) {
-                    for (std::size_t ei = 0; ei < mi; ++ei) {
-                        const json::Value& earlier = all_of->as_array()[ei];
-                        if (!earlier.is_object()) continue;
-                        auto other = host_type_set(earlier);
-                        if (!other || other->empty()) continue;
-                        bool disjoint = true;
-                        for (const std::string& name : *other) {
-                            if (types->count(name) != 0) {
-                                disjoint = false;
-                                break;
-                            }
-                        }
-                        if (disjoint) {
-                            issue(pointer + "/allOf/" + std::to_string(mi), "allOf",
-                                  std::string(kAllOfConflictDetail));
+                if (!type_sets[mi] || type_sets[mi]->empty()) continue;
+                for (std::size_t ei = 0; ei < mi; ++ei) {
+                    if (!type_sets[ei] || type_sets[ei]->empty()) continue;
+                    bool disjoint = true;
+                    for (const std::string& name : *type_sets[ei]) {
+                        if (type_sets[mi]->count(name) != 0) {
+                            disjoint = false;
                             break;
                         }
+                    }
+                    if (disjoint) {
+                        issue(pointer + "/allOf/" + std::to_string(mi), "allOf",
+                              std::string(kAllOfConflictDetail));
+                        break;
                     }
                 }
             }
@@ -433,18 +522,16 @@ Status Planner::host_structural(const json::Value& node, const std::string& poin
         }
         if (host == oxa::ir::kSchemaHostOpenAIStrict) {
             std::set<std::string> required;
-            if (const json::Value* req_list = node.find("required"); req_list != nullptr && req_list->is_array()) {
+            if (const json::Value* req_list = node.find("required");
+                req_list != nullptr && req_list->is_array()) {
                 for (const json::Value& item : req_list->as_array()) {
                     if (item.is_string()) required.insert(item.as_string());
                 }
             }
-            if (const json::Value* properties = node.find("properties");
-                properties != nullptr && properties->is_object()) {
-                for (const std::string& name : json::detail::ordered_keys(*properties)) {
-                    if (required.count(name) == 0) {
-                        issue(pointer + "/properties/" + escape_pointer(name), "required",
-                              std::string(kHostRequiredDetail));
-                    }
+            for (const std::string& name : property_keys) {
+                if (required.count(name) == 0) {
+                    issue(pointer + "/properties/" + escape_pointer(name), "required",
+                          std::string(kHostRequiredDetail));
                 }
             }
         }
@@ -456,7 +543,6 @@ Status Planner::host_structural(const json::Value& node, const std::string& poin
         if (node.find("anyOf") != nullptr) root_object = false;
         if (!root_object) issue(pointer, "type", std::string(kHostRootDetail));
     }
-    return oxa::ok_status();
 }
 
 Status Planner::walk(json::Value& node, const std::string& pointer, bool at_root) {
@@ -585,42 +671,12 @@ Status Planner::walk(json::Value& node, const std::string& pointer, bool at_root
             }
         }
         const auto shape = shape_of(dialect, keyword);
-        const bool host_allowed = host.empty() || host_table(host, keyword);
-        const bool any_of_sibling = host == kSchemaHostAnthropic &&
-                                    host_any_of_sibling(keyword) &&
-                                    node.find("anyOf") != nullptr;
         if (!shape) {
-            if (!host.empty()) {
-                // A keyword neither table knows is reported in the host's own
-                // wording, unless Table A rule 3 covers it beside an anyOf
-                // (the structural pass reports that combination).
-                if (!any_of_sibling) {
-                    issue(at, keyword, host_no_equivalent(keyword));
-                    continue;
-                }
-            } else {
-                issue(at, keyword, no_equivalent(keyword));
-                continue;
-            }
-        } else if (!host_allowed) {
-            // In Table J but outside the host table (N-SC-19/20): refused
-            // here, except a constraint keyword beside an anyOf, which the
-            // structural pass reports once as rule 3 (N-SC-22) and whose
-            // subschemas keep their own Table J checks.
-            if (!any_of_sibling) {
-                issue(at, keyword, host_no_equivalent(keyword));
-                continue;
-            }
-        } else if (!host.empty()) {
-            host_member(keyword, *value, at);
+            issue(at, keyword, no_equivalent(keyword));
+            continue;
         }
-        if (shape) {
-            auto more = check_shape(*value, *shape, at, keyword);
-            children.insert(children.end(), more.begin(), more.end());
-        }
-    }
-    if (!host.empty()) {
-        OXA_RETURN_IF_ERROR(host_structural(node, pointer, at_root));
+        auto more = check_shape(*value, *shape, at, keyword);
+        children.insert(children.end(), more.begin(), more.end());
     }
     if (rewrite && (drop_format || drop_nullable || widen_type)) {
         changed = true;
@@ -647,6 +703,7 @@ Status Planner::walk(json::Value& node, const std::string& pointer, bool at_root
             issue(pointer + "/$defs", "$defs", kDefsRootDetail);
         }
     }
+    if (cycle.count(&node) != 0) issue(pointer, "$ref", std::string(kCyclicRequiredDetail));
     for (const Child& child : children) {
         if (child.node == nullptr) continue;
         OXA_RETURN_IF_ERROR(walk(*child.node, child.pointer, false));
@@ -854,14 +911,11 @@ std::optional<Shape> shape_of(std::string_view dialect, std::string_view keyword
 
 std::vector<SchemaIssue> common_issues(const std::vector<SchemaIssue>& preferred,
                                        const std::vector<SchemaIssue>& fallback) {
+    std::set<std::pair<std::string, std::string>> other;
+    for (const auto& issue : fallback) other.emplace(issue.pointer, issue.keyword);
     std::vector<SchemaIssue> common;
     for (const auto& issue : preferred) {
-        for (const auto& other : fallback) {
-            if (issue.pointer == other.pointer && issue.keyword == other.keyword) {
-                common.push_back(issue);
-                break;
-            }
-        }
+        if (other.count({issue.pointer, issue.keyword}) != 0) common.push_back(issue);
     }
     return common.empty() ? preferred : common;
 }
@@ -1008,14 +1062,20 @@ StatusOr<SchemaPlan> plan_schema_hosted(const SchemaSite& site, std::string_view
         Planner planner;
         planner.dialect = std::string(kSchemaDialectJsonSchema);
         planner.rewrite = gemini_source;
-        planner.host = std::string(host);
         json::Value schema = site.schema;
         OXA_RETURN_IF_ERROR(planner.walk(schema, "", true));
-        if (host == std::string(oxa::ir::kSchemaHostAnthropic)) {
-            auto cycle_issues = check_ref_cycles(schema, false);
-            planner.issues.insert(planner.issues.end(), cycle_issues.begin(), cycle_issues.end());
-        }
         if (!planner.issues.empty()) return SchemaPlan{"", json::Value::null(), std::move(planner.issues)};
+        // N-SC-18: the host check runs only after planning is clean and sees
+        // the rewritten schema.
+        if (!host.empty()) {
+            HostValidator validator;
+            validator.host = std::string(host);
+            if (host == std::string(oxa::ir::kSchemaHostAnthropic))
+                validator.cycle = cycle_node_set(schema, false);
+            validator.walk(schema, "", true);
+            if (!validator.issues.empty())
+                return SchemaPlan{"", json::Value::null(), std::move(validator.issues)};
+        }
         if (planner.changed) remember_schema_text(schema);
         return SchemaPlan{std::string(kSchemaDialectJsonSchema), std::move(schema), {}};
     }
@@ -1023,14 +1083,14 @@ StatusOr<SchemaPlan> plan_schema_hosted(const SchemaSite& site, std::string_view
         if (gemini_source) {
             return SchemaPlan{std::string(kSchemaDialectGeminiSchema), site.schema, {}};
         }
+        // N-SC-21: the Table GJ cycle rule is part of the default check and
+        // emits its losses at each cycle subschema's pre-order position.
         Planner preferred;
         preferred.dialect = std::string(kSchemaDialectGeminiJsonSchema);
         preferred.rules = true;
         json::Value schema = site.schema;
+        preferred.cycle = cycle_node_set(schema, true);
         OXA_RETURN_IF_ERROR(preferred.walk(schema, "", true));
-        // N-SC-21: the Table GJ cycle rule is part of the default check.
-        auto cycle_issues = check_ref_cycles(schema, true);
-        preferred.issues.insert(preferred.issues.end(), cycle_issues.begin(), cycle_issues.end());
         if (preferred.issues.empty()) {
             return SchemaPlan{std::string(kSchemaDialectGeminiJsonSchema), site.schema, {}};
         }
@@ -1127,8 +1187,6 @@ std::string StrictRequestPlan::response_format_host() const {
 
 // --- spec/24 §5a: reference-graph analysis (N-SC-21) ---
 
-// --- spec/24 §5a: reference-graph analysis (N-SC-21) ---
-
 namespace {
 
 struct RefEdge {
@@ -1139,7 +1197,6 @@ struct RefEdge {
 };
 
 struct RefNode {
-    std::string pointer;
     std::vector<RefEdge> edges;
 };
 
@@ -1151,16 +1208,15 @@ bool ref_keep(const RefEdge& edge, bool required_only) {
 // Walks the schema tree in pre-order; the walk order is the loss order of
 // N-SC-11. Edges keep the child's address, resolved against the node list by
 // cycle_members.
-void visit_ref_node(const json::Value& node, const std::string& pointer,
-                    const json::Value& root, std::vector<RefNode>& nodes,
-                    std::vector<const json::Value*>& order,
+void visit_ref_node(const json::Value& node, const json::Value& root,
+                    std::vector<RefNode>& nodes, std::vector<const json::Value*>& order,
                     std::map<const json::Value*, bool>& seen) {
     const json::Value* key = &node;
     if (seen.count(key) != 0) return;
     seen.emplace(key, true);
     order.push_back(key);
     const std::size_t node_index = nodes.size();
-    nodes.push_back(RefNode{pointer, {}});
+    nodes.push_back(RefNode{{}});
     const json::Value* req_list = node.find("required");
     std::set<std::string> required;
     if (req_list != nullptr && req_list->is_array()) {
@@ -1171,7 +1227,6 @@ void visit_ref_node(const json::Value& node, const std::string& pointer,
     for (const std::string& keyword : json::detail::ordered_keys(node)) {
         const json::Value* value = node.find(keyword);
         if (value == nullptr) continue;
-        const std::string at = pointer + "/" + escape_pointer(keyword);
         if (keyword == "$ref") {
             if (value->is_string()) {
                 const json::Value* target = decode_ref_target(root, value->as_string());
@@ -1185,7 +1240,7 @@ void visit_ref_node(const json::Value& node, const std::string& pointer,
                     const json::Value* child = value->find(name);
                     if (child != nullptr && child->is_object()) {
                         nodes[node_index].edges.push_back(RefEdge{child, false, true, required.count(name) != 0});
-                        visit_ref_node(*child, at + "/" + escape_pointer(name), root, nodes, order, seen);
+                        visit_ref_node(*child, root, nodes, order, seen);
                     }
                 }
             }
@@ -1196,7 +1251,7 @@ void visit_ref_node(const json::Value& node, const std::string& pointer,
                     const json::Value* child = value->find(name);
                     if (child != nullptr && child->is_object()) {
                         nodes[node_index].edges.push_back(RefEdge{child, false, false, false});
-                        visit_ref_node(*child, at + "/" + escape_pointer(name), root, nodes, order, seen);
+                        visit_ref_node(*child, root, nodes, order, seen);
                     }
                 }
             }
@@ -1206,7 +1261,7 @@ void visit_ref_node(const json::Value& node, const std::string& pointer,
                    keyword == "contentSchema" || keyword == "additionalProperties") {
             if (value->is_object()) {
                 nodes[node_index].edges.push_back(RefEdge{value, false, false, false});
-                visit_ref_node(*value, at, root, nodes, order, seen);
+                visit_ref_node(*value, root, nodes, order, seen);
             }
         } else if (keyword == "prefixItems" || keyword == "anyOf" || keyword == "allOf" ||
                    keyword == "oneOf") {
@@ -1215,8 +1270,7 @@ void visit_ref_node(const json::Value& node, const std::string& pointer,
                     const json::Value& item = value->as_array()[index];
                     if (item.is_object()) {
                         nodes[node_index].edges.push_back(RefEdge{&item, false, false, false});
-                        visit_ref_node(item, at + "/" + std::to_string(index), root, nodes, order,
-                                       seen);
+                        visit_ref_node(item, root, nodes, order, seen);
                     }
                 }
             }
@@ -1383,20 +1437,15 @@ std::vector<std::size_t> cycle_members(const std::vector<RefNode>& nodes,
     return members;
 }
 
-std::vector<SchemaIssue> check_ref_cycles(const json::Value& root, bool required_only) {
+std::set<const json::Value*> cycle_node_set(const json::Value& root, bool required_only) {
     std::vector<RefNode> nodes;
     std::vector<const json::Value*> order;
     std::map<const json::Value*, bool> seen;
-    visit_ref_node(root, "", root, nodes, order, seen);
-    std::vector<SchemaIssue> issues;
-    for (std::size_t index : cycle_members(nodes, order, required_only)) {
-        issues.push_back(SchemaIssue{
-            nodes[index].pointer,
-            "$ref",
-            required_only ? std::string(kCyclicRequiredDetail) : std::string(kHostRecursiveDetail),
-        });
-    }
-    return issues;
+    visit_ref_node(root, root, nodes, order, seen);
+    std::set<const json::Value*> result;
+    for (std::size_t index : cycle_members(nodes, order, required_only))
+        result.insert(order[index]);
+    return result;
 }
 
 // Applies the gate of N-SC-18 to one site: an OpenAI profile checks a site

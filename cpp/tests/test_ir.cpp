@@ -740,7 +740,13 @@ void schema_host_tests() {
              issue("/properties/a/title", "title", "schema keyword \"title\" is not supported by the target host")},
             {"vendor keyword outside both tables",
              R"({"type":"object","properties":{"a":{"type":"string","x-vendor":1}},"required":["a"],"additionalProperties":false})",
-             issue("/properties/a/x-vendor", "x-vendor", "schema keyword \"x-vendor\" is not supported by the target host")},
+             issue("/properties/a/x-vendor", "x-vendor", "schema keyword \"x-vendor\" has no verified equivalent on the target schema dialect")},
+            {"non-scalar enum",
+             R"({"type":"object","properties":{"e":{"enum":["a",{}]}},"required":["e"],"additionalProperties":false})",
+             issue("/properties/e/enum", "enum", "schema keyword \"enum\" has an invalid value")},
+            {"non-scalar const",
+             R"({"type":"object","properties":{"e":{"const":{}}},"required":["e"],"additionalProperties":false})",
+             issue("/properties/e/const", "const", "schema keyword \"const\" has an invalid value")},
             {"external ref",
              R"({"type":"object","properties":{"x":{"$ref":"https://example.invalid/schema.json"}},"required":["x"],"additionalProperties":false})",
              issue("/properties/x/$ref", "$ref", "schema keyword \"$ref\" must be an internal reference")},
@@ -765,6 +771,9 @@ void schema_host_tests() {
             {"anyOf beside type",
              R"({"type":"object","anyOf":[{"type":"object","properties":{"a":{"type":"string"}},"required":["a"],"additionalProperties":false}],"additionalProperties":false})",
              issue("/anyOf", "anyOf", "schema keyword \"anyOf\" cannot be combined with constraint keywords")},
+            {"anyOf beside ref",
+             R"({"type":"object","properties":{"x":{"anyOf":[{"type":"string"}],"$ref":"#/$defs/a"}},"required":["x"],"additionalProperties":false,"$defs":{"a":{"type":"string"}}})",
+             issue("/properties/x/anyOf", "anyOf", "schema keyword \"anyOf\" cannot be combined with constraint keywords")},
             {"allOf conflicting types",
              R"({"type":"object","properties":{"u":{"allOf":[{"type":"string"},{"type":"number"}]}},"required":["u"],"additionalProperties":false})",
              issue("/properties/u/allOf/1", "allOf", "schema keyword \"allOf\" cannot combine schemas with conflicting types")},
@@ -787,9 +796,19 @@ void schema_host_tests() {
                       std::string(test.name) + ": issues != the single expected violation");
         }
         auto pass = hosted(
-            R"({"type":"object","properties":{"c":{"const":"pii","description":"marker"},"n":{"type":"string","default":"n/a","title":"N"},"r":{"type":"string","pattern":"^re:","format":"uri"},"i":{"type":"array","items":{"type":"string"},"minItems":0}},"required":["c","n","r","i"],"additionalProperties":false})",
+            R"({"type":"object","properties":{"c":{"const":"pii","description":"marker"},"n":{"type":"string","default":"n/a","title":"N"},"r":{"type":"string","pattern":"^re:","format":"uri"},"i":{"type":"array","items":{"type":"string"},"minItems":0.0},"j":{"type":"array","items":{"type":"string"},"minItems":1.0},"k":{"type":"array","items":{"type":"string"},"minItems":-0}},"required":["c","n","r","i","j","k"],"additionalProperties":false})",
             "json-schema", "anthropic");
         CHECK_MSG(pass.empty(), "Table A pass stays clean");
+        auto raw_parsed = oxa::json::parse_lossless(
+            R"({"type":"object","properties":{"e":{"enum":[1e500],"const":1e500}},"required":["e"],"additionalProperties":false})");
+        CHECK_MSG(raw_parsed.ok(), "raw numeric schema must parse");
+        SchemaSite raw_site;
+        raw_site.path = "tools[0].input_schema";
+        raw_site.schema = std::move(raw_parsed).value();
+        raw_site.source = "json-schema";
+        auto raw_numbers = plan_schema_hosted(raw_site, "json-schema", "anthropic");
+        CHECK_MSG(raw_numbers.ok(), "planner must not raise");
+        CHECK_MSG(raw_numbers.value().issues.empty(), "raw numeric enum/const values are accepted");
     }
     {
         auto issues = hosted(
@@ -838,6 +857,76 @@ void schema_host_tests() {
         CHECK_MSG(plan.ok(), "planner must not raise");
         CHECK_MSG(!plan->request.has_value(), "both strict sites refuse");
         CHECK_MSG(plan->losses.size() == 2, "one loss per refusing site");
+    }
+    {
+        auto mixed = hosted(
+            R"({"type":"object","properties":{"a":{"type":"string","title":"A"}},"required":["a"],"additionalProperties":false,"x-vendor":1})",
+            "json-schema", "openai-strict");
+        CHECK_MSG(
+            mixed == std::vector<SchemaIssue>{issue(
+                          "/x-vendor", "x-vendor",
+                          "schema keyword \"x-vendor\" has no verified equivalent on the target schema dialect")},
+            "planning failure suppresses host checking");
+        auto shape = hosted(
+            R"({"type":"object","properties":{"w":{"type":"string","format":5}},"required":["w"],"additionalProperties":false})",
+            "json-schema", "openai-strict");
+        CHECK_MSG(
+            shape == std::vector<SchemaIssue>{issue(
+                         "/properties/w/format", "format",
+                         "schema keyword \"format\" has an invalid value")},
+            "diagnostics are not duplicated across planning and host checks");
+    }
+    {
+        auto gemini_issues = [](const char* schema, const char* host) {
+            SchemaSite site;
+            site.path = "tools[0].input_schema";
+            site.schema = *oxa::json::parse(schema);
+            site.source = "gemini-schema";
+            auto planned = plan_schema_hosted(site, "json-schema", host);
+            CHECK_MSG(planned.ok(), "planner must not raise");
+            return planned.value().issues;
+        };
+        auto rewritten = gemini_issues(
+            R"({"type":"OBJECT","properties":{"x":{"type":"ARRAY","items":{"type":"STRING"},"minItems":"2"}},"additionalProperties":false})",
+            "anthropic");
+        CHECK_MSG(
+            rewritten == std::vector<SchemaIssue>{issue(
+                             "/properties/x/minItems", "minItems",
+                             "schema keyword \"minItems\" has an invalid value")},
+            "host check sees the rewritten minItems");
+        auto nullable = gemini_issues(
+            R"({"type":"OBJECT","nullable":true,"properties":{"a":{"type":"STRING"}},"required":["a"],"additionalProperties":false})",
+            "openai-strict");
+        CHECK_MSG(
+            nullable == std::vector<SchemaIssue>{issue(
+                            "", "type", "the schema root must declare type \"object\"")},
+            "host check sees the nullable-widened root");
+        auto all_of = gemini_issues(
+            R"({"type":"OBJECT","properties":{"u":{"allOf":[{"type":"STRING","nullable":true},{"type":"NULL"}]}},"required":["u"],"additionalProperties":false})",
+            "anthropic");
+        CHECK_MSG(all_of.empty(), "allOf conflict uses the rewritten types");
+    }
+    {
+        auto cycle = hosted(
+            R"({"$defs":{"node":{"type":"object","properties":{"next":{"$ref":"#/$defs/node"}},"required":["next"],"additionalProperties":false}},"type":"object","properties":{"start":{"$ref":"#/$defs/node"},"z":{"type":"string","minLength":1}},"required":["start","z"],"additionalProperties":false})",
+            "json-schema", "anthropic");
+        const std::vector<SchemaIssue> want{
+            issue("/$defs/node", "$ref", "recursive schemas are not supported by the target host"),
+            issue("/$defs/node/properties/next", "$ref", "recursive schemas are not supported by the target host"),
+            issue("/properties/z/minLength", "minLength",
+                  "schema keyword \"minLength\" is not supported by the target host"),
+        };
+        CHECK_MSG(cycle == want, "cycle losses keep pre-order document order");
+        auto nested = hosted(
+            R"({"type":"object","properties":{"u":{"allOf":[{"allOf":[{"type":"string"}],"$ref":"#/$defs/a"},{"type":"string"}]}},"required":["u"],"additionalProperties":false,"$defs":{"a":{"type":"string"}}})",
+            "json-schema", "anthropic");
+        const std::vector<SchemaIssue> nested_want{
+            issue("/properties/u/allOf/0/allOf", "allOf",
+                  "schema keyword \"allOf\" cannot contain a member that directly holds \"allOf\""),
+            issue("/properties/u/allOf/0/$ref", "$ref",
+                  "schema keyword \"allOf\" cannot contain a member that directly holds \"$ref\""),
+        };
+        CHECK_MSG(nested == nested_want, "rule 5 nested keywords follow document order");
     }
 }
 
