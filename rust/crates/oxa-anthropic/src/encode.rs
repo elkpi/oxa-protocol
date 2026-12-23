@@ -391,13 +391,13 @@ pub fn encode_request_json_strict_schema(
         return Ok((None, losses));
     };
     let text = serde_json::to_string(&wire).map_err(|error| Error::new(error.to_string()))?;
-    let planned = strict_planned_request(req)?;
+    let planned = strict_planned_request(req, config)?;
     let text = splice_anthropic_schema_text(&planned, text)?;
     Ok((Some(text), losses))
 }
 
 /// The planned request the JSON entries splice verified schema text against.
-fn strict_planned_request(req: &IrRequest) -> Result<IrRequest, Error> {
+fn strict_planned_request(req: &IrRequest, config: &Config) -> Result<IrRequest, Error> {
     let plan = oxa_ir::plan_strict_request(
         req,
         oxa_ir::SCHEMA_TARGET_JSON_SCHEMA,
@@ -506,7 +506,7 @@ pub fn encode_request_json_strict_schema_with_signatures(
         return Ok((None, losses));
     };
     let text = serde_json::to_string(&wire).map_err(|error| Error::new(error.to_string()))?;
-    let planned = strict_planned_request(req)?;
+    let planned = strict_planned_request(req, config)?;
     let text = splice_anthropic_schema_text(&planned, text)?;
     Ok((Some(text), losses))
 }
