@@ -86,7 +86,7 @@ NON-NORMATIVE RESEARCH RECORD.
 - 根规则原文："Root objects must not be `anyOf` and must be an object"——根必须是 `type: "object"`，不能是 `anyOf`；判别联合只能嵌在对象内部。
 - "All fields must be `required`"：对象的每个属性都必须出现在 `required` 中，可选值用 `type` 数组加 `null` 表示；`additionalProperties: false` "must always be set in objects"（缺失同样不被接受）。
 - "`$defs`/definitions are supported"，`$ref` 支持，且 "Recursive schemas are supported"——官方示例含 `"$ref": "#"` 根递归与 `$defs` 自引用（必需属性路径上的环也接受，如 `linked_list` 示例）。
-- `const` 未列入支持清单，但规模限制条款写有 "string values in `enum` and `const` can total up to 120,000 Unicode code points"，说明 API 接受 `const`；按标量 `const` 支持（与 Anthropic 的 const 取值域一致）记入。待实现核对时若有出入再修正。
+- `const` 未列入支持清单，但规模限制条款写有 "string values in `enum` and `const` can total up to 120,000 Unicode code points"，说明 API 接受 `const`；`enum` 支持清单明确列出，但规模条款只量化字符串长度，未列出复合取值。按白名单语义（未核实即拒）把 OpenAI 表 `enum` 元素与 `const` 值都限定为标量 `string`/`number`/`boolean`/`null`（与 Anthropic 的取值域一致）记入。待实现核对时若有出入再修正。
 - `patternProperties` 只出现在「微调模型额外不支持」清单中，基础模型是否接受无明文；白名单语义下不计入支持表。
 - `description` 在官方示例与 Tips 中广泛使用，视为支持的 annotation；`title`、`default`、`examples` 未出现于该指南，白名单语义下不计入。
 - 另有复杂度限制：5000 属性、10 层嵌套、120,000 码点、1000 个 enum 值——数量限制，不属于关键字子集，oxa 不校验。
