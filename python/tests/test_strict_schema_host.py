@@ -3,6 +3,7 @@
 import json
 import unittest
 
+from oxa._wire import RawJSONObject
 from oxa.anthropic.messages import encode_request_json_strict_schema as anthropic_strict
 from oxa.ir.schema_dialect import (
     SCHEMA_HOST_ANTHROPIC,
@@ -18,6 +19,7 @@ from oxa.ir.schema_dialect import (
     plan_strict_request,
     schema_loss,
 )
+from oxa.openai.chatcompletions import encode_request_json_strict_schema as cc_json_strict
 from oxa.openai.chatcompletions import encode_request_strict_schema as cc_strict
 from oxa.openai.responses import encode_request_json_strict_schema as responses_strict
 
@@ -27,6 +29,19 @@ JSON_SCHEMA = SCHEMA_DIALECT_JSON_SCHEMA
 def hosted_issues(schema: str, target: str, host: str) -> list:
     plan = plan_schema_hosted(
         SchemaSite(path="tools[0].input_schema", schema=json.loads(schema), source=JSON_SCHEMA),
+        target,
+        host,
+    )
+    return list(plan.issues)
+
+
+def raw_hosted_issues(schema: str, target: str, host: str) -> list:
+    plan = plan_schema_hosted(
+        SchemaSite(
+            path="tools[0].input_schema",
+            schema=RawJSONObject(schema),
+            source=JSON_SCHEMA,
+        ),
         target,
         host,
     )
@@ -165,6 +180,45 @@ class TestPlanSchemaHostedAnthropic(unittest.TestCase):
             SCHEMA_HOST_ANTHROPIC,
         )
         self.assertEqual(passed, [])
+
+
+class TestPlanSchemaHostedRawTokens(unittest.TestCase):
+    def test_minitems_uses_the_source_number_token(self) -> None:
+        template = '{"type":"object","properties":{"i":{"type":"array","items":{"type":"string"},"minItems":%s}},"required":["i"],"additionalProperties":false}'
+        want = issue(
+            "/properties/i/minItems",
+            "minItems",
+            'schema keyword "minItems" has an invalid value',
+        )
+        for token in ("0", "0.0", "1", "1.0", "-0", "-0.0", "1.00"):
+            with self.subTest(token=token):
+                self.assertEqual(
+                    raw_hosted_issues(
+                        template % token,
+                        SCHEMA_TARGET_JSON_SCHEMA,
+                        SCHEMA_HOST_ANTHROPIC,
+                    ),
+                    [],
+                )
+        for token in ("2", "2.0", "1.5", "1e0", "0e0"):
+            with self.subTest(token=token):
+                self.assertEqual(
+                    raw_hosted_issues(
+                        template % token,
+                        SCHEMA_TARGET_JSON_SCHEMA,
+                        SCHEMA_HOST_ANTHROPIC,
+                    ),
+                    [want],
+                )
+
+    def test_raw_numeric_enum_and_const_are_host_scalars(self) -> None:
+        schema = '{"type":"object","properties":{"e":{"enum":[1e500],"const":1e500}},"required":["e"],"additionalProperties":false}'
+        for host in (SCHEMA_HOST_ANTHROPIC, SCHEMA_HOST_OPENAI_STRICT):
+            with self.subTest(host=host):
+                self.assertEqual(
+                    raw_hosted_issues(schema, SCHEMA_TARGET_JSON_SCHEMA, host),
+                    [],
+                )
 
 
 class TestPlanSchemaHostedTwoPass(unittest.TestCase):
@@ -367,6 +421,60 @@ class TestPlanStrictRequestHostGate(unittest.TestCase):
 
 
 class TestSchemaRefCyclesTermination(unittest.TestCase):
+    def test_cycle_node_member_structural_and_child_order(self) -> None:
+        schema = '{"$defs":{"node":{"type":"object","properties":{"next":{"$ref":"#/$defs/node"}},"required":["next"],"minLength":1}},"type":"object","properties":{"start":{"$ref":"#/$defs/node"}},"required":["start"],"additionalProperties":false}'
+        self.assertEqual(
+            hosted_issues(
+                schema,
+                SCHEMA_TARGET_JSON_SCHEMA,
+                SCHEMA_HOST_ANTHROPIC,
+            ),
+            [
+                issue(
+                    "/$defs/node/minLength",
+                    "minLength",
+                    'schema keyword "minLength" is not supported by the target host',
+                ),
+                issue(
+                    "/$defs/node",
+                    "additionalProperties",
+                    'schema keyword "additionalProperties" must be set to false on objects',
+                ),
+                issue(
+                    "/$defs/node",
+                    "$ref",
+                    "recursive schemas are not supported by the target host",
+                ),
+                issue(
+                    "/$defs/node/properties/next",
+                    "$ref",
+                    "recursive schemas are not supported by the target host",
+                ),
+            ],
+        )
+
+    def test_gemini_cycle_order(self) -> None:
+        schema = '{"$defs":{"node":{"type":"object","properties":{"next":{"$ref":"#/$defs/node"}},"required":["next"]}},"type":"object","properties":{"start":{"$ref":"#/$defs/node"},"z":{"type":"string","minLength":1}},"required":["start","z"]}'
+        self.assertEqual(
+            hosted_issues(schema, SCHEMA_TARGET_GEMINI, ""),
+            [
+                issue(
+                    "/$defs/node",
+                    "$ref",
+                    "cyclic references are only supported in non-required properties",
+                ),
+                issue(
+                    "/$defs/node/properties/next",
+                    "$ref",
+                    "cyclic references are only supported in non-required properties",
+                ),
+                issue(
+                    "/properties/z/minLength",
+                    "minLength",
+                    'schema keyword "minLength" has no verified equivalent on the target schema dialect',
+                ),
+            ],
+        )
     def test_single_node_self_reference_is_refused(self) -> None:
         schema = '{"$ref":"#"}'
         cases = [
@@ -389,6 +497,47 @@ class TestSchemaRefCyclesTermination(unittest.TestCase):
 
 
 class TestFaceWiring(unittest.TestCase):
+    def test_json_entries_splice_rewritten_schema_after_host_check(self) -> None:
+        from oxa.google.gemini import decode_request_json as gemini_decode
+
+        raw = json.dumps(
+            {
+                "model": "gemini-3-pro",
+                "contents": [{"role": "user", "parts": [{"text": "hi"}]}],
+                "generationConfig": {
+                    "responseMimeType": "application/json",
+                    "responseSchema": {
+                        "type": "OBJECT",
+                        "properties": {
+                            "x": {
+                                "type": "ARRAY",
+                                "items": {"type": "STRING"},
+                                "minItems": "1",
+                            }
+                        },
+                        "required": ["x"],
+                        "additionalProperties": False,
+                    },
+                },
+            }
+        )
+        req, decode_losses = gemini_decode(raw)
+        self.assertEqual(decode_losses, [])
+        faces = [
+            ("anthropic", anthropic_strict, {}),
+            ("chatcompletions", cc_json_strict, {"schema_fallback_name": "answer"}),
+            ("responses", responses_strict, {"schema_fallback_name": "answer"}),
+        ]
+        for name, encode, kwargs in faces:
+            with self.subTest(face=name):
+                text, losses = encode(req, host_schema_validation=True, **kwargs)
+                self.assertIsNotNone(text)
+                self.assertNotIn(
+                    "unsupported-semantic",
+                    [loss.reason for loss in losses],
+                )
+                self.assertIn('"minItems":1', text)
+
     def test_chatcompletions_gates(self) -> None:
         from oxa.ir.constants import ROLE_USER
         from oxa.ir.types import Message, TextBlock, Tool
