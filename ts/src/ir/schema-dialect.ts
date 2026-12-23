@@ -1528,7 +1528,6 @@ interface RefEdge {
 }
 
 interface RefNode {
-  readonly pointer: string;
   readonly edges: RefEdge[];
 }
 
@@ -1540,9 +1539,9 @@ function refGraph(root: JsonObject): {
 } {
   const nodes = new Map<JsonObject, RefNode>();
   const order: JsonObject[] = [];
-  const visit = (object: JsonObject, pointer: string): void => {
+  const visit = (object: JsonObject): void => {
     if (nodes.has(object)) return;
-    const node: RefNode = { pointer, edges: [] };
+    const node: RefNode = { edges: [] };
     nodes.set(object, node);
     order.push(object);
     const required = new Set<string>();
@@ -1552,7 +1551,6 @@ function refGraph(root: JsonObject): {
         if (typeof item === "string") required.add(item);
     for (const keyword of sourceKeysOf(object)) {
       const value = object[keyword]!;
-      const at = `${pointer}/${escapePointer(keyword)}`;
       if (keyword === "$ref") {
         if (typeof value === "string") {
           const target = decodeRefTarget(root, value);
@@ -1575,7 +1573,7 @@ function refGraph(root: JsonObject): {
                 property: true,
                 required: required.has(name),
               });
-              visit(child, `${at}/${escapePointer(name)}`);
+              visit(child);
             }
           }
       } else if (
@@ -1594,7 +1592,7 @@ function refGraph(root: JsonObject): {
                 property: false,
                 required: false,
               });
-              visit(child, `${at}/${escapePointer(name)}`);
+              visit(child);
             }
           }
       } else if (
@@ -1617,7 +1615,7 @@ function refGraph(root: JsonObject): {
             property: false,
             required: false,
           });
-          visit(value, at);
+          visit(value);
         }
       } else if (
         keyword === "prefixItems" ||
@@ -1626,7 +1624,7 @@ function refGraph(root: JsonObject): {
         keyword === "oneOf"
       ) {
         if (Array.isArray(value))
-          value.forEach((item, index) => {
+          value.forEach((item) => {
             if (isObject(item)) {
               node.edges.push({
                 to: item,
@@ -1634,13 +1632,13 @@ function refGraph(root: JsonObject): {
                 property: false,
                 required: false,
               });
-              visit(item, `${at}/${index}`);
+              visit(item);
             }
           });
       }
     }
   };
-  visit(root, "");
+  visit(root);
   return { nodes, order };
 }
 

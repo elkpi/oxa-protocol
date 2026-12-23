@@ -87,6 +87,9 @@ test("runs all nonstream Gemini cross-face shared vectors", () => {
         ? { geminiCompatOutput: true }
         : {}),
       ...(inputAudio ? { inputAudio: true } : {}),
+      ...(tags.includes("host-schema-validation")
+        ? { hostSchemaValidation: true }
+        : {}),
       ...(fallback === undefined ? {} : { schemaFallbackName: fallback }),
     };
     const strict = tags.includes("strict-schema");
