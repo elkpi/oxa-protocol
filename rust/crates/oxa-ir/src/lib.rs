@@ -66,11 +66,12 @@ pub use response::{
 };
 pub use schema_dialect::{
     ANONYMOUS_RESPONSE_FORMAT_LOSS_DETAIL, SCHEMA_DIALECT_GEMINI_JSON_SCHEMA,
-    SCHEMA_DIALECT_GEMINI_SCHEMA, SCHEMA_DIALECT_JSON_SCHEMA, SCHEMA_TARGET_GEMINI,
-    SCHEMA_TARGET_JSON_SCHEMA, SchemaIssue, SchemaPlan, SchemaSite, StrictOptions,
-    StrictRequestPlan, plan_schema, plan_strict_request, request_schema_sites,
-    response_schema_dialect, schema_loss, schema_source_matches_value, tool_schema_dialect,
-    validate_schema_fallback_name, verify_schema_source,
+    SCHEMA_DIALECT_GEMINI_SCHEMA, SCHEMA_DIALECT_JSON_SCHEMA, SCHEMA_HOST_ANTHROPIC,
+    SCHEMA_HOST_OPENAI_STRICT, SCHEMA_TARGET_GEMINI, SCHEMA_TARGET_JSON_SCHEMA, SchemaIssue,
+    SchemaPlan, SchemaSite, StrictOptions, StrictRequestPlan, plan_schema, plan_schema_hosted,
+    plan_strict_request, request_schema_sites, response_schema_dialect, schema_loss,
+    schema_source_matches_value, tool_schema_dialect, validate_schema_fallback_name,
+    verify_schema_source,
 };
 pub use signature::{
     SignatureBinding, SignatureCollector, SignatureGate, SignatureOptions, SignatureOrigin,

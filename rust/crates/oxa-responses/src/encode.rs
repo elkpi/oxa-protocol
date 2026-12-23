@@ -267,7 +267,11 @@ fn plan_strict(
 }
 
 /// Plans a request that has already encoded once, so a refusal here is a bug.
-fn plan_or_refuse(req: &IrRequest, config: &Config, schema_fallback_name: &str) -> Result<IrRequest, Error> {
+fn plan_or_refuse(
+    req: &IrRequest,
+    config: &Config,
+    schema_fallback_name: &str,
+) -> Result<IrRequest, Error> {
     plan_strict(req, config, schema_fallback_name)?
         .request
         .ok_or_else(|| Error::new("responses: strict plan refused without an error"))

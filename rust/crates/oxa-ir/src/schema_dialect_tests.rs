@@ -909,7 +909,10 @@ fn plan_schema_hosted_openai_one_of() {
     );
     let off = hosted_issues(schema, SCHEMA_TARGET_JSON_SCHEMA, "");
     assert!(off.is_empty(), "off: issues = {:?}", off);
-    let base = plan_or_fail(&site(schema, SCHEMA_DIALECT_JSON_SCHEMA), SCHEMA_TARGET_JSON_SCHEMA);
+    let base = plan_or_fail(
+        &site(schema, SCHEMA_DIALECT_JSON_SCHEMA),
+        SCHEMA_TARGET_JSON_SCHEMA,
+    );
     assert!(base.issues.is_empty());
 }
 
@@ -935,22 +938,38 @@ fn plan_schema_hosted_openai_structure() {
         (
             "property not in required",
             r#"{"type":"object","properties":{"a":{"type":"string"},"b":{"type":"number"}},"required":["a"],"additionalProperties":false}"#,
-            issue("/properties/b", "required", r#"every property of an object must be listed in "required""#),
+            issue(
+                "/properties/b",
+                "required",
+                r#"every property of an object must be listed in "required""#,
+            ),
         ),
         (
             "format outside the domain",
             r#"{"type":"object","properties":{"w":{"type":"string","format":"int64"}},"required":["w"],"additionalProperties":false}"#,
-            issue("/properties/w/format", "format", r#"schema keyword "format" has an invalid value"#),
+            issue(
+                "/properties/w/format",
+                "format",
+                r#"schema keyword "format" has an invalid value"#,
+            ),
         ),
         (
             "annotation outside the table",
             r#"{"type":"object","properties":{"a":{"type":"string","title":"A"}},"required":["a"],"additionalProperties":false}"#,
-            issue("/properties/a/title", "title", r#"schema keyword "title" is not supported by the target host"#),
+            issue(
+                "/properties/a/title",
+                "title",
+                r#"schema keyword "title" is not supported by the target host"#,
+            ),
         ),
         (
             "vendor keyword outside both tables",
             r#"{"type":"object","properties":{"a":{"type":"string","x-vendor":1}},"required":["a"],"additionalProperties":false}"#,
-            issue("/properties/a/x-vendor", "x-vendor", r#"schema keyword "x-vendor" is not supported by the target host"#),
+            issue(
+                "/properties/a/x-vendor",
+                "x-vendor",
+                r#"schema keyword "x-vendor" is not supported by the target host"#,
+            ),
         ),
     ];
     for (name, schema, want) in &cases {
@@ -958,7 +977,7 @@ fn plan_schema_hosted_openai_structure() {
         assert_eq!(issues, vec![want.clone()], "{name}: issues = {:?}", issues);
     }
     let pass = hosted_issues(
-        r#"{"$defs":{"node":{"type":"object","properties":{"value":{"type":"string"},"next":{"anyOf":[{"$ref":"#/$defs/node"},{"type":"null"}]}},"required":["value","next"],"additionalProperties":false}},"type":"object","properties":{"root":{"$ref":"#/$defs/node","description":"root"},"tags":{"type":"array","items":{"type":"string"},"minItems":1,"maxItems":5},"id":{"type":"string","format":"uuid","pattern":"^[a-f0-9-]+$"},"kind":{"const":"pii"}},"required":["root","tags","id","kind"],"additionalProperties":false}"#,
+        r##"{"$defs":{"node":{"type":"object","properties":{"value":{"type":"string"},"next":{"anyOf":[{"$ref":"#/$defs/node"},{"type":"null"}]}},"required":["value","next"],"additionalProperties":false}},"type":"object","properties":{"root":{"$ref":"#/$defs/node","description":"root"},"tags":{"type":"array","items":{"type":"string"},"minItems":1,"maxItems":5},"id":{"type":"string","format":"uuid","pattern":"^[a-f0-9-]+$"},"kind":{"const":"pii"}},"required":["root","tags","id","kind"],"additionalProperties":false}"##,
         SCHEMA_TARGET_JSON_SCHEMA,
         SCHEMA_HOST_OPENAI_STRICT,
     );
@@ -973,27 +992,47 @@ fn plan_schema_hosted_anthropic() {
         (
             "anyOf beside type",
             r#"{"type":"object","anyOf":[{"type":"object","properties":{"a":{"type":"string"}},"required":["a"],"additionalProperties":false}],"additionalProperties":false}"#,
-            issue("/anyOf", "anyOf", r#"schema keyword "anyOf" cannot be combined with constraint keywords"#),
+            issue(
+                "/anyOf",
+                "anyOf",
+                r#"schema keyword "anyOf" cannot be combined with constraint keywords"#,
+            ),
         ),
         (
             "allOf conflicting types",
             r#"{"type":"object","properties":{"u":{"allOf":[{"type":"string"},{"type":"number"}]}},"required":["u"],"additionalProperties":false}"#,
-            issue("/properties/u/allOf/1", "allOf", r#"schema keyword "allOf" cannot combine schemas with conflicting types"#),
+            issue(
+                "/properties/u/allOf/1",
+                "allOf",
+                r#"schema keyword "allOf" cannot combine schemas with conflicting types"#,
+            ),
         ),
         (
             "allOf member holding a ref",
-            r#"{"type":"object","properties":{"u":{"allOf":[{"$ref":"#/definitions/x"},{"type":"object","properties":{"a":{"type":"string"}},"required":["a"],"additionalProperties":false}]}},"required":["u"],"additionalProperties":false}"#,
-            issue("/properties/u/allOf/0/$ref", "$ref", r#"schema keyword "allOf" cannot contain a member that directly holds "$ref""#),
+            r##"{"type":"object","properties":{"u":{"allOf":[{"$ref":"#/definitions/x"},{"type":"object","properties":{"a":{"type":"string"}},"required":["a"],"additionalProperties":false}]}},"required":["u"],"additionalProperties":false}"##,
+            issue(
+                "/properties/u/allOf/0/$ref",
+                "$ref",
+                r#"schema keyword "allOf" cannot contain a member that directly holds "$ref""#,
+            ),
         ),
         (
             "minItems beyond one",
             r#"{"type":"object","properties":{"i":{"type":"array","items":{"type":"string"},"minItems":2}},"required":["i"],"additionalProperties":false}"#,
-            issue("/properties/i/minItems", "minItems", r#"schema keyword "minItems" has an invalid value"#),
+            issue(
+                "/properties/i/minItems",
+                "minItems",
+                r#"schema keyword "minItems" has an invalid value"#,
+            ),
         ),
         (
             "numeric constraint",
             r#"{"type":"object","properties":{"n":{"type":"number","minimum":0}},"required":["n"],"additionalProperties":false}"#,
-            issue("/properties/n/minimum", "minimum", r#"schema keyword "minimum" is not supported by the target host"#),
+            issue(
+                "/properties/n/minimum",
+                "minimum",
+                r#"schema keyword "minimum" is not supported by the target host"#,
+            ),
         ),
     ];
     for (name, schema, want) in &cases {
@@ -1012,13 +1051,21 @@ fn plan_schema_hosted_anthropic() {
 /// document order (spec/24 N-SC-20 rule 2, N-SC-21, N-SC-22).
 #[test]
 fn plan_schema_anthropic_cycles() {
-    let schema = r#"{"$defs":{"node":{"type":"object","properties":{"next":{"$ref":"#/$defs/node"}},"required":["next"],"additionalProperties":false}},"type":"object","properties":{"start":{"$ref":"#/$defs/node"}},"required":["start"],"additionalProperties":false}"#;
+    let schema = r##"{"$defs":{"node":{"type":"object","properties":{"next":{"$ref":"#/$defs/node"}},"required":["next"],"additionalProperties":false}},"type":"object","properties":{"start":{"$ref":"#/$defs/node"}},"required":["start"],"additionalProperties":false}"##;
     let issues = hosted_issues(schema, SCHEMA_TARGET_JSON_SCHEMA, SCHEMA_HOST_ANTHROPIC);
     assert_eq!(
         issues,
         vec![
-            issue("/$defs/node", "$ref", "recursive schemas are not supported by the target host"),
-            issue("/$defs/node/properties/next", "$ref", "recursive schemas are not supported by the target host"),
+            issue(
+                "/$defs/node",
+                "$ref",
+                "recursive schemas are not supported by the target host"
+            ),
+            issue(
+                "/$defs/node/properties/next",
+                "$ref",
+                "recursive schemas are not supported by the target host"
+            ),
         ],
         "issues = {:?}",
         issues
@@ -1034,7 +1081,7 @@ fn plan_schema_anthropic_cycles() {
 fn plan_schema_gj_cyclic_refs() {
     let required = plan_issues(
         &site(
-            r#"{"$defs":{"node":{"type":"object","properties":{"next":{"$ref":"#/$defs/node"}},"required":["next"]}},"type":"object","properties":{"start":{"$ref":"#/$defs/node"}},"required":["start"]}"#,
+            r##"{"$defs":{"node":{"type":"object","properties":{"next":{"$ref":"#/$defs/node"}},"required":["next"]}},"type":"object","properties":{"start":{"$ref":"#/$defs/node"}},"required":["start"]}"##,
             SCHEMA_DIALECT_JSON_SCHEMA,
         ),
         SCHEMA_TARGET_GEMINI,
@@ -1042,15 +1089,23 @@ fn plan_schema_gj_cyclic_refs() {
     assert_eq!(
         required,
         vec![
-            issue("/$defs/node", "$ref", "cyclic references are only supported in non-required properties"),
-            issue("/$defs/node/properties/next", "$ref", "cyclic references are only supported in non-required properties"),
+            issue(
+                "/$defs/node",
+                "$ref",
+                "cyclic references are only supported in non-required properties"
+            ),
+            issue(
+                "/$defs/node/properties/next",
+                "$ref",
+                "cyclic references are only supported in non-required properties"
+            ),
         ],
         "issues = {:?}",
         required
     );
     let optional = plan_or_fail(
         &site(
-            r#"{"$defs":{"node":{"type":"object","properties":{"value":{"type":"string"},"next":{"$ref":"#/$defs/node"}},"required":["value"]}},"type":"object","properties":{"start":{"$ref":"#/$defs/node"}},"required":["start"]}"#,
+            r##"{"$defs":{"node":{"type":"object","properties":{"value":{"type":"string"},"next":{"$ref":"#/$defs/node"}},"required":["value"]}},"type":"object","properties":{"start":{"$ref":"#/$defs/node"}},"required":["start"]}"##,
             SCHEMA_DIALECT_JSON_SCHEMA,
         ),
         SCHEMA_TARGET_GEMINI,
@@ -1093,14 +1148,23 @@ fn plan_strict_request_host_gate() {
         host_schema: SCHEMA_HOST_OPENAI_STRICT.to_string(),
         ..StrictOptions::default()
     };
-    let plan = plan_strict_request(&request("true", "true"), SCHEMA_TARGET_JSON_SCHEMA, &options)
-        .expect("plan_strict_request error");
+    let plan = plan_strict_request(
+        &request("true", "true"),
+        SCHEMA_TARGET_JSON_SCHEMA,
+        &options,
+    )
+    .expect("plan_strict_request error");
     assert!(plan.request.is_none(), "want a refusal");
     assert_eq!(plan.losses.len(), 2, "losses = {:?}", plan.losses);
     let plan = plan_strict_request(&request("", "true"), SCHEMA_TARGET_JSON_SCHEMA, &options)
         .expect("plan_strict_request error");
     assert!(plan.request.is_none(), "want a refusal");
-    assert_eq!(plan.losses, vec![want.clone()], "losses = {:?}", plan.losses);
+    assert_eq!(
+        plan.losses,
+        vec![want.clone()],
+        "losses = {:?}",
+        plan.losses
+    );
     let plan = plan_strict_request(&request("", ""), SCHEMA_TARGET_JSON_SCHEMA, &options)
         .expect("plan_strict_request error");
     assert!(plan.request.is_some(), "want a clean encode");
@@ -1109,8 +1173,12 @@ fn plan_strict_request_host_gate() {
         host_schema: SCHEMA_HOST_ANTHROPIC.to_string(),
         ..StrictOptions::default()
     };
-    let plan = plan_strict_request(&request("", ""), SCHEMA_TARGET_JSON_SCHEMA, &anthropic_options)
-        .expect("plan_strict_request error");
+    let plan = plan_strict_request(
+        &request("", ""),
+        SCHEMA_TARGET_JSON_SCHEMA,
+        &anthropic_options,
+    )
+    .expect("plan_strict_request error");
     assert!(plan.request.is_none(), "want a refusal");
     assert_eq!(plan.losses, vec![want], "losses = {:?}", plan.losses);
     let off = plan_strict_request(
@@ -1119,7 +1187,10 @@ fn plan_strict_request_host_gate() {
         &StrictOptions::default(),
     )
     .expect("plan_strict_request error");
-    assert!(off.request.is_some(), "want a clean encode with the check off");
+    assert!(
+        off.request.is_some(),
+        "want a clean encode with the check off"
+    );
     assert!(off.losses.is_empty());
 }
 
@@ -1127,13 +1198,13 @@ fn plan_strict_request_host_gate() {
 /// deep chain, and reports each cycle member once (spec/24 N-SC-21).
 #[test]
 fn schema_ref_cycles_termination() {
-    let root = r#"{"type":"object","properties":{"self":{"$ref":"#"}},"required":["self"],"additionalProperties":false}"#;
+    let root = r##"{"type":"object","properties":{"self":{"$ref":"#"}},"required":["self"],"additionalProperties":false}"##;
     let issues = hosted_issues(root, SCHEMA_TARGET_JSON_SCHEMA, SCHEMA_HOST_ANTHROPIC);
     assert_eq!(issues.len(), 2, "root recursion: issues = {:?}", issues);
-    let mutual = r#"{"$defs":{"a":{"type":"object","properties":{"b":{"$ref":"#/$defs/b"}},"required":["b"],"additionalProperties":false},"b":{"type":"object","properties":{"a":{"$ref":"#/$defs/a"}},"required":["a"],"additionalProperties":false}},"type":"object","properties":{"s":{"$ref":"#/$defs/a"}},"required":["s"],"additionalProperties":false}"#;
+    let mutual = r##"{"$defs":{"a":{"type":"object","properties":{"b":{"$ref":"#/$defs/b"}},"required":["b"],"additionalProperties":false},"b":{"type":"object","properties":{"a":{"$ref":"#/$defs/a"}},"required":["a"],"additionalProperties":false}},"type":"object","properties":{"s":{"$ref":"#/$defs/a"}},"required":["s"],"additionalProperties":false}"##;
     let issues = hosted_issues(mutual, SCHEMA_TARGET_JSON_SCHEMA, SCHEMA_HOST_ANTHROPIC);
     assert_eq!(issues.len(), 4, "mutual recursion: issues = {:?}", issues);
-    let chain = r#"{"$defs":{"n0":{"type":"object","properties":{"out":{"$ref":"#/$defs/n0"}},"required":["out"],"additionalProperties":false}},"type":"object","properties":{"s":{"$ref":"#/$defs/n0"}},"required":["s"],"additionalProperties":false}"#;
+    let chain = r##"{"$defs":{"n0":{"type":"object","properties":{"out":{"$ref":"#/$defs/n0"}},"required":["out"],"additionalProperties":false}},"type":"object","properties":{"s":{"$ref":"#/$defs/n0"}},"required":["s"],"additionalProperties":false}"##;
     let issues = hosted_issues(chain, SCHEMA_TARGET_JSON_SCHEMA, SCHEMA_HOST_ANTHROPIC);
     assert_eq!(issues.len(), 2, "chain: issues = {:?}", issues);
 }
