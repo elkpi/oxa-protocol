@@ -318,9 +318,11 @@ struct DocumentBlock {
     std::vector<struct BlockHolder> content;
     std::vector<NativeAnnotation> native;
 
-    DocumentBlock() = default;
-    DocumentBlock(std::optional<std::string> mt, std::optional<std::string> dt, std::optional<std::string> u, std::optional<std::string> fid = std::nullopt, std::vector<NativeAnnotation> nat = {})
-        : media_type(std::move(mt)), data(std::move(dt)), url(std::move(u)), file_id(std::move(fid)), native(std::move(nat)) {}
+    // Defined after BlockHolder. An in-class constructor would instantiate
+    // vector<BlockHolder> while BlockHolder is still incomplete, which libc++
+    // rejects.
+    DocumentBlock();
+    DocumentBlock(std::optional<std::string> mt, std::optional<std::string> dt, std::optional<std::string> u, std::optional<std::string> fid = std::nullopt, std::vector<NativeAnnotation> nat = {});
 };
 
 struct AudioSource {
@@ -485,6 +487,10 @@ using Block = std::variant<TextBlock, ThinkingBlock, RedactedThinkingBlock, Encr
 struct BlockHolder {
     Block block;
 };
+
+inline DocumentBlock::DocumentBlock() = default;
+inline DocumentBlock::DocumentBlock(std::optional<std::string> mt, std::optional<std::string> dt, std::optional<std::string> u, std::optional<std::string> fid, std::vector<NativeAnnotation> nat)
+    : media_type(std::move(mt)), data(std::move(dt)), url(std::move(u)), file_id(std::move(fid)), native(std::move(nat)) {}
 
 inline ToolResultBlock::ToolResultBlock() = default;
 inline ToolResultBlock::ToolResultBlock(std::string tid, std::vector<struct BlockHolder> c, bool err, std::vector<NativeAnnotation> nat)
