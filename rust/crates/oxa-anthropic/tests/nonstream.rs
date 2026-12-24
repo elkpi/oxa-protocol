@@ -831,10 +831,8 @@ fn test_mid_conversation_system_placement_and_content_errors() {
         ]
     }));
     let (req, losses) = decode_request(&wire, &Config::default()).expect("server tool predecessor");
-    match &req.system[0] {
-        oxa_ir::SystemBlock::Text { text, .. } => assert_eq!(text, "Be brief."),
-        other => panic!("unexpected system block {other:?}"),
-    }
+    let oxa_ir::SystemBlock::Text { text, .. } = &req.system[0];
+    assert_eq!(text, "Be brief.");
     assert_eq!(losses[0].path, "messages[2].role");
 
     let wire = wire_request(serde_json::json!({
