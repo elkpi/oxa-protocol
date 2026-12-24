@@ -819,6 +819,43 @@ fn test_mid_conversation_system_placement_and_content_errors() {
             .contains("system message must follow a user turn")
     );
 
+    let wire = wire_request(serde_json::json!({
+        "model": "claude-opus-5-5",
+        "max_tokens": 16,
+        "messages": [
+            {"role": "user", "content": "search"},
+            {"role": "assistant", "content": [
+                {"type": "web_search_tool_result", "tool_use_id": "srvtoolu_1", "content": []}
+            ]},
+            {"role": "system", "content": "Be brief."}
+        ]
+    }));
+    let (req, losses) = decode_request(&wire, &Config::default()).expect("server tool predecessor");
+    match &req.system[0] {
+        oxa_ir::SystemBlock::Text { text, .. } => assert_eq!(text, "Be brief."),
+        other => panic!("unexpected system block {other:?}"),
+    }
+    assert_eq!(losses[0].path, "messages[2].role");
+
+    let wire = wire_request(serde_json::json!({
+        "model": "claude-opus-5-5",
+        "max_tokens": 16,
+        "messages": [
+            {"role": "user", "content": "search"},
+            {"role": "assistant", "content": [
+                {"type": "web_search_tool_result", "tool_use_id": "srvtoolu_1", "content": []}
+            ]},
+            {"role": "system", "content": [
+                {"type": "tool_addition", "tool": {"type": "tool_reference", "name": "get_weather"}}
+            ]}
+        ]
+    }));
+    let err = decode_request(&wire, &Config::default()).expect_err("tool change after pause");
+    assert!(
+        err.to_string()
+            .contains("system message must follow a user turn")
+    );
+
     // non-text block
     let wire = wire_request(serde_json::json!({
         "model": "claude-opus-5-5",

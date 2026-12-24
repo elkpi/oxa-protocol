@@ -343,6 +343,39 @@ export function decodeRequestJSON(
   return decodeRequest(objectOrThrow(parseJson(raw), "request"), options);
 }
 
+function isServerToolResultType(type: string): boolean {
+  return type.endsWith("_tool_result") && type !== "tool_result";
+}
+
+function contentBlockTypes(content: unknown): string[] | undefined {
+  if (!Array.isArray(content)) return undefined;
+  return content.map((item) => {
+    if (
+      typeof item === "object" &&
+      item !== null &&
+      !Array.isArray(item) &&
+      typeof (item as { type?: unknown }).type === "string"
+    ) {
+      return (item as { type: string }).type;
+    }
+    return "";
+  });
+}
+
+function assistantEndsWithServerToolResult(content: unknown): boolean {
+  const types = contentBlockTypes(content);
+  const last = types?.[types.length - 1];
+  return last !== undefined && isServerToolResultType(last);
+}
+
+function systemRunIsTextOnly(messages: Array<{ content?: unknown }>): boolean {
+  return messages.every((message) => {
+    if (typeof message.content === "string") return true;
+    const types = contentBlockTypes(message.content);
+    return types !== undefined && types.every((type) => type === "text");
+  });
+}
+
 function decodeRequestObject(
   wire: JsonObject,
   options: NonstreamOptions = {},
@@ -513,16 +546,24 @@ function decodeRequestObject(
       if (i === 0) {
         fail("messages[0]: system message cannot appear at messages[0]");
       }
-      const prevRole = rawMessages[i - 1]!.role;
-      if (prevRole !== "user" && prevRole !== "system") {
-        fail(`messages[${i}]: system message must follow a user turn`);
-      }
       let lastInRun = i;
       while (
         lastInRun + 1 < rawMessages.length &&
         rawMessages[lastInRun + 1]!.role === "system"
       ) {
         lastInRun++;
+      }
+      const prevRole = rawMessages[i - 1]!.role;
+      if (prevRole !== "user" && prevRole !== "system") {
+        const prev = rawMessages[i - 1]!.msg;
+        const run = rawMessages.slice(i, lastInRun + 1).map((entry) => entry.msg);
+        if (
+          prevRole !== "assistant" ||
+          !assistantEndsWithServerToolResult(prev.content) ||
+          !systemRunIsTextOnly(run)
+        ) {
+          fail(`messages[${i}]: system message must follow a user turn`);
+        }
       }
       if (lastInRun + 1 < rawMessages.length) {
         const nextRole = rawMessages[lastInRun + 1]!.role;

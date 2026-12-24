@@ -153,6 +153,97 @@ func TestMidConversationSystem_LossOrderRoleBeforeContent(t *testing.T) {
 	}
 }
 
+func TestMidConversationSystem_AfterServerToolResult(t *testing.T) {
+	raw := []byte(`{
+		"model": "claude-opus-5-5",
+		"max_tokens": 16,
+		"messages": [
+			{"role": "user", "content": "search"},
+			{"role": "assistant", "content": [
+				{"type": "server_tool_use", "id": "srvtoolu_1", "name": "web_search", "input": {"query": "news"}},
+				{"type": "web_search_tool_result", "tool_use_id": "srvtoolu_1", "content": [{"type": "web_search_result", "url": "https://example.com", "title": "A"}]}
+			]},
+			{"role": "system", "content": "Be brief."}
+		]
+	}`)
+	req, losses, err := DecodeRequestJSON(raw)
+	if err != nil {
+		t.Fatalf("DecodeRequestJSON failed: %v", err)
+	}
+	if len(req.Messages) != 2 {
+		t.Fatalf("expected 2 conversation messages, got %d", len(req.Messages))
+	}
+	if len(req.System) != 1 || req.System[0].Text != "Be brief." {
+		t.Fatalf("system = %+v", req.System)
+	}
+	if len(losses) != 1 || losses[0].Path != "messages[2].role" || losses[0].Reason != ir.LossDegraded {
+		t.Fatalf("losses = %+v", losses)
+	}
+}
+
+func TestMidConversationSystem_ServerToolPredecessorRejected(t *testing.T) {
+	tests := []struct {
+		name string
+		raw  string
+	}{
+		{
+			name: "plain assistant",
+			raw: `{
+				"model": "m", "max_tokens": 8,
+				"messages": [
+					{"role": "user", "content": "Hi"},
+					{"role": "assistant", "content": "Answer"},
+					{"role": "system", "content": "Be brief."}
+				]
+			}`,
+		},
+		{
+			name: "ends in server_tool_use",
+			raw: `{
+				"model": "m", "max_tokens": 8,
+				"messages": [
+					{"role": "user", "content": "Hi"},
+					{"role": "assistant", "content": [{"type": "server_tool_use", "id": "srvtoolu_1", "name": "web_search", "input": {"query": "q"}}]},
+					{"role": "system", "content": "Be brief."}
+				]
+			}`,
+		},
+		{
+			name: "ends in client tool_result",
+			raw: `{
+				"model": "m", "max_tokens": 8,
+				"messages": [
+					{"role": "user", "content": "Hi"},
+					{"role": "assistant", "content": [{"type": "tool_result", "tool_use_id": "toolu_1", "content": "ok"}]},
+					{"role": "system", "content": "Be brief."}
+				]
+			}`,
+		},
+		{
+			name: "tool_addition after server result",
+			raw: `{
+				"model": "m", "max_tokens": 8,
+				"messages": [
+					{"role": "user", "content": "Hi"},
+					{"role": "assistant", "content": [{"type": "web_search_tool_result", "tool_use_id": "srvtoolu_1", "content": []}]},
+					{"role": "system", "content": [{"type": "tool_addition", "tool": {"type": "tool_reference", "name": "get_weather"}}]}
+				]
+			}`,
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			_, _, err := DecodeRequestJSON([]byte(tc.raw))
+			if err == nil {
+				t.Fatal("expected structural error")
+			}
+			if !strings.Contains(err.Error(), "system message must follow a user turn") {
+				t.Fatalf("error = %q", err.Error())
+			}
+		})
+	}
+}
+
 func TestMidConversationSystem_ContentErrors(t *testing.T) {
 	raw := `{
 		"model": "claude-opus-5-5",

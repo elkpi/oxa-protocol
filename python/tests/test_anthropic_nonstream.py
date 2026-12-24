@@ -235,6 +235,36 @@ class AnthropicNonstreamTest(unittest.TestCase):
             })
         self.assertIn("system message must follow a user turn", str(cm.exception))
 
+        req, losses = decode_request({
+            "model": "claude-opus-5-5",
+            "max_tokens": 16,
+            "messages": [
+                {"role": "user", "content": "search"},
+                {"role": "assistant", "content": [
+                    {"type": "web_search_tool_result", "tool_use_id": "srvtoolu_1", "content": []},
+                ]},
+                {"role": "system", "content": "Be brief."},
+            ],
+        })
+        self.assertEqual(req.system[0].text, "Be brief.")
+        self.assertEqual(losses[0].path, "messages[2].role")
+
+        with self.assertRaises(ValueError) as cm:
+            decode_request({
+                "model": "claude-opus-5-5",
+                "max_tokens": 16,
+                "messages": [
+                    {"role": "user", "content": "search"},
+                    {"role": "assistant", "content": [
+                        {"type": "web_search_tool_result", "tool_use_id": "srvtoolu_1", "content": []},
+                    ]},
+                    {"role": "system", "content": [
+                        {"type": "tool_addition", "tool": {"type": "tool_reference", "name": "get_weather"}},
+                    ]},
+                ],
+            })
+        self.assertIn("system message must follow a user turn", str(cm.exception))
+
     def test_mid_conversation_system_content_errors(self) -> None:
         with self.assertRaises(ValueError) as cm:
             decode_request({

@@ -85,6 +85,38 @@ def is_custom_tool_input_schema(schema: Any) -> bool:
     return isinstance(input_prop, dict) and input_prop.get("type") == "string"
 
 
+def _content_block_types(content: Any) -> list[str] | None:
+    if not isinstance(content, list):
+        return None
+    types: list[str] = []
+    for item in content:
+        if isinstance(item, dict) and isinstance(item.get("type"), str):
+            types.append(item["type"])
+        else:
+            types.append("")
+    return types
+
+
+def _is_server_tool_result_type(block_type: str) -> bool:
+    return block_type.endswith("_tool_result") and block_type != "tool_result"
+
+
+def _assistant_ends_with_server_tool_result(message: dict[str, Any]) -> bool:
+    types = _content_block_types(message.get("content"))
+    return bool(types) and _is_server_tool_result_type(types[-1])
+
+
+def _system_run_is_text_only(messages: list[dict[str, Any]]) -> bool:
+    for message in messages:
+        content = message.get("content")
+        if isinstance(content, str):
+            continue
+        types = _content_block_types(content)
+        if types is None or any(block_type != "text" for block_type in types):
+            return False
+    return True
+
+
 @audit_decode("anthropic", "request")
 def decode_request(
     wire: dict[str, Any],
@@ -230,12 +262,18 @@ def decode_request(
         if role_str == AN_ROLE_SYSTEM:
             if i == 0:
                 raise ValueError("anthropic: messages[0]: system message cannot appear at messages[0]")
-            prev_role = raw_messages[i - 1].get("role", "")
-            if prev_role not in (AN_ROLE_USER, AN_ROLE_SYSTEM):
-                raise ValueError(f"anthropic: messages[{i}]: system message must follow a user turn")
             last_in_run = i
             while last_in_run + 1 < len(raw_messages) and raw_messages[last_in_run + 1].get("role", "") == AN_ROLE_SYSTEM:
                 last_in_run += 1
+            prev = raw_messages[i - 1]
+            prev_role = prev.get("role", "")
+            if prev_role not in (AN_ROLE_USER, AN_ROLE_SYSTEM):
+                if (
+                    prev_role != AN_ROLE_ASSISTANT
+                    or not _assistant_ends_with_server_tool_result(prev)
+                    or not _system_run_is_text_only(raw_messages[i : last_in_run + 1])
+                ):
+                    raise ValueError(f"anthropic: messages[{i}]: system message must follow a user turn")
             if last_in_run + 1 < len(raw_messages):
                 next_role = raw_messages[last_in_run + 1].get("role", "")
                 if next_role != AN_ROLE_ASSISTANT:

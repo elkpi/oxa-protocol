@@ -33,6 +33,45 @@ fn is_custom_tool_input_schema(schema: &serde_json::Value) -> bool {
     input_prop.get("type").and_then(|v| v.as_str()) == Some("string")
 }
 
+fn is_server_tool_result_type(kind: &str) -> bool {
+    kind.ends_with("_tool_result") && kind != "tool_result"
+}
+
+fn content_block_types(content: Option<&crate::types::ContentValue>) -> Option<Vec<String>> {
+    match content? {
+        crate::types::ContentValue::Blocks(blocks) => {
+            Some(blocks.iter().map(|block| block.kind.clone()).collect())
+        }
+        crate::types::ContentValue::Json(serde_json::Value::Array(items)) => Some(
+            items
+                .iter()
+                .map(|item| {
+                    item.get("type")
+                        .and_then(serde_json::Value::as_str)
+                        .unwrap_or("")
+                        .to_string()
+                })
+                .collect(),
+        ),
+        _ => None,
+    }
+}
+
+fn assistant_ends_with_server_tool_result(message: &crate::types::Message) -> bool {
+    content_block_types(message.content.as_ref())
+        .and_then(|types| types.last().cloned())
+        .is_some_and(|kind| is_server_tool_result_type(&kind))
+}
+
+fn system_message_is_text_only(message: &crate::types::Message) -> bool {
+    match &message.content {
+        Some(crate::types::ContentValue::Text(_)) => true,
+        Some(_) => content_block_types(message.content.as_ref())
+            .is_some_and(|types| types.iter().all(|kind| kind == "text")),
+        None => false,
+    }
+}
+
 /// Converts an Anthropic Messages wire request to the IR (face → IR). The
 /// mapping is near-identity: system (string or block array) becomes the IR
 /// system, required max_tokens becomes `params.max_tokens`, and
@@ -229,17 +268,26 @@ pub fn decode_request(wire: &Request, config: &Config) -> Result<(IrRequest, Vec
                     "anthropic: messages[0]: system message cannot appear at messages[0]",
                 ));
             }
-            let prev_role = wire.messages[i - 1].role.as_str();
-            if prev_role != ROLE_USER && prev_role != ROLE_SYSTEM {
-                return Err(Error::new(format!(
-                    "anthropic: messages[{i}]: system message must follow a user turn"
-                )));
-            }
             let mut last_in_run = i;
             while last_in_run + 1 < wire.messages.len()
                 && wire.messages[last_in_run + 1].role.as_str() == ROLE_SYSTEM
             {
                 last_in_run += 1;
+            }
+            let prev = &wire.messages[i - 1];
+            let prev_role = prev.role.as_str();
+            if prev_role != ROLE_USER && prev_role != ROLE_SYSTEM {
+                let text_only = wire.messages[i..=last_in_run]
+                    .iter()
+                    .all(|message| system_message_is_text_only(message));
+                if prev_role != ROLE_ASSISTANT
+                    || !assistant_ends_with_server_tool_result(prev)
+                    || !text_only
+                {
+                    return Err(Error::new(format!(
+                        "anthropic: messages[{i}]: system message must follow a user turn"
+                    )));
+                }
             }
             if last_in_run + 1 < wire.messages.len() {
                 let next_role = wire.messages[last_in_run + 1].role.as_str();
