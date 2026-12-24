@@ -2493,7 +2493,10 @@ function decodeDocumentContent(
         ...(itemNative ? { native: itemNative } : {}),
       });
     } else if (item.type === "image") {
-      const image = decodeDocumentContentImage(item.source, `${itemPath}.source`);
+      const image = decodeDocumentContentImage(
+        item.source,
+        `${itemPath}.source`,
+      );
       if (image === undefined) return undefined;
       const itemNative = attachBlockCacheControl(item, itemPath, losses);
       blocks.push(itemNative ? { ...image, native: itemNative } : image);
