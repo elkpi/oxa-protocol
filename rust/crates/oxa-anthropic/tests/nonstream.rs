@@ -992,6 +992,9 @@ fn ir_response_rejects_document_blocks() {
             data: None,
             url: None,
             file_id: Some("f".into()),
+            text: None,
+            content_text: None,
+            content: Vec::new(),
             native: Vec::new(),
         }],
         stop_reason: StopReason::EndTurn,
@@ -1001,6 +1004,64 @@ fn ir_response_rejects_document_blocks() {
     let err = oxa_ir::to_json(&response).expect_err("document is request-side only");
     assert!(err.to_string().contains("request-side only"));
 }
+#[test]
+fn document_text_and_content_source_validation() {
+    let cases = [
+        (
+            "text missing data",
+            r#"{"model":"m","max_tokens":1,"messages":[{"role":"user","content":[{"type":"document","source":{"type":"text","media_type":"text/plain"}}]}]}"#,
+            "source.data is required",
+        ),
+        (
+            "text empty data",
+            r#"{"model":"m","max_tokens":1,"messages":[{"role":"user","content":[{"type":"document","source":{"type":"text","media_type":"text/plain","data":""}}]}]}"#,
+            "source.data is required",
+        ),
+        (
+            "text wrong media type",
+            r#"{"model":"m","max_tokens":1,"messages":[{"role":"user","content":[{"type":"document","source":{"type":"text","media_type":"text/html","data":"x"}}]}]}"#,
+            "source.media_type must be text/plain",
+        ),
+        (
+            "text mixed file id",
+            r#"{"model":"m","max_tokens":1,"messages":[{"role":"user","content":[{"type":"document","source":{"type":"text","media_type":"text/plain","data":"x","file_id":"f"}}]}]}"#,
+            "conflicting source fields",
+        ),
+        (
+            "content missing",
+            r#"{"model":"m","max_tokens":1,"messages":[{"role":"user","content":[{"type":"document","source":{"type":"content"}}]}]}"#,
+            "source.content is required",
+        ),
+        (
+            "content empty string",
+            r#"{"model":"m","max_tokens":1,"messages":[{"role":"user","content":[{"type":"document","source":{"type":"content","content":""}}]}]}"#,
+            "source.content is required",
+        ),
+        (
+            "content empty array",
+            r#"{"model":"m","max_tokens":1,"messages":[{"role":"user","content":[{"type":"document","source":{"type":"content","content":[]}}]}]}"#,
+            "source.content is required",
+        ),
+        (
+            "content null",
+            r#"{"model":"m","max_tokens":1,"messages":[{"role":"user","content":[{"type":"document","source":{"type":"content","content":null}}]}]}"#,
+            "source.content must be a string or array",
+        ),
+        (
+            "content mixed url",
+            r#"{"model":"m","max_tokens":1,"messages":[{"role":"user","content":[{"type":"document","source":{"type":"content","content":"x","url":"https://example.com/a"}}]}]}"#,
+            "conflicting source fields",
+        ),
+    ];
+    for (name, raw, want) in cases {
+        let err = decode_request_json(raw, &Config::default()).expect_err(name);
+        assert!(
+            err.to_string().contains(want),
+            "{name}: want {want:?}, got {err}"
+        );
+    }
+}
+
 #[test]
 fn wire_response_stop_sequence_remains_a_string() {
     let response = oxa_anthropic::Response {

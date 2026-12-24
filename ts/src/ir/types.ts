@@ -120,6 +120,12 @@ export interface DocumentBlock {
   readonly data?: string;
   readonly url?: string;
   readonly file_id?: string;
+  /** Plain-text document source. Not base64; never stored in data. */
+  readonly text?: string;
+  /** Content-source document whose wire content is a JSON string. */
+  readonly content_text?: string;
+  /** Content-source document whose wire content is text and image blocks. */
+  readonly content?: readonly (TextBlock | ImageBlock)[];
   readonly native?: readonly NativeAnnotation[];
 }
 export type AudioSource =

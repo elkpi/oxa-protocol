@@ -679,16 +679,20 @@ func encodeDocumentBlock(doc ir.DocumentBlock, path string) (BlockWire, []ir.Los
 	hasData := doc.Data != ""
 	hasURL := doc.URL != ""
 	hasFile := doc.FileID != ""
+	hasText := doc.Text != ""
+	hasContentText := doc.ContentText != ""
+	hasContent := len(doc.Content) > 0
 	sourceCount := 0
-	for _, present := range []bool{hasData, hasURL, hasFile} {
+	for _, present := range []bool{hasData, hasURL, hasFile, hasText, hasContentText, hasContent} {
 		if present {
 			sourceCount++
 		}
 	}
 	if sourceCount != 1 {
-		return BlockWire{}, []ir.Loss{invalidDocumentLoss(path, "document must contain exactly one of data, url, or file_id")}, false, nil
+		return BlockWire{}, []ir.Loss{invalidDocumentLoss(path, "document must contain exactly one of data, url, file_id, text, content_text, or content")}, false, nil
 	}
 	var wire BlockWire
+	var losses []ir.Loss
 	switch {
 	case hasData:
 		if doc.MediaType == "" {
@@ -700,13 +704,88 @@ func encodeDocumentBlock(doc ir.DocumentBlock, path string) (BlockWire, []ir.Los
 			return BlockWire{}, []ir.Loss{invalidDocumentLoss(path, "url document must not carry media_type")}, false, nil
 		}
 		wire = BlockWire{Type: BlockTypeDocument, Source: &SourceWire{Type: SourceTypeURL, URL: doc.URL}}
-	default:
+	case hasFile:
 		if doc.MediaType != "" {
 			return BlockWire{}, []ir.Loss{invalidDocumentLoss(path, "file document must not carry media_type")}, false, nil
 		}
 		wire = BlockWire{Type: BlockTypeDocument, Source: &SourceWire{Type: SourceTypeFile, FileID: doc.FileID}}
+	case hasText:
+		if doc.MediaType != "text/plain" {
+			return BlockWire{}, []ir.Loss{invalidDocumentLoss(path, "plain-text document requires media_type text/plain")}, false, nil
+		}
+		wire = BlockWire{Type: BlockTypeDocument, Source: &SourceWire{Type: SourceTypeText, MediaType: doc.MediaType, Data: doc.Text}}
+	case hasContentText:
+		if doc.MediaType != "" {
+			return BlockWire{}, []ir.Loss{invalidDocumentLoss(path, "content document must not carry media_type")}, false, nil
+		}
+		encoded, err := json.Marshal(doc.ContentText)
+		if err != nil {
+			return BlockWire{}, nil, false, err
+		}
+		wire = BlockWire{Type: BlockTypeDocument, Source: &SourceWire{Type: SourceTypeContent, Content: encoded}}
+	default:
+		if doc.MediaType != "" {
+			return BlockWire{}, []ir.Loss{invalidDocumentLoss(path, "content document must not carry media_type")}, false, nil
+		}
+		items := make([]json.RawMessage, 0, len(doc.Content))
+		for i, block := range doc.Content {
+			itemPath := fmt.Sprintf("%s.content[%d]", path, i)
+			item, itemLosses, ok, err := encodeDocumentContentItem(block, itemPath)
+			if err != nil {
+				return BlockWire{}, nil, false, err
+			}
+			if !ok {
+				return BlockWire{}, []ir.Loss{invalidDocumentLoss(path, "document content item must be a text or image block")}, false, nil
+			}
+			raw, err := json.Marshal(item)
+			if err != nil {
+				return BlockWire{}, nil, false, err
+			}
+			items = append(items, raw)
+			losses = append(losses, itemLosses...)
+		}
+		encoded, err := json.Marshal(items)
+		if err != nil {
+			return BlockWire{}, nil, false, err
+		}
+		wire = BlockWire{Type: BlockTypeDocument, Source: &SourceWire{Type: SourceTypeContent, Content: encoded}}
 	}
-	return docWireWithMetadata(wire, doc), nil, true, nil
+	return docWireWithMetadata(wire, doc), losses, true, nil
+}
+
+func encodeDocumentContentItem(block ir.Block, path string) (BlockWire, []ir.Loss, bool, error) {
+	switch b := block.(type) {
+	case ir.TextBlock:
+		bw := BlockWire{Type: BlockTypeText, Text: b.Text}
+		var losses []ir.Loss
+		if b.Signature != "" {
+			losses = append(losses, partSignatureLoss(path+".signature"))
+		}
+		losses = append(losses, ir.PhaseOmissions(path+".phase", b.Phase)...)
+		if len(b.Citations) > 0 {
+			rawCites, citeLosses, err := encodeRequestCitations(b.Citations, path+".citations")
+			if err != nil {
+				return BlockWire{}, nil, false, err
+			}
+			bw.Citations = rawCites
+			losses = append(losses, citeLosses...)
+		}
+		if cc := getBlockCacheControl(b); len(cc) > 0 {
+			bw.CacheControl = cc
+		}
+		return bw, losses, true, nil
+	case ir.ImageBlock:
+		bw, losses, ok, err := encodeImageBlock(b, path)
+		if err != nil || !ok {
+			return BlockWire{}, losses, ok, err
+		}
+		if cc := getBlockCacheControl(b); len(cc) > 0 {
+			bw.CacheControl = cc
+		}
+		return bw, losses, true, nil
+	default:
+		return BlockWire{}, nil, false, nil
+	}
 }
 
 // docWireWithMetadata restores document-level title/context/citations from

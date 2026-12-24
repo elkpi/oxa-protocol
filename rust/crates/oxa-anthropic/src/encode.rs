@@ -17,8 +17,9 @@ use crate::normalize::{
 use crate::types::{
     BLOCK_TYPE_DOCUMENT, BLOCK_TYPE_IMAGE, BLOCK_TYPE_REDACTED_THINKING, BLOCK_TYPE_TEXT,
     BLOCK_TYPE_THINKING, BLOCK_TYPE_TOOL_RESULT, BLOCK_TYPE_TOOL_USE, BlockWire, ContentValue,
-    Message, ROLE_ASSISTANT, ROLE_USER, Request, Response, SOURCE_TYPE_BASE64, SOURCE_TYPE_FILE,
-    SOURCE_TYPE_URL, STOP_REASON_END_TURN, STOP_REASON_MAX_TOKENS, STOP_REASON_REFUSAL,
+    Message, ROLE_ASSISTANT, ROLE_USER, Request, Response, SOURCE_TYPE_BASE64, SOURCE_TYPE_CONTENT,
+    SOURCE_TYPE_FILE, SOURCE_TYPE_TEXT, SOURCE_TYPE_URL, STOP_REASON_END_TURN,
+    STOP_REASON_MAX_TOKENS, STOP_REASON_REFUSAL,
     STOP_REASON_STOP_SEQUENCE, STOP_REASON_TOOL_USE, SourceWire, TYPE_MESSAGE, ToolWire, UsageWire,
 };
 
@@ -1210,6 +1211,9 @@ fn encode_request_block(
             data,
             url,
             file_id,
+            text,
+            content_text,
+            content,
             native,
         } => {
             let (mut wire, doc_losses, mapped) = encode_document_block(
@@ -1217,6 +1221,9 @@ fn encode_request_block(
                 data.as_deref(),
                 url.as_deref(),
                 file_id.as_deref(),
+                text.as_deref(),
+                content_text.as_deref(),
+                content,
                 native,
                 path,
             )?;
@@ -1483,8 +1490,64 @@ fn encode_request_block(
 
 /// Returns (wire block, losses, mapped). The IR image must carry exactly one
 /// of data or url; violations are dropped with a loss.
+fn encode_document_content_item(
+    block: &Block,
+    path: &str,
+) -> Result<(Option<BlockWire>, Vec<Loss>), Error> {
+    match block {
+        Block::Text {
+            text,
+            citations,
+            signature,
+            phase,
+            native,
+            ..
+        } => {
+            let (wire_cites, mut losses) = if let Some(cites) = citations {
+                encode_request_citations(cites, &format!("{path}.citations"))?
+            } else {
+                (None, Vec::new())
+            };
+            losses.extend(part_signature_losses(signature, path));
+            losses.extend(oxa_ir::phase_omissions(
+                &format!("{path}.phase"),
+                phase.as_deref(),
+            ));
+            Ok((
+                Some(BlockWire {
+                    kind: BLOCK_TYPE_TEXT.to_string(),
+                    text: text.clone(),
+                    citations: wire_cites,
+                    cache_control: crate::native::get_block_cache_control(native),
+                    ..BlockWire::default()
+                }),
+                losses,
+            ))
+        }
+        Block::Image {
+            media_type,
+            data,
+            url,
+            native,
+        } => {
+            let (mut image, losses, mapped) = encode_image_block(
+                media_type.as_deref(),
+                data.as_deref(),
+                url.as_deref(),
+                path,
+            )?;
+            if !mapped {
+                return Ok((None, Vec::new()));
+            }
+            image.cache_control = crate::native::get_block_cache_control(native);
+            Ok((Some(image), losses))
+        }
+        _ => Ok((None, Vec::new())),
+    }
+}
+
 /// Encodes an IR document block to the Anthropic document wire shape
-/// (N-AN-16): exactly one of data/url/file_id, base64 requiring media_type,
+/// (N-AN-16): exactly one of data/url/file_id/text/content_text/content,
 /// with document-level metadata restored from native annotations.
 #[allow(clippy::too_many_arguments)]
 fn encode_document_block(
@@ -1492,13 +1555,29 @@ fn encode_document_block(
     data: Option<&str>,
     url: Option<&str>,
     file_id: Option<&str>,
+    text: Option<&str>,
+    content_text: Option<&str>,
+    content: &[Block],
     native: &[oxa_ir::NativeAnnotation],
     path: &str,
 ) -> Result<(BlockWire, Vec<Loss>, bool), Error> {
     let has_data = data.is_some_and(|value| !value.is_empty());
     let has_url = url.is_some_and(|value| !value.is_empty());
     let has_file = file_id.is_some_and(|value| !value.is_empty());
-    let source_count = (has_data as i32) + (has_url as i32) + (has_file as i32);
+    let has_text = text.is_some_and(|value| !value.is_empty());
+    let has_content_text = content_text.is_some_and(|value| !value.is_empty());
+    let has_content = !content.is_empty();
+    let source_count = [
+        has_data,
+        has_url,
+        has_file,
+        has_text,
+        has_content_text,
+        has_content,
+    ]
+    .into_iter()
+    .filter(|present| *present)
+    .count();
     let invalid = |detail: &str| {
         Ok((
             BlockWire::default(),
@@ -1511,53 +1590,97 @@ fn encode_document_block(
             false,
         ))
     };
-    let source = if source_count != 1 {
-        return invalid("document must contain exactly one of data, url, or file_id");
+    let (source, losses) = if source_count != 1 {
+        return invalid(
+            "document must contain exactly one of data, url, file_id, text, content_text, or content",
+        );
     } else if has_data {
         let Some(media_type) = media_type.filter(|value| !value.is_empty()) else {
             return invalid("base64 document data requires media_type");
         };
-        SourceWire {
-            kind: SOURCE_TYPE_BASE64.to_string(),
-            media_type: media_type.to_string(),
-            data: data.unwrap_or_default().to_string(),
-            url: String::new(),
-            file_id: String::new(),
-            has_media_type: false,
-            has_data: false,
-            has_url: false,
-            has_file_id: false,
-        }
+        (
+            SourceWire {
+                kind: SOURCE_TYPE_BASE64.to_string(),
+                media_type: media_type.to_string(),
+                data: data.unwrap_or_default().to_string(),
+                ..SourceWire::default()
+            },
+            Vec::new(),
+        )
     } else if has_url {
         if media_type.is_some_and(|value| !value.is_empty()) {
             return invalid("url document must not carry media_type");
         }
-        SourceWire {
-            kind: SOURCE_TYPE_URL.to_string(),
-            media_type: String::new(),
-            data: String::new(),
-            url: url.unwrap_or_default().to_string(),
-            file_id: String::new(),
-            has_media_type: false,
-            has_data: false,
-            has_url: false,
-            has_file_id: false,
-        }
-    } else {
+        (
+            SourceWire {
+                kind: SOURCE_TYPE_URL.to_string(),
+                url: url.unwrap_or_default().to_string(),
+                ..SourceWire::default()
+            },
+            Vec::new(),
+        )
+    } else if has_file {
         if media_type.is_some_and(|value| !value.is_empty()) {
             return invalid("file document must not carry media_type");
         }
-        SourceWire {
-            kind: SOURCE_TYPE_FILE.to_string(),
-            media_type: String::new(),
-            data: String::new(),
-            url: String::new(),
-            file_id: file_id.unwrap_or_default().to_string(),
-            has_media_type: false,
-            has_data: false,
-            has_url: false,
-            has_file_id: false,
+        (
+            SourceWire {
+                kind: SOURCE_TYPE_FILE.to_string(),
+                file_id: file_id.unwrap_or_default().to_string(),
+                ..SourceWire::default()
+            },
+            Vec::new(),
+        )
+    } else if has_text {
+        if media_type != Some("text/plain") {
+            return invalid("plain-text document requires media_type text/plain");
         }
+        (
+            SourceWire {
+                kind: SOURCE_TYPE_TEXT.to_string(),
+                media_type: "text/plain".to_string(),
+                data: text.unwrap_or_default().to_string(),
+                ..SourceWire::default()
+            },
+            Vec::new(),
+        )
+    } else if has_content_text {
+        if media_type.is_some_and(|value| !value.is_empty()) {
+            return invalid("content document must not carry media_type");
+        }
+        (
+            SourceWire {
+                kind: SOURCE_TYPE_CONTENT.to_string(),
+                content: Some(serde_json::Value::String(
+                    content_text.unwrap_or_default().to_string(),
+                )),
+                ..SourceWire::default()
+            },
+            Vec::new(),
+        )
+    } else {
+        if media_type.is_some_and(|value| !value.is_empty()) {
+            return invalid("content document must not carry media_type");
+        }
+        let mut items = Vec::with_capacity(content.len());
+        let mut item_losses = Vec::new();
+        for (index, block) in content.iter().enumerate() {
+            let item_path = format!("{path}.content[{index}]");
+            let (item, losses) = encode_document_content_item(block, &item_path)?;
+            let Some(item) = item else {
+                return invalid("document content item must be a text or image block");
+            };
+            items.push(serde_json::to_value(&item).map_err(|err| Error::new(err.to_string()))?);
+            item_losses.extend(losses);
+        }
+        (
+            SourceWire {
+                kind: SOURCE_TYPE_CONTENT.to_string(),
+                content: Some(serde_json::Value::Array(items)),
+                ..SourceWire::default()
+            },
+            item_losses,
+        )
     };
     let mut wire = BlockWire {
         kind: BLOCK_TYPE_DOCUMENT.to_string(),
@@ -1589,7 +1712,7 @@ fn encode_document_block(
             _ => {}
         }
     }
-    Ok((wire, Vec::new(), true))
+    Ok((wire, losses, true))
 }
 
 fn encode_image_block(
@@ -1630,10 +1753,12 @@ fn encode_image_block(
                     data: data.unwrap_or_default().to_string(),
                     url: String::new(),
                     file_id: String::new(),
+                    content: None,
                     has_media_type: false,
                     has_data: false,
                     has_url: false,
                     has_file_id: false,
+                    has_content: false,
                 }),
                 ..BlockWire::default()
             },
@@ -1759,6 +1884,9 @@ fn encode_tool_result_block(
                 data,
                 url,
                 file_id,
+                text,
+                content_text,
+                content,
                 native,
             } => {
                 let (mut doc, doc_losses, mapped) = encode_document_block(
@@ -1766,6 +1894,9 @@ fn encode_tool_result_block(
                     data.as_deref(),
                     url.as_deref(),
                     file_id.as_deref(),
+                    text.as_deref(),
+                    content_text.as_deref(),
+                    content,
                     native,
                     &content_path,
                 )?;

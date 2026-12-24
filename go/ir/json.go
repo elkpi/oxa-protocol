@@ -644,14 +644,21 @@ func marshalRequestBlock(b Block) (json.RawMessage, error) {
 			AudioBlock
 		}{BlockTypeAudio, v})
 	case DocumentBlock:
+		content, err := marshalRequestBlocks(v.Content)
+		if err != nil {
+			return nil, err
+		}
 		return json.Marshal(struct {
-			Type      string             `json:"type"`
-			MediaType string             `json:"media_type,omitempty"`
-			Data      string             `json:"data,omitempty"`
-			URL       string             `json:"url,omitempty"`
-			FileID    string             `json:"file_id,omitempty"`
-			Native    []NativeAnnotation `json:"native,omitempty"`
-		}{BlockTypeDocument, v.MediaType, v.Data, v.URL, v.FileID, v.Native})
+			Type        string             `json:"type"`
+			MediaType   string             `json:"media_type,omitempty"`
+			Data        string             `json:"data,omitempty"`
+			URL         string             `json:"url,omitempty"`
+			FileID      string             `json:"file_id,omitempty"`
+			Text        string             `json:"text,omitempty"`
+			ContentText string             `json:"content_text,omitempty"`
+			Content     []json.RawMessage  `json:"content,omitempty"`
+			Native      []NativeAnnotation `json:"native,omitempty"`
+		}{BlockTypeDocument, v.MediaType, v.Data, v.URL, v.FileID, v.Text, v.ContentText, content, v.Native})
 	case ToolUseBlock:
 		if len(v.Input) == 0 {
 			return nil, fmt.Errorf("ir: tool_use input is required (INV-1)")
@@ -912,16 +919,30 @@ func unmarshalRequestBlock(data []byte) (Block, error) {
 		return w, nil
 	case BlockTypeDocument:
 		var w struct {
-			MediaType string             `json:"media_type,omitempty"`
-			Data      string             `json:"data,omitempty"`
-			URL       string             `json:"url,omitempty"`
-			FileID    string             `json:"file_id,omitempty"`
-			Native    []NativeAnnotation `json:"native,omitempty"`
+			MediaType   string             `json:"media_type,omitempty"`
+			Data        string             `json:"data,omitempty"`
+			URL         string             `json:"url,omitempty"`
+			FileID      string             `json:"file_id,omitempty"`
+			Text        string             `json:"text,omitempty"`
+			ContentText string             `json:"content_text,omitempty"`
+			Content     []json.RawMessage  `json:"content,omitempty"`
+			Native      []NativeAnnotation `json:"native,omitempty"`
 		}
 		if err := json.Unmarshal(data, &w); err != nil {
 			return nil, err
 		}
-		return DocumentBlock{MediaType: w.MediaType, Data: w.Data, URL: w.URL, FileID: w.FileID, Native: w.Native}, nil
+		content := make([]Block, 0, len(w.Content))
+		for i, raw := range w.Content {
+			b, err := unmarshalRequestBlock(raw)
+			if err != nil {
+				return nil, fmt.Errorf("ir: document content[%d]: %w", i, err)
+			}
+			content = append(content, b)
+		}
+		return DocumentBlock{
+			MediaType: w.MediaType, Data: w.Data, URL: w.URL, FileID: w.FileID,
+			Text: w.Text, ContentText: w.ContentText, Content: content, Native: w.Native,
+		}, nil
 	case BlockTypeToolUse:
 		var w struct {
 			ID        string             `json:"id"`

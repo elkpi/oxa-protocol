@@ -44,6 +44,32 @@ func TestDocumentSourceValidation(t *testing.T) {
 	})
 }
 
+func TestDocumentTextAndContentSourceValidation(t *testing.T) {
+	cases := []struct {
+		name string
+		raw  string
+		want string
+	}{
+		{"text missing data", `{"model":"m","max_tokens":1,"messages":[{"role":"user","content":[{"type":"document","source":{"type":"text","media_type":"text/plain"}}]}]}`, "source.data is required"},
+		{"text empty data", `{"model":"m","max_tokens":1,"messages":[{"role":"user","content":[{"type":"document","source":{"type":"text","media_type":"text/plain","data":""}}]}]}`, "source.data is required"},
+		{"text wrong media type", `{"model":"m","max_tokens":1,"messages":[{"role":"user","content":[{"type":"document","source":{"type":"text","media_type":"text/html","data":"x"}}]}]}`, "source.media_type must be text/plain"},
+		{"text mixed file id", `{"model":"m","max_tokens":1,"messages":[{"role":"user","content":[{"type":"document","source":{"type":"text","media_type":"text/plain","data":"x","file_id":"f"}}]}]}`, "conflicting source fields"},
+		{"content missing", `{"model":"m","max_tokens":1,"messages":[{"role":"user","content":[{"type":"document","source":{"type":"content"}}]}]}`, "source.content is required"},
+		{"content empty string", `{"model":"m","max_tokens":1,"messages":[{"role":"user","content":[{"type":"document","source":{"type":"content","content":""}}]}]}`, "source.content is required"},
+		{"content empty array", `{"model":"m","max_tokens":1,"messages":[{"role":"user","content":[{"type":"document","source":{"type":"content","content":[]}}]}]}`, "source.content is required"},
+		{"content null", `{"model":"m","max_tokens":1,"messages":[{"role":"user","content":[{"type":"document","source":{"type":"content","content":null}}]}]}`, "source.content must be a string or array"},
+		{"content mixed url", `{"model":"m","max_tokens":1,"messages":[{"role":"user","content":[{"type":"document","source":{"type":"content","content":"x","url":"https://example.com/a"}}]}]}`, "conflicting source fields"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, _, err := DecodeRequestJSON([]byte(tc.raw))
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("want %q, got %v", tc.want, err)
+			}
+		})
+	}
+}
+
 func TestDocumentSourceConflictLoss(t *testing.T) {
 	req := &ir.Request{
 		Model: "m", Params: ir.Params{MaxTokens: int64p(1)},

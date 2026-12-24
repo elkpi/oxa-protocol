@@ -16,12 +16,16 @@ const SOURCE: WireAuditSpec = {
   },
 };
 
+const DOCUMENT_CONTENT_ITEMS: { items?: WireAuditSpec } = {};
+
 const DOCUMENT_SOURCE: WireAuditSpec = {
   variant: (source) => {
     if (
       source.type === "base64" ||
       source.type === "url" ||
-      source.type === "file"
+      source.type === "file" ||
+      source.type === "text" ||
+      source.type === "content"
     ) {
       return {
         fields: {
@@ -30,6 +34,7 @@ const DOCUMENT_SOURCE: WireAuditSpec = {
           data: undefined,
           url: undefined,
           file_id: undefined,
+          content: DOCUMENT_CONTENT_ITEMS,
         },
       };
     }
@@ -102,6 +107,10 @@ const CITATION: WireAuditSpec = {
         return undefined;
     }
   },
+};
+
+DOCUMENT_CONTENT_ITEMS.items = {
+  variant: (block) => BLOCK.variant?.(block as never),
 };
 
 const BLOCK: WireAuditSpec = {

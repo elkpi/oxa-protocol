@@ -18,6 +18,8 @@ BLOCK_TYPE_TOOL_REFERENCE: Final = "tool_reference"
 SOURCE_TYPE_BASE64: Final = "base64"
 SOURCE_TYPE_URL: Final = "url"
 SOURCE_TYPE_FILE: Final = "file"
+SOURCE_TYPE_TEXT: Final = "text"
+SOURCE_TYPE_CONTENT: Final = "content"
 
 TOOL_CHOICE_TYPE_AUTO: Final = "auto"
 TOOL_CHOICE_TYPE_ANY: Final = "any"
@@ -58,6 +60,8 @@ __all__ = [
     "SOURCE_TYPE_BASE64",
     "SOURCE_TYPE_URL",
     "SOURCE_TYPE_FILE",
+    "SOURCE_TYPE_TEXT",
+    "SOURCE_TYPE_CONTENT",
     "TOOL_CHOICE_TYPE_AUTO",
     "TOOL_CHOICE_TYPE_ANY",
     "TOOL_CHOICE_TYPE_NONE",

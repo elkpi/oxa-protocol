@@ -669,6 +669,18 @@ def encode_user_content(blocks: list[Block], positions: list[int], path: str) ->
                 )
         elif isinstance(block, DocumentBlock):
             s_count = sum(1 for x in (block.file_id, block.url, block.data) if x)
+            if block.text or block.content_text or block.content:
+                losses.append(
+                    loss(
+                        f"{path}[{original_index}]",
+                        "content",
+                        LOSS_UNSUPPORTED_SEMANTIC,
+                        "IR DocumentBlock carries conflicting file sources"
+                        if s_count
+                        else "IR DocumentBlock carries no supported file source",
+                    )
+                )
+                continue
             if s_count == 0:
                 losses.append(
                     loss(

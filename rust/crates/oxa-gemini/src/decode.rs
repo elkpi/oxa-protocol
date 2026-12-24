@@ -999,6 +999,9 @@ fn media_block(
             data,
             url,
             file_id: None,
+            text: None,
+            content_text: None,
+            content: Vec::new(),
             native: Vec::new(),
         }));
     }

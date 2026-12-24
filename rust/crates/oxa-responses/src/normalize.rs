@@ -246,6 +246,9 @@ fn decode_content_part(
                         data: None,
                         url: None,
                         file_id: Some(fid.clone()),
+                        text: None,
+                        content_text: None,
+                        content: Vec::new(),
                         native: Vec::new(),
                     }],
                     losses,
@@ -262,6 +265,9 @@ fn decode_content_part(
                         data: None,
                         url: Some(furl.clone()),
                         file_id: None,
+                        text: None,
+                        content_text: None,
+                        content: Vec::new(),
                         native: Vec::new(),
                     }],
                     losses,
@@ -294,6 +300,9 @@ fn decode_content_part(
                         data: Some(data),
                         url: None,
                         file_id: None,
+                        text: None,
+                        content_text: None,
+                        content: Vec::new(),
                         native: Vec::new(),
                     }],
                     losses,
@@ -1513,12 +1522,27 @@ fn encode_user_content(
                     parts.push(part);
                 }
             }
-            Block::Document { file_id, url, data, native, .. } => {
+            Block::Document { file_id, url, data, text, content_text, content, native, .. } => {
                 let mut count = 0;
                 if file_id.as_ref().is_some_and(|s| !s.is_empty()) { count += 1; }
                 if url.as_ref().is_some_and(|s| !s.is_empty()) { count += 1; }
                 if data.as_ref().is_some_and(|s| !s.is_empty()) { count += 1; }
-                if count == 0 {
+                let alt = text.as_ref().is_some_and(|s| !s.is_empty())
+                    || content_text.as_ref().is_some_and(|s| !s.is_empty())
+                    || !content.is_empty();
+                if alt {
+                    has_non_text = true;
+                    losses.push(loss(
+                        format!("{path}[{index}]"),
+                        "content",
+                        LossReason::UnsupportedSemantic,
+                        if count > 0 {
+                            "IR DocumentBlock carries conflicting file sources"
+                        } else {
+                            "IR DocumentBlock carries no supported file source"
+                        },
+                    ));
+                } else if count == 0 {
                     losses.push(loss(
                         format!("{path}[{index}]"),
                         "content",

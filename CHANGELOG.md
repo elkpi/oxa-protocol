@@ -7,12 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Anthropic plain-text and content document sources (spec/12 N-AN-16).
+  `source.type` `text` maps to `DocumentBlock.text` with `media_type`
+  `text/plain` and is not stored as base64 `data`. `source.type` `content`
+  keeps its wire shape: a JSON string is `content_text`, and an array of
+  text and image blocks is `content`. Same-face encode restores that shape.
+  Chat Completions and Responses still drop these forms as one whole-block
+  `unsupported-semantic` loss and do not render `file` or `input_file`.
+  The IR contract stays `0.3.0`. The shared suite is 1130 vectors.
+
 ### Changed
 
 - Anthropic mid-conversation `system` messages may follow an assistant turn that
   ends in a server tool result, when the system run is text-only (spec/12
   N-AN-15). Tool-change blocks in that position remain a structural error.
-  The shared suite is 1121 vectors.
 
 ## [v4.3.0] - 2026-12-24
 

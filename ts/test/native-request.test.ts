@@ -130,6 +130,50 @@ test("rejects empty required document source fields on Anthropic decode", () => 
   }
 });
 
+test("rejects invalid Anthropic text and content document sources", () => {
+  const cases: readonly [string, string][] = [
+    [
+      "source.data is required",
+      `{"model":"m","max_tokens":1,"messages":[{"role":"user","content":[{"type":"document","source":{"type":"text","media_type":"text/plain"}}]}]}`,
+    ],
+    [
+      "source.data is required",
+      `{"model":"m","max_tokens":1,"messages":[{"role":"user","content":[{"type":"document","source":{"type":"text","media_type":"text/plain","data":""}}]}]}`,
+    ],
+    [
+      "source.media_type must be text/plain",
+      `{"model":"m","max_tokens":1,"messages":[{"role":"user","content":[{"type":"document","source":{"type":"text","media_type":"text/html","data":"x"}}]}]}`,
+    ],
+    [
+      "conflicting source fields",
+      `{"model":"m","max_tokens":1,"messages":[{"role":"user","content":[{"type":"document","source":{"type":"text","media_type":"text/plain","data":"x","file_id":"f"}}]}]}`,
+    ],
+    [
+      "source.content is required",
+      `{"model":"m","max_tokens":1,"messages":[{"role":"user","content":[{"type":"document","source":{"type":"content"}}]}]}`,
+    ],
+    [
+      "source.content is required",
+      `{"model":"m","max_tokens":1,"messages":[{"role":"user","content":[{"type":"document","source":{"type":"content","content":""}}]}]}`,
+    ],
+    [
+      "source.content is required",
+      `{"model":"m","max_tokens":1,"messages":[{"role":"user","content":[{"type":"document","source":{"type":"content","content":[]}}]}]}`,
+    ],
+    [
+      "source.content must be a string or array",
+      `{"model":"m","max_tokens":1,"messages":[{"role":"user","content":[{"type":"document","source":{"type":"content","content":null}}]}]}`,
+    ],
+    [
+      "conflicting source fields",
+      `{"model":"m","max_tokens":1,"messages":[{"role":"user","content":[{"type":"document","source":{"type":"content","content":"x","url":"https://example.com/a"}}]}]}`,
+    ],
+  ];
+  for (const [want, raw] of cases) {
+    assert.throws(() => decodeAnthropicJSON(raw), new RegExp(want));
+  }
+});
+
 test("reports only the whole-block loss for an unknown document source", () => {
   const decoded = decodeAnthropicJSON(
     JSON.stringify({
@@ -141,7 +185,7 @@ test("reports only the whole-block loss for an unknown document source", () => {
           content: [
             {
               type: "document",
-              source: { type: "content", content: "plain text" },
+              source: { type: "blob", data: "plain text" },
               cache_control: { type: "ephemeral", ttl: "forever" },
             },
           ],

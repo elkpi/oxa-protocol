@@ -548,6 +548,55 @@ def dump_system_block(block: TextBlock) -> dict[str, Any]:
     return out
 
 
+def _dump_document_source(block: DocumentBlock) -> dict[str, Any]:
+    has_data = bool(block.data)
+    has_url = bool(block.url)
+    has_file = bool(block.file_id)
+    has_text = bool(block.text)
+    has_content_text = bool(block.content_text)
+    has_content = bool(block.content)
+    if has_data + has_url + has_file + has_text + has_content_text + has_content != 1:
+        raise CodecError(
+            "document block must carry exactly one of data, url, file_id, text, content_text, or content"
+        )
+    if has_data:
+        if not block.media_type:
+            raise CodecError("document block with data requires media_type")
+        return {
+            "type": BLOCK_TYPE_DOCUMENT,
+            "media_type": block.media_type,
+            "data": block.data,
+        }
+    if has_url:
+        return {
+            "type": BLOCK_TYPE_DOCUMENT,
+            "url": block.url,
+            **({"media_type": block.media_type} if block.media_type else {}),
+        }
+    if has_file:
+        if block.media_type:
+            raise CodecError("document block with file_id must not carry media_type")
+        return {"type": BLOCK_TYPE_DOCUMENT, "file_id": block.file_id}
+    if has_text:
+        if block.media_type != "text/plain":
+            raise CodecError("document block with text requires media_type text/plain")
+        return {
+            "type": BLOCK_TYPE_DOCUMENT,
+            "media_type": block.media_type,
+            "text": block.text,
+        }
+    if has_content_text:
+        if block.media_type:
+            raise CodecError("document block with content_text must not carry media_type")
+        return {"type": BLOCK_TYPE_DOCUMENT, "content_text": block.content_text}
+    if block.media_type:
+        raise CodecError("document block with content must not carry media_type")
+    return {
+        "type": BLOCK_TYPE_DOCUMENT,
+        "content": [dump_request_block(item) for item in block.content],
+    }
+
+
 def dump_request_block(block: Block) -> dict[str, Any]:
     validate_block_standard_fields(block, "block")
     if isinstance(block, CompactionBlock):
@@ -610,29 +659,7 @@ def dump_request_block(block: Block) -> dict[str, Any]:
                 **({"media_type": block.media_type} if block.media_type else {}),
             }
     elif isinstance(block, DocumentBlock):
-        has_data = bool(block.data)
-        has_url = bool(block.url)
-        has_file = bool(block.file_id)
-        if has_data + has_url + has_file != 1:
-            raise CodecError("document block must carry exactly one of data, url, or file_id")
-        if has_data:
-            if not block.media_type:
-                raise CodecError("document block with data requires media_type")
-            out = {
-                "type": BLOCK_TYPE_DOCUMENT,
-                "media_type": block.media_type,
-                "data": block.data,
-            }
-        elif has_url:
-            out = {
-                "type": BLOCK_TYPE_DOCUMENT,
-                "url": block.url,
-                **({"media_type": block.media_type} if block.media_type else {}),
-            }
-        else:
-            if block.media_type:
-                raise CodecError("document block with file_id must not carry media_type")
-            out = {"type": BLOCK_TYPE_DOCUMENT, "file_id": block.file_id}
+        out = _dump_document_source(block)
     elif isinstance(block, AudioBlock):
         error = validate_audio_source_value(block.source)
         if error is not None:
@@ -994,11 +1021,25 @@ def load_request_block(data: dict[str, Any]) -> Block:
             native=native,
         )
     if kind == BLOCK_TYPE_DOCUMENT:
+        raw_content = data.get("content")
+        content: tuple[Block, ...] = ()
+        if "content" in data:
+            if not isinstance(raw_content, list):
+                raise CodecError("document content must be an array")
+            loaded: list[Block] = []
+            for index, item in enumerate(raw_content):
+                if not isinstance(item, dict):
+                    raise CodecError(f"document content[{index}] must be an object")
+                loaded.append(load_request_block(item))
+            content = tuple(loaded)
         return DocumentBlock(
             media_type=data.get("media_type"),
             data=data.get("data"),
             url=data.get("url"),
             file_id=data.get("file_id"),
+            text=data.get("text"),
+            content_text=data.get("content_text"),
+            content=content,
             native=native,
         )
     if kind == BLOCK_TYPE_AUDIO:

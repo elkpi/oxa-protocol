@@ -1071,6 +1071,15 @@ function encodeBlockBase(
         ...(block.data === undefined ? {} : { data: block.data }),
         ...(block.url === undefined ? {} : { url: block.url }),
         ...(block.file_id === undefined ? {} : { file_id: block.file_id }),
+        ...(block.text === undefined || block.text === ""
+          ? {}
+          : { text: block.text }),
+        ...(block.content_text === undefined || block.content_text === ""
+          ? {}
+          : { content_text: block.content_text }),
+        ...(block.content === undefined || block.content.length === 0
+          ? {}
+          : { content: block.content.map(childEncoder) }),
       };
     case "audio":
       validateAudioSource(block.source);
@@ -1238,6 +1247,20 @@ function decodeRequestBlock(value: JsonValue): Block {
   return native ? { ...base, native } : base;
 }
 
+function documentContentField(
+  value: JsonValue | undefined,
+  childDecoder: (item: JsonValue) => Block,
+): { readonly content?: readonly (TextBlock | ImageBlock)[] } {
+  if (value === undefined || value === null) return {};
+  const content = array(value, "block.content").map((item, index) => {
+    const decoded = childDecoder(item);
+    if (decoded.type !== "text" && decoded.type !== "image")
+      fail(`ir: document content[${index}] must be a text or image block`);
+    return decoded;
+  });
+  return content.length === 0 ? {} : { content };
+}
+
 function decodeBlockBase(
   value: JsonValue,
   childDecoder: (v: JsonValue) => Block = decodeBlock,
@@ -1333,6 +1356,17 @@ function decodeBlockBase(
         ...(block.file_id === undefined
           ? {}
           : { file_id: string(block.file_id, "block.file_id") }),
+        ...(block.text === undefined || block.text === null || block.text === ""
+          ? {}
+          : { text: string(block.text, "block.text") }),
+        ...(block.content_text === undefined ||
+        block.content_text === null ||
+        block.content_text === ""
+          ? {}
+          : {
+              content_text: string(block.content_text, "block.content_text"),
+            }),
+        ...documentContentField(block.content, childDecoder),
       };
     case "audio": {
       const source = object(block.source, "block.source");
