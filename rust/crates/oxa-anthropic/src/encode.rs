@@ -19,8 +19,8 @@ use crate::types::{
     BLOCK_TYPE_THINKING, BLOCK_TYPE_TOOL_RESULT, BLOCK_TYPE_TOOL_USE, BlockWire, ContentValue,
     Message, ROLE_ASSISTANT, ROLE_USER, Request, Response, SOURCE_TYPE_BASE64, SOURCE_TYPE_CONTENT,
     SOURCE_TYPE_FILE, SOURCE_TYPE_TEXT, SOURCE_TYPE_URL, STOP_REASON_END_TURN,
-    STOP_REASON_MAX_TOKENS, STOP_REASON_REFUSAL,
-    STOP_REASON_STOP_SEQUENCE, STOP_REASON_TOOL_USE, SourceWire, TYPE_MESSAGE, ToolWire, UsageWire,
+    STOP_REASON_MAX_TOKENS, STOP_REASON_REFUSAL, STOP_REASON_STOP_SEQUENCE, STOP_REASON_TOOL_USE,
+    SourceWire, TYPE_MESSAGE, ToolWire, UsageWire,
 };
 
 /// Applied when an IR request carries no `params.max_tokens` and the
@@ -1530,12 +1530,8 @@ fn encode_document_content_item(
             url,
             native,
         } => {
-            let (mut image, losses, mapped) = encode_image_block(
-                media_type.as_deref(),
-                data.as_deref(),
-                url.as_deref(),
-                path,
-            )?;
+            let (mut image, losses, mapped) =
+                encode_image_block(media_type.as_deref(), data.as_deref(), url.as_deref(), path)?;
             if !mapped {
                 return Ok((None, Vec::new()));
             }
