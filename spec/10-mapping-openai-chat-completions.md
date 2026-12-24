@@ -298,6 +298,7 @@ Each rule has a stable ID usable as a vector tag.
   - **Encode.** In a user message, `DocumentBlock` renders as a `file` content part
     (forcing array representation of `content`):
     - Conflicting sources (more than one of `FileID`, `Data`, `URL` non-empty) or missing sources record an `unsupported-semantic` loss.
+    - A plain-text, content-string, or content-block source (`Text`, `ContentText`, or `Content`; N-AN-16) is not a file source. Alone, it records `unsupported-semantic` with detail `IR DocumentBlock carries no supported file source`. Combined with `FileID`, `Data`, or `URL`, it records `IR DocumentBlock carries conflicting file sources`. Neither case renders a `file` part.
     - `FileID` present: renders `{"type": "file", "file": {"file_id": *FileID}}` with zero loss.
     - `Data` present: if `MediaType` is present and not `"application/pdf"`, the non-PDF document cannot be represented in Chat Completions and records an `unsupported-semantic` loss (detail: `"Chat Completions file content parts do not support non-PDF media types; file dropped"`). Otherwise renders `{"type": "file", "file": {"file_data": *Data}}` with zero loss.
     - `URL` present: Chat Completions has no URL source form for files. The block is dropped with an `unsupported-semantic` loss

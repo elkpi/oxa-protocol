@@ -124,12 +124,15 @@ render 1:1 with their omitempty semantics.
 | `{type: "document", source: {type: "base64", media_type, data}}` | `DocumentBlock{MediaType, Data}` | N-AN-16 |
 | `{type: "document", source: {type: "url", url}}` | `DocumentBlock{URL}` | N-AN-16 |
 | `{type: "document", source: {type: "file", file_id}}` | `DocumentBlock{FileID}` | N-AN-16 |
+| `{type: "document", source: {type: "text", media_type: "text/plain", data}}` | `DocumentBlock{MediaType: "text/plain", Text}` | N-AN-16; `data` is plain text, not base64 |
+| `{type: "document", source: {type: "content", content: string}}` | `DocumentBlock{ContentText}` | N-AN-16 |
+| `{type: "document", source: {type: "content", content: block array}}` | `DocumentBlock{Content}` | N-AN-16; items are text or image blocks |
 | `{type: "tool_use", id, name, input}` | `ToolUseBlock{ID, Name, Input}` | raw input, N-AN-4 |
 | `{type: "tool_result", tool_use_id, content, is_error}` | `ToolResultBlock{ToolUseID, Content, IsError}` | content is string or block array, decoded recursively by N-AN-5 |
 | `{type: "tool_reference", tool_name}` | `ToolReferenceBlock{ToolName}` | 1:1; N-AN-21 (since 2.5.3) |
 | other block types | — | one whole-block unsupported-semantic loss (N-AN-9) |
 | `source.type` ∉ {`base64`, `url`} | — | unsupported-semantic loss |
-| document `source.type` ∉ {`base64`, `url`, `file`} | — | one whole-block unsupported-semantic loss (N-AN-16) |
+| document `source.type` ∉ {`base64`, `url`, `file`, `text`, `content`} | — | one whole-block unsupported-semantic loss (N-AN-16) |
 
 **Raw tool input fidelity (N-AN-4).** `tool_use.input` is an opaque
 JSON object on the wire and a raw JSON string token in the IR
@@ -150,9 +153,11 @@ a loss and MUST NOT be recorded as one.
 
 On encode, image blocks MUST carry exactly one of data or URL; data
 requires `media_type`, and a URL image MUST NOT carry `media_type`.
-Document blocks MUST carry exactly one of data, URL, or file_id; data
-requires `media_type`, and URL/file_id documents MUST NOT carry
-`media_type` (N-AN-16). Violations are unsupported-semantic losses.
+Document blocks MUST carry exactly one source form: base64 `data` with
+`media_type`, `url`, `file_id`, plain-text `text` with `media_type`
+`text/plain`, `content_text`, or a non-empty `content` array of text and
+image blocks (N-AN-16). URL, file, and both content forms MUST NOT carry
+`media_type`. Violations are unsupported-semantic losses.
 Tool-result content renders as an array of `text`/`image`/`document`/`tool_reference`
 blocks; other IR block types inside a tool result are
 unsupported-semantic losses.
@@ -353,24 +358,44 @@ Each rule has a stable ID usable as a vector tag.
   - **Encode (IR → Messages).** `Request.System` renders in top-level `system` (N-AN-1);
     IR conversation messages retain only `user` and `assistant` roles.
 
-- **N-AN-16 (document blocks, since 2.4.8).** Anthropic `document`
+- **N-AN-16 (document blocks, since 2.4.8; plain-text and content sources since 4.4.0).** Anthropic `document`
   content blocks map to `DocumentBlock` (request-side only; a
   `document` block inside a response position is out of contract).
   - **Sources.** `source.type` `base64` maps to `MediaType`+`Data`;
-    `url` maps to `URL`; `file` maps to `FileID`. The source
-    discriminator is implicit in the IR: the field combination IS the
-    source form. Other `source.type` values (e.g. plain-text/content
-    sources) are out of contract for this version and drop the whole
-    block as one unsupported-semantic loss (N-AN-9 matrix); they are
-    candidates for a future additive extension.
+    `url` maps to `URL`; `file` maps to `FileID`. Since 4.4.0,
+    `source.type` `text` maps to `MediaType` `text/plain` plus `Text`
+    (the wire `data` string is plain text, not base64, and MUST NOT be
+    stored in `Data`); `source.type` `content` with a JSON string maps
+    to `ContentText`; `source.type` `content` with a JSON array maps to
+    `Content`. The source discriminator is implicit in the IR: the
+    field combination IS the source form. Any other `source.type`
+    drops the whole block as one unsupported-semantic loss (N-AN-9
+    matrix) with detail `Anthropic document source type %q has no IR equivalent`.
+  - **Content items.** A content-source array item MUST be a JSON
+    object of `type` `text` or `image`. Text items use the text-block
+    mapping, including request-position citation rules (N-AN-18).
+    Image items use the image-source mapping (`base64` and `url`).
+    An item that is not an object, has any other `type`, or is an
+    image whose source type has no IR equivalent drops the whole
+    document as one unsupported-semantic loss with detail
+    `Anthropic document content source item has no IR equivalent`.
+    That loss replaces the document; it does not also record the
+    inner image-source loss. `cache_control` on a mapped item follows
+    the common block annotation path. Nested content items are not
+    themselves documents.
   - **Validation.** Structural errors (conversion fails): missing
     `source` or missing/empty `source.type`; base64 document missing `media_type` or `data`; url
-    document missing `url`; file document missing `file_id`; fields from
+    document missing `url`; file document missing `file_id`; plain-text
+    document missing `media_type` or `data`, `media_type` other than
+    `text/plain`, or empty `data`; content document missing `content`,
+    `content` JSON `null`, a non-string non-array `content`, an empty
+    string, or an empty array; fields from
     another source form mixed into the selected source; a non-string
     source discriminator; `title`
     or `context` not a string; `citations` present but not a JSON
-    object or carrying a non-boolean `enabled`. Malformed values are
-    never silently repaired.
+    object or carrying a non-boolean `enabled`. A structural error
+    inside a content item (for example a base64 image missing `data`)
+    fails the conversion. Malformed values are never silently repaired.
   - **Metadata (spec/15 §3.5).** `title` and `context` (strings) and
     `citations` (object with optional boolean `enabled`, carried as
     canonical compact JSON per spec/15 §3.5) are preserved
@@ -378,19 +403,39 @@ Each rule has a stable ID usable as a vector tag.
     `document_citations`) on the block; decode emits no loss for them.
     `cache_control` on a document follows the common block annotation
     path (N-AN-1/N-AN-14).
-  - **Encode.** Restores the document block byte-faithfully for the
-    supported forms, including the metadata annotations, with zero
-    loss when the block is unchanged. An IR document carrying none or
-    more than one of data/URL/file_id, data without `media_type`, or
-    URL/file_id with `media_type` is an unsupported-semantic loss
-    (field `document`).
-  - **Cross-face.** When encoded to OpenAI Responses, `DocumentBlock` renders as
-    `input_file` content parts in user messages with zero block loss (supporting `base64` as `file_data`,
-    `url` as `file_url`, and `file` as `file_id`). When encoded to OpenAI Chat Completions,
-    `DocumentBlock` with `base64` (as `file_data`) or `file` (as `file_id`) renders as `file` content parts
-    in user messages with zero block loss; a `DocumentBlock` with `url` cannot be represented in
-    Chat Completions and drops the block as an `unsupported-semantic` loss. Surviving document
-    blocks report native annotation omissions per spec/15 §4; dropped blocks suppress annotation reporting (N-AN-9 symmetry).
+  - **Encode.** Restores the document block for the supported forms,
+    including the metadata annotations and nested text/image blocks,
+    with zero loss when the block is unchanged. Plain text encodes as
+    `source.type` `text` with `media_type` `text/plain` and `data` set
+    to `Text`. `ContentText` encodes as `source.type` `content` whose
+    `content` is that string, not a one-element text array.
+    `Content` encodes as `source.type` `content` whose `content` is
+    the block array. An IR document carrying none or more than one
+    source form, base64 data without `media_type`, plain text whose
+    `media_type` is not `text/plain`, URL/file/content forms with
+    `media_type`, or a `content` item that is not a text or image
+    block is an unsupported-semantic loss (field `document`).
+  - **Cross-face.** When encoded to OpenAI Responses, a `DocumentBlock`
+    whose source is base64, url, or file renders as an `input_file`
+    content part in user messages with zero block loss (`base64` as
+    `file_data`, `url` as `file_url`, `file` as `file_id`). When encoded
+    to OpenAI Chat Completions, base64 (as `file_data`) or file (as
+    `file_id`) renders as a `file` content part in user messages with
+    zero block loss; a url source drops the block as an
+    `unsupported-semantic` loss. Plain-text, content-string, and
+    content-block sources are not file sources on either face: the
+    block is dropped and records one `unsupported-semantic` loss with
+    detail `IR DocumentBlock carries no supported file source`, and
+    MUST NOT be written as `file` or `input_file`. Combining one of
+    those forms with data, url, or file_id records the existing
+    conflicting-source loss (`IR DocumentBlock carries conflicting file sources`)
+    and writes nothing. Gemini keeps N-GM-25: a non-PDF document is a
+    structural error, so a plain-text document (`media_type`
+    `text/plain`) and a content-source document (no PDF payload) are
+    not given a new Gemini encoding. Interactions keeps its existing
+    whole-block loss for a document that is not an inline PDF.
+    Surviving document blocks report native annotation omissions per
+    spec/15 §4; dropped blocks suppress annotation reporting (N-AN-9 symmetry).
 
 - **N-AN-17 (redacted thinking blocks, since 2.4.11).** Anthropic assistant-history and
   response blocks of type `redacted_thinking` map 1:1 to `RedactedThinkingBlock{Data}`.

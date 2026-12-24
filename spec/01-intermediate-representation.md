@@ -180,12 +180,24 @@ responsibility; consumers treat `data` as an opaque string.
 
 | Go field | JSON property | Type | Required | Notes |
 |----------|---------------|------|----------|-------|
-| `MediaType` | `media_type` | string | iff `Data` present | e.g. `application/pdf` |
-| `Data` | `data` | string, base64 (annotation) | XOR | exactly one of `Data` / `URL` / `FileID` MUST be present |
+| `MediaType` | `media_type` | string | with `Data` or `Text` | `application/pdf` for base64; exactly `text/plain` for plain text |
+| `Data` | `data` | string, base64 (annotation) | XOR | base64 source payload; opaque (INV-1) |
 | `URL` | `url` | string | XOR | document URL |
 | `FileID` | `file_id` | string | XOR | provider Files-API document reference |
+| `Text` | `text` | string, non-empty | XOR | plain-text source payload (since 4.4.0); not base64 |
+| `ContentText` | `content_text` | string, non-empty | XOR | content-source string form (since 4.4.0) |
+| `Content` | `content` | array of `TextBlock` or `ImageBlock`, min 1 | XOR | content-source block form (since 4.4.0) |
 
-The exactly-one-of-three rule is enforced by the schema: a document carrying none or more than one source form is invalid. Base64 validity is the producer's responsibility; consumers treat `data` as an opaque string (INV-1). Only the base64 form carries `media_type`; `URL` and `FileID` documents MUST NOT carry it. `DocumentBlock` is request-side only: Anthropic Messages responses never contain documents, and the response-side block union excludes this variant. Document-level provider metadata (`title`, `context`, `citations`) travels as `NativeAnnotation`s per [spec/15](15-native-request-options.md) §3.5.
+Exactly one source form MUST be present. The schema enforces that rule: a document carrying none or more than one source form is invalid. The forms are:
+
+- **base64** — non-empty `data` plus `media_type`. Base64 validity is the producer's responsibility; consumers treat `data` as an opaque string (INV-1).
+- **url** — non-empty `url`, and no `media_type`.
+- **file** — non-empty `file_id`, and no `media_type`.
+- **plain text** (since 4.4.0) — non-empty `text` plus `media_type` exactly `text/plain`. `text` is the original characters, not base64, and MUST NOT be stored in `data`.
+- **content string** (since 4.4.0) — non-empty `content_text` and no `media_type`. This is the Anthropic content source whose `content` is a JSON string, not a block array.
+- **content blocks** (since 4.4.0) — a non-empty `content` array whose items are only `TextBlock` or `ImageBlock`, and no `media_type`. Nested documents, tool blocks, and other variants are not part of this form.
+
+`URL`, `FileID`, `ContentText`, and `Content` documents MUST NOT carry `media_type`. Adding these source forms does not add a block variant: exhaustive matches on the sealed block union do not change, but a consumer that assumes the only source forms are `data` / `url` / `file_id` MUST handle the three new forms and MUST NOT treat `text` as base64 `data`. The IR contract stays `0.3.0`. `DocumentBlock` is request-side only: Anthropic Messages responses never contain documents, and the response-side block union excludes this variant. Document-level provider metadata (`title`, `context`, `citations`) travels as `NativeAnnotation`s per [spec/15](15-native-request-options.md) §3.5. Mapping, validation, and cross-face loss are in [spec/12](12-mapping-anthropic-messages.md) N-AN-16.
 
 #### AudioBlock
 
