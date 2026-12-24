@@ -14,6 +14,10 @@ precedence between spec, vectors, and schemas is defined in
   stays a structural error and is not a tool-change group. Folded text still
   records the existing `degraded` loss. No IR change.
 
+## 4.4.0 - 2026-12-24
+
+- Anthropic document sources `text` and `content` (spec/01 `DocumentBlock`, spec/12 N-AN-16, spec/10 N-CC-14, spec/11 N-R-19). Plain text maps to `Text` with `media_type` `text/plain` and is not stored as base64 `data`. A content source keeps its wire shape: a JSON string is `ContentText`, and an array of text and image blocks is `Content`. Same-face encode restores that shape. Chat Completions and Responses still drop these forms as one whole-block `unsupported-semantic` loss (`IR DocumentBlock carries no supported file source`) and do not render `file` or `input_file`. The IR contract stays `0.3.0`; this adds source forms, not a block variant. The shared suite is 1130 vectors.
+
 ## 4.3.0 - 2026-12-24
 
 - Gemini grounding web citations (spec/01 §4.3, spec/18 N-GM-63–66, spec/11 N-R-25, spec/20 N-S-13): explicit Gemini response decode entries return a non-document `WebCitation` companion extracted from `groundingMetadata` and `citationMetadata`, with UTF-8 byte ranges verified and normalized to Unicode scalar-value offsets bound to retained `TextBlock`s; explicit Responses response encode entries render verified web citations as `url_citation` annotations with UTF-16 code-unit offsets; explicit streaming Gemini decode returns late metadata as the non-document `MessageDelta` companion and explicit Responses streaming encode reports the N-R-25 encoding-gap loss per citation. Default entries, `TextBlock.Citations`, `CitationDelta`, and IR JSON documents are unchanged.

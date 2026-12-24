@@ -12,6 +12,15 @@ Anthropic Messages face 支持请求/响应、流式、原生请求配置保真�
 
 ## 决策记录
 
+### 明文与 content document source（v4.4.0）
+
+- 日期：2026-12-24
+- 问题：官方 `PlainTextSource`（`type: text`，`media_type: text/plain`，明文 `data`）和 `ContentBlockSource`（`type: content`，`content` 为字符串或 text/image 块数组）被整块记为 `unsupported-semantic`。把明文放进现有 `Data` 会和 base64 分不清，也违反 INV-1。
+- 选定方案：在 `DocumentBlock` 上增加互斥来源 `Text`、`ContentText`、`Content`。同脸按原 wire 形态回转（字符串不折成单元素数组）。编到 Chat Completions / Responses 继续整块 loss，不写出 `file` / `input_file`。未知 `source.type` 仍是 loss，不是结构错误。
+- 放弃方案：复用 `Data` 加媒体类型区分；把 content 收成一段 opaque JSON；为这两种 source 新增 block 变体。
+- 规范落点：`spec/01` `DocumentBlock`、`spec/12` N-AN-16、`spec/10` N-CC-14、`spec/11` N-R-19。
+- 验证与发布：v4.4.0 minor。IR contract 保持 `0.3.0`。
+
 ### 请求配置保真（v2.4.0）
 
 - 日期：2026-10-18
