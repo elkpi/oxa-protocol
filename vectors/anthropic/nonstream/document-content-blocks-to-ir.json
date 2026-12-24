@@ -1,0 +1,53 @@
+{
+  "name": "anthropic.nonstream.document-content-blocks-to-ir",
+  "description": "An Anthropic content document source whose content is a text and image array maps to DocumentBlock.content (N-AN-16).",
+  "spec_version": "0.3.0",
+  "mode": "nonstream",
+  "conversion": "to-ir",
+  "source": { "protocol": "anthropic" },
+  "input": {
+    "model": "claude-opus-5-5",
+    "max_tokens": 128,
+    "messages": [
+      {
+        "role": "user",
+        "content": [
+          {
+            "type": "document",
+            "source": {
+              "type": "content",
+              "content": [
+                { "type": "text", "text": "See the figure." },
+                {
+                  "type": "image",
+                  "source": { "type": "base64", "media_type": "image/png", "data": "QQ==" }
+                }
+              ]
+            }
+          }
+        ]
+      }
+    ]
+  },
+  "expected_ir": {
+    "specVersion": "0.3.0",
+    "model": "claude-opus-5-5",
+    "messages": [
+      {
+        "role": "user",
+        "content": [
+          {
+            "type": "document",
+            "content": [
+              { "type": "text", "text": "See the figure." },
+              { "type": "image", "media_type": "image/png", "data": "QQ==" }
+            ]
+          }
+        ]
+      }
+    ],
+    "params": { "max_tokens": 128 }
+  },
+  "expected_losses": [],
+  "tags": ["document", "request", "n-an-16"]
+}

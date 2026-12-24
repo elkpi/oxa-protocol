@@ -1,0 +1,38 @@
+{
+  "name": "anthropic.nonstream.document-content-string-to-ir",
+  "description": "An Anthropic content document source whose content is a string maps to DocumentBlock.content_text and is not rewritten as a text block array (N-AN-16).",
+  "spec_version": "0.3.0",
+  "mode": "nonstream",
+  "conversion": "to-ir",
+  "source": { "protocol": "anthropic" },
+  "input": {
+    "model": "claude-opus-5-5",
+    "max_tokens": 128,
+    "messages": [
+      {
+        "role": "user",
+        "content": [
+          {
+            "type": "document",
+            "source": { "type": "content", "content": "plain text document" }
+          }
+        ]
+      }
+    ]
+  },
+  "expected_ir": {
+    "specVersion": "0.3.0",
+    "model": "claude-opus-5-5",
+    "messages": [
+      {
+        "role": "user",
+        "content": [
+          { "type": "document", "content_text": "plain text document" }
+        ]
+      }
+    ],
+    "params": { "max_tokens": 128 }
+  },
+  "expected_losses": [],
+  "tags": ["document", "request", "n-an-16"]
+}

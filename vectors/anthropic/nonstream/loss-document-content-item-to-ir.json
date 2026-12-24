@@ -1,0 +1,52 @@
+{
+  "name": "anthropic.nonstream.loss-document-content-item-to-ir",
+  "description": "A content document source item that is not a text or image block drops the whole document as one unsupported-semantic loss (N-AN-16).",
+  "spec_version": "0.3.0",
+  "mode": "nonstream",
+  "conversion": "to-ir",
+  "source": { "protocol": "anthropic" },
+  "input": {
+    "model": "claude-opus-5-5",
+    "max_tokens": 128,
+    "messages": [
+      {
+        "role": "user",
+        "content": [
+          {
+            "type": "document",
+            "source": {
+              "type": "content",
+              "content": [
+                { "type": "text", "text": "keep me out" },
+                { "type": "tool_use", "id": "t", "name": "lookup", "input": {} }
+              ]
+            }
+          },
+          { "type": "text", "text": "Summarize." }
+        ]
+      }
+    ]
+  },
+  "expected_ir": {
+    "specVersion": "0.3.0",
+    "model": "claude-opus-5-5",
+    "messages": [
+      {
+        "role": "user",
+        "content": [
+          { "type": "text", "text": "Summarize." }
+        ]
+      }
+    ],
+    "params": { "max_tokens": 128 }
+  },
+  "expected_losses": [
+    {
+      "path": "messages[0].content[0]",
+      "field": "type",
+      "reason": "unsupported-semantic",
+      "detail": "Anthropic document content source item has no IR equivalent"
+    }
+  ],
+  "tags": ["loss", "document", "request", "n-an-16"]
+}

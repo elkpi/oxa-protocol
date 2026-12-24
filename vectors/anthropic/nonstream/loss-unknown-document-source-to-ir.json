@@ -1,6 +1,6 @@
 {
   "name": "anthropic.nonstream.loss-unknown-document-source-to-ir",
-  "description": "A document whose source.type is out of contract (content) drops as one whole-block unsupported-semantic loss while a sibling file-source document decodes normally (N-AN-9, N-AN-16).",
+  "description": "A document whose source.type is out of contract (blob) drops as one whole-block unsupported-semantic loss while a sibling file-source document decodes normally (N-AN-9, N-AN-16).",
   "spec_version": "0.2.0",
   "mode": "nonstream",
   "conversion": "to-ir",
@@ -17,8 +17,8 @@
           {
             "type": "document",
             "source": {
-              "type": "content",
-              "content": "plain text document"
+              "type": "blob",
+              "data": "plain text document"
             }
           },
           {
@@ -63,7 +63,7 @@
       "path": "messages[0].content[0]",
       "field": "type",
       "reason": "unsupported-semantic",
-      "detail": "Anthropic document source type \"content\" has no IR equivalent"
+      "detail": "Anthropic document source type \"blob\" has no IR equivalent"
     }
   ],
   "tags": [
