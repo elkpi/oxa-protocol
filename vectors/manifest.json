@@ -273,6 +273,17 @@
       "sha256": "79b8f72874d466a5d1fc10bc0f297dd72ac317779f654009bd2812c5764979b5"
     },
     {
+      "name": "anthropic.nonstream.loss-document-content-image-source-to-ir",
+      "file": "anthropic/nonstream/loss-document-content-image-source-to-ir.json",
+      "tags": [
+        "loss",
+        "document",
+        "request",
+        "n-an-16"
+      ],
+      "sha256": "000fd52033e13c10537716dcc9a62402d534fad194d23a500db35139fc8ff15a"
+    },
+    {
       "name": "anthropic.nonstream.loss-document-content-item-to-ir",
       "file": "anthropic/nonstream/loss-document-content-item-to-ir.json",
       "tags": [

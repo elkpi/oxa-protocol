@@ -50,7 +50,9 @@ The wire objects in scope are:
   `caller`; N-AN-23), `web_search_tool_result` (`tool_use_id`, `content`,
   `caller`; N-AN-23); every block may carry a `cache_control` annotation.
 - **Source**: `base64` (`media_type`, `data`) or `url` (`url`);
-  document sources additionally `file` (`file_id`, N-AN-16).
+  document sources additionally `file` (`file_id`), `text`
+  (`media_type` `text/plain`, plain-text `data`), and `content`
+  (a string or an array of text and image blocks) (N-AN-16).
 - **Tool**: 普通工具的 `name`、`description`、`input_schema`（JSON Schema）；带非空且非 function/custom 的 `type` 的命名原生声明按 [spec/16](16-native-tool-declarations.md) 整体保留，不要求 `input_schema`。
 - **ToolChoice**: `type` (`auto` | `any` | `tool`), `name`,
   `disable_parallel_tool_use`.
@@ -378,7 +380,8 @@ Each rule has a stable ID usable as a vector tag.
     An item that is not an object, has any other `type`, or is an
     image whose source type has no IR equivalent drops the whole
     document as one unsupported-semantic loss with detail
-    `Anthropic document content source item has no IR equivalent`.
+    `Anthropic document content source item has no IR equivalent`,
+    field `type`.
     That loss replaces the document; it does not also record the
     inner image-source loss. `cache_control` on a mapped item follows
     the common block annotation path. Nested content items are not
@@ -429,7 +432,7 @@ Each rule has a stable ID usable as a vector tag.
     MUST NOT be written as `file` or `input_file`. Combining one of
     those forms with data, url, or file_id records the existing
     conflicting-source loss (`IR DocumentBlock carries conflicting file sources`)
-    and writes nothing. Gemini keeps N-GM-25: a non-PDF document is a
+    and writes nothing. Gemini keeps N-GM-26: a non-PDF document is a
     structural error, so a plain-text document (`media_type`
     `text/plain`) and a content-source document (no PDF payload) are
     not given a new Gemini encoding. Interactions keeps its existing
@@ -586,7 +589,8 @@ ENVELOPE fields are exempt; everything else MUST record a loss.
 | `content[i].signature` (unsigned thinking block) | degraded | IR → request/response | unsigned thinking block has no provider signature; request replay may be rejected (N-AN-11) |
 | unknown block type or unknown image/document source type (with any annotations it carries) | unsupported-semantic | both | one whole-block loss, N-AN-9/N-AN-16 |
 | unknown document `source.type` | unsupported-semantic | request → IR | one whole-block loss, N-AN-16 |
-| IR document with none/multiple of data/url/file_id, data without `media_type`, url or file_id with `media_type` | unsupported-semantic | IR → request | §4, N-AN-16 |
+| IR document with none or multiple source forms, base64 data without `media_type`, plain text whose `media_type` is not `text/plain`, or a url/file/content form with `media_type` | unsupported-semantic | IR → request | §4, N-AN-16 |
+| IR document `content` item that is not a text or image block | unsupported-semantic | IR → request | N-AN-16 |
 | `metadata.<key>` other than `user_id` | unmapped-field | request, both directions (one loss per key) | N-AN-8, since 2.5.0 |
 | `messages[i].role` (mid-conversation system message) | degraded | request → IR | Anthropic mid-conversation system message is carried as request-level system content; mid-conversation position is not preserved. (N-AN-15) |
 | `redacted_thinking` block (cross-face) | unsupported-semantic | IR → target face | anthropic encrypted thinking replay state; the target face cannot preserve this block (N-AN-17) |
