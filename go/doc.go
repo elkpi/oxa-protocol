@@ -32,5 +32,5 @@ package oxa
 // Version is the current release version of the oxa Go reference implementation.
 // v4.3.0 adds Gemini grounding web-citation companions and the opt-in
 // strict-schema host keyword-subset checks (spec/24 N-SC-18–N-SC-22).
-// Every language wave passes the shared 1119-vector suite (spec/README).
+// Every language wave passes the shared 1121-vector suite (spec/README).
 const Version = "4.3.0"

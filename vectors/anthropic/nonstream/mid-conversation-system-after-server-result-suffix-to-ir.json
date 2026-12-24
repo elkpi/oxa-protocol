@@ -1,0 +1,48 @@
+{
+  "name": "anthropic.nonstream.mid-conversation-system-after-server-result-suffix-to-ir",
+  "description": "An unmapped server result type that ends with _tool_result still permits a following text-only system message (N-AN-15). The result block itself is omitted.",
+  "spec_version": "0.3.0",
+  "mode": "nonstream",
+  "conversion": "to-ir",
+  "source": {"protocol": "anthropic"},
+  "input": {
+    "model": "claude-opus-5-5",
+    "max_tokens": 32,
+    "messages": [
+      {"role": "user", "content": "run"},
+      {
+        "role": "assistant",
+        "content": [
+          {"type": "text", "text": "Searching."},
+          {"type": "code_execution_tool_result", "tool_use_id": "srvtoolu_x"}
+        ]
+      },
+      {"role": "system", "content": "Be brief."}
+    ]
+  },
+  "expected_ir": {
+    "specVersion": "0.3.0",
+    "model": "claude-opus-5-5",
+    "system": [{"type": "text", "text": "Be brief."}],
+    "messages": [
+      {"role": "user", "content": [{"type": "text", "text": "run"}]},
+      {"role": "assistant", "content": [{"type": "text", "text": "Searching."}]}
+    ],
+    "params": {"max_tokens": 32}
+  },
+  "expected_losses": [
+    {
+      "path": "messages[1].content[1]",
+      "field": "type",
+      "reason": "unsupported-semantic",
+      "detail": "Anthropic block type \"code_execution_tool_result\" has no IR equivalent"
+    },
+    {
+      "path": "messages[2].role",
+      "field": "role",
+      "reason": "degraded",
+      "detail": "Anthropic mid-conversation system message is carried as request-level system content; mid-conversation position is not preserved."
+    }
+  ],
+  "tags": ["system", "request", "N-AN-15"]
+}

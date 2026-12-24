@@ -277,6 +277,27 @@
       "sha256": "7ca9c3a613c1d38ce18525acbf1631270689b78b5da7b46c993c836e2676fb6c"
     },
     {
+      "name": "anthropic.nonstream.mid-conversation-system-after-server-result-suffix-to-ir",
+      "file": "anthropic/nonstream/mid-conversation-system-after-server-result-suffix-to-ir.json",
+      "tags": [
+        "system",
+        "request",
+        "N-AN-15"
+      ],
+      "sha256": "fb78eb70ed2c7b0773887a199a0bf47738c79f0b8a9d5046c3c4229fad03f0eb"
+    },
+    {
+      "name": "anthropic.nonstream.mid-conversation-system-after-server-tool-to-ir",
+      "file": "anthropic/nonstream/mid-conversation-system-after-server-tool-to-ir.json",
+      "tags": [
+        "system",
+        "request",
+        "N-AN-15",
+        "web-search-history"
+      ],
+      "sha256": "f9511edf085f83e28d7f5e726533228f3b3bf1899c9ff1c2909bfead02c6d4e8"
+    },
+    {
       "name": "anthropic.nonstream.mid-conversation-system-blocks-to-ir",
       "file": "anthropic/nonstream/mid-conversation-system-blocks-to-ir.json",
       "tags": [
