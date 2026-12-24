@@ -678,6 +678,31 @@ func TestGoogleNativeKindLosses(t *testing.T) {
 	}
 }
 
+func TestDroppedDocumentAltSourcesSuppressAnnotationLosses(t *testing.T) {
+	annotation := NativeAnnotation{Source: "future_provider", Kind: "marker", Value: "true"}
+	cases := []struct {
+		name   string
+		block  DocumentBlock
+		target string
+		want   int
+	}{
+		{"responses plain text", DocumentBlock{MediaType: "text/plain", Text: "notes", Native: []NativeAnnotation{annotation}}, "responses", 0},
+		{"responses content string", DocumentBlock{ContentText: "body", Native: []NativeAnnotation{annotation}}, "responses", 0},
+		{"chat content blocks", DocumentBlock{Content: []Block{TextBlock{Text: "figure"}}, Native: []NativeAnnotation{annotation}}, "chatcompletions", 0},
+		{"responses pdf still reports", DocumentBlock{MediaType: "application/pdf", Data: "QQ==", Native: []NativeAnnotation{annotation}}, "responses", 1},
+	}
+	for _, tc := range cases {
+		req := &Request{Messages: []Message{{Role: RoleUser, Content: []Block{tc.block}}}}
+		losses, err := OmittedNativeRequestLosses(req, tc.target)
+		if err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		if len(losses) != tc.want {
+			t.Fatalf("%s: losses = %+v", tc.name, losses)
+		}
+	}
+}
+
 func TestAudioNativeOmissionLossesFollowTargetSupport(t *testing.T) {
 	annotation := NativeAnnotation{Source: "future_provider", Kind: "marker", Value: "true"}
 	inlineWav := AudioSource{Type: "inline", MediaType: "audio/wav", Data: "QQ=="}

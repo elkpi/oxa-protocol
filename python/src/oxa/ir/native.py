@@ -535,10 +535,28 @@ def _collect_block_omissions(
         blk_type == BLOCK_TYPE_REDACTED_THINKING
     ) or (
         blk_type == BLOCK_TYPE_DOCUMENT
-        and target == "chatcompletions"
         and (
-            getattr(blk, "url", None)
-            or (getattr(blk, "media_type", None) and getattr(blk, "media_type", None) != "application/pdf")
+            (
+                target == "chatcompletions"
+                and (
+                    getattr(blk, "text", None)
+                    or getattr(blk, "content_text", None)
+                    or getattr(blk, "content", None)
+                    or getattr(blk, "url", None)
+                    or (
+                        getattr(blk, "media_type", None)
+                        and getattr(blk, "media_type", None) != "application/pdf"
+                    )
+                )
+            )
+            or (
+                target == "responses"
+                and (
+                    getattr(blk, "text", None)
+                    or getattr(blk, "content_text", None)
+                    or getattr(blk, "content", None)
+                )
+            )
         )
     ):
         # whole-block drop; annotations are part of it and are not reported a second time.

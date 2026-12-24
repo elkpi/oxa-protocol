@@ -842,12 +842,24 @@ fn collect_block_omissions(
             native, content, ..
         } => (native, Some(content.as_slice())),
         Block::Document {
-            url, media_type, ..
-        } if target == "chatcompletions"
-            && (url.is_some()
-                || media_type
-                    .as_deref()
-                    .is_some_and(|m| m != "application/pdf")) =>
+            url,
+            media_type,
+            text,
+            content_text,
+            content,
+            ..
+        } if {
+            let alt = text.as_ref().is_some_and(|s| !s.is_empty())
+                || content_text.as_ref().is_some_and(|s| !s.is_empty())
+                || !content.is_empty();
+            (target == "chatcompletions"
+                && (alt
+                    || url.is_some()
+                    || media_type
+                        .as_deref()
+                        .is_some_and(|m| m != "application/pdf")))
+                || (target == "responses" && alt)
+        } =>
         {
             static EMPTY: Vec<NativeAnnotation> = Vec::new();
             (&EMPTY, None)

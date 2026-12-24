@@ -909,9 +909,17 @@ function collectBlockOmissions(
     (blk.type === "audio" && !audioRetainedOnTarget(blk, target)) ||
     (blk.type === "tool_reference" && target !== "anthropic") ||
     (blk.type === "document" &&
-      target === "chatcompletions" &&
-      (blk.url !== undefined ||
-        (blk.media_type !== undefined && blk.media_type !== "application/pdf")))
+      ((target === "chatcompletions" &&
+        ((blk.text !== undefined && blk.text !== "") ||
+          (blk.content_text !== undefined && blk.content_text !== "") ||
+          (blk.content !== undefined && blk.content.length > 0) ||
+          blk.url !== undefined ||
+          (blk.media_type !== undefined &&
+            blk.media_type !== "application/pdf"))) ||
+        (target === "responses" &&
+          ((blk.text !== undefined && blk.text !== "") ||
+            (blk.content_text !== undefined && blk.content_text !== "") ||
+            (blk.content !== undefined && blk.content.length > 0)))))
   ) {
     // whole-block drop; annotations not reported a second time
     return;
