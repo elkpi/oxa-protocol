@@ -5,7 +5,7 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [v4.3.0] - 2026-12-24
 
 ### Added
 
@@ -107,8 +107,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Python; overflow to infinity remains a structural error. A non-null Gemini
   `avgLogprobs` must be a finite number under N-GM-17, and the shared
   `grounding-underflow-logprob` fixture case locks the boundary on all five.
-- The shared suite now carries 1086 vectors including the Gemini grounding
-  citation additions.
+- The shared suite now carries 1119 vectors including the Gemini grounding
+  citation additions and the strict-schema host-check vectors.
+- Rust migration (4.3.0): `oxa_anthropic::Config`, `oxa_chatcompletions::Config`,
+  and `oxa_responses::Config` gain `host_schema_validation`; downstream struct
+  literals must list it or end with `..Default::default()`. `oxa_ir` exports
+  `WebCitation`, `validate_web_citation`, and `validate_web_citations`.
 
 ## [v4.2.0] - 2026-12-21
 
