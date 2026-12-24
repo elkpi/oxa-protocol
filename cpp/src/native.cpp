@@ -734,7 +734,8 @@ struct BlockOmissionCollector {
         }
     }
     void operator()(const DocumentBlock& b) const {
-        if (target == "chatcompletions" && ((b.url.has_value() && !b.url->empty()) || (b.media_type.has_value() && *b.media_type != "application/pdf"))) {
+        const bool alt = (b.text.has_value() && !b.text->empty()) || (b.content_text.has_value() && !b.content_text->empty()) || !b.content.empty();
+        if ((target == "chatcompletions" && (alt || (b.url.has_value() && !b.url->empty()) || (b.media_type.has_value() && *b.media_type != "application/pdf"))) || (target == "responses" && alt)) {
             return;
         }
         for (std::size_t i = 0; i < b.native.size(); ++i) {

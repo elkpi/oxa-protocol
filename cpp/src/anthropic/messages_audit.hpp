@@ -37,7 +37,7 @@ inline const detail::AuditProfile& wire_profile() {
          {"response_web_search_tool_result", {{"type", ""}, {"tool_use_id", ""}, {"content", ""}, {"caller", ""}}},
          {"image", {{"type", ""}, {"source", "source"}, {"cache_control", "cache_control"}}},
          {"document", {{"type", ""}, {"source", "document_source"}, {"title", ""}, {"context", ""}, {"citations", ""}, {"cache_control", "cache_control"}}},
-         {"document_source_fields", {{"type", ""}, {"media_type", ""}, {"data", ""}, {"url", ""}, {"file_id", ""}, {"content", ""}}},
+         {"document_source_fields", {{"type", ""}, {"media_type", ""}, {"data", ""}, {"url", ""}, {"file_id", ""}, {"content", "block[]"}}},
          {"base64", {{"type", ""}, {"media_type", ""}, {"data", ""}}},
          {"url", {{"type", ""}, {"url", ""}}},
          {"file", {{"type", ""}, {"file_id", ""}}},

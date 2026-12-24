@@ -784,8 +784,16 @@ func collectBlockOmissionLosses(losses []Loss, b Block, path string, target stri
 	case ImageBlock:
 		nat = blk.Native
 	case DocumentBlock:
-		if target == "chatcompletions" && (blk.URL != "" || (blk.MediaType != "" && blk.MediaType != "application/pdf")) {
-			return losses
+		alt := blk.Text != "" || blk.ContentText != "" || len(blk.Content) > 0
+		switch target {
+		case "chatcompletions":
+			if alt || blk.URL != "" || (blk.MediaType != "" && blk.MediaType != "application/pdf") {
+				return losses
+			}
+		case "responses":
+			if alt {
+				return losses
+			}
 		}
 		nat = blk.Native
 	case AudioBlock:
