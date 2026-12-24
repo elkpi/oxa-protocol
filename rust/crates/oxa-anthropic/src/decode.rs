@@ -279,7 +279,7 @@ pub fn decode_request(wire: &Request, config: &Config) -> Result<(IrRequest, Vec
             if prev_role != ROLE_USER && prev_role != ROLE_SYSTEM {
                 let text_only = wire.messages[i..=last_in_run]
                     .iter()
-                    .all(|message| system_message_is_text_only(message));
+                    .all(system_message_is_text_only);
                 if prev_role != ROLE_ASSISTANT
                     || !assistant_ends_with_server_tool_result(prev)
                     || !text_only

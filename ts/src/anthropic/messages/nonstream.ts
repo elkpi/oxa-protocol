@@ -556,7 +556,9 @@ function decodeRequestObject(
       const prevRole = rawMessages[i - 1]!.role;
       if (prevRole !== "user" && prevRole !== "system") {
         const prev = rawMessages[i - 1]!.msg;
-        const run = rawMessages.slice(i, lastInRun + 1).map((entry) => entry.msg);
+        const run = rawMessages
+          .slice(i, lastInRun + 1)
+          .map((entry) => entry.msg);
         if (
           prevRole !== "assistant" ||
           !assistantEndsWithServerToolResult(prev.content) ||
