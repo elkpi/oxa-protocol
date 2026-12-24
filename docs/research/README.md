@@ -7,7 +7,6 @@
 | 模块 | 文件 | 内容 |
 |---|---|---|
 | 工程路线 | [engineering-roadmap.md](engineering-roadmap.md) | v0.3.0 后的路线评审与阶段门禁 |
-| 优化候选 | [optimization-candidates.md](optimization-candidates.md) | v4.3.0 基线上仍值得做与明确不做的事项（2026-12-24） |
 | OpenAI Responses | [openai-responses-websocket.md](openai-responses-websocket.md) | Responses WebSocket 与 HTTP/SSE 的边界 |
 | 协议缺口 | [protocol-gaps.md](protocol-gaps.md) | 跨三脸协议缺口的历史盘点（2026-10-31、2026-11-05、2026-11-11） |
 | SystemOne Jev | [systemone-jev.md](systemone-jev.md) | Jev face 可行性与共识决策 |
