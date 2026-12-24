@@ -265,6 +265,30 @@ class AnthropicNonstreamTest(unittest.TestCase):
             })
         self.assertIn("system message must follow a user turn", str(cm.exception))
 
+        rejected = (
+            [
+                {
+                    "type": "server_tool_use",
+                    "id": "srvtoolu_1",
+                    "name": "web_search",
+                    "input": {"query": "q"},
+                }
+            ],
+            [{"type": "tool_result", "tool_use_id": "toolu_1", "content": "ok"}],
+        )
+        for assistant_content in rejected:
+            with self.assertRaises(ValueError) as cm:
+                decode_request({
+                    "model": "claude-opus-5-5",
+                    "max_tokens": 16,
+                    "messages": [
+                        {"role": "user", "content": "Hi"},
+                        {"role": "assistant", "content": assistant_content},
+                        {"role": "system", "content": "Be brief."},
+                    ],
+                })
+            self.assertIn("system message must follow a user turn", str(cm.exception))
+
     def test_mid_conversation_system_content_errors(self) -> None:
         with self.assertRaises(ValueError) as cm:
             decode_request({

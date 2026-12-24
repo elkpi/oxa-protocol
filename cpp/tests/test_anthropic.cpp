@@ -314,6 +314,18 @@ int main() {
         CHECK(!dec_change.ok());
         CHECK(dec_change.status().to_string().find("system message must follow a user turn") != std::string::npos);
 
+        const char* rejected_predecessors[] = {
+            R"({"model":"claude-opus-5-5","max_tokens":16,"messages":[{"role":"user","content":"Hi"},{"role":"assistant","content":[{"type":"server_tool_use","id":"srvtoolu_1","name":"web_search","input":{"query":"q"}}]},{"role":"system","content":"Be brief."}]})",
+            R"({"model":"claude-opus-5-5","max_tokens":16,"messages":[{"role":"user","content":"Hi"},{"role":"assistant","content":[{"type":"tool_result","tool_use_id":"toolu_1","content":"ok"}]},{"role":"system","content":"Be brief."}]})",
+        };
+        for (const char* raw : rejected_predecessors) {
+            auto err_pred = oxa::json::parse(raw);
+            CHECK(err_pred.ok());
+            auto dec_pred = oxa::anthropic::messages::decode_request(*err_pred);
+            CHECK(!dec_pred.ok());
+            CHECK(dec_pred.status().to_string().find("system message must follow a user turn") != std::string::npos);
+        }
+
         // Content error: non-text block
         auto err_content = oxa::json::parse(R"({
             "model": "claude-opus-5-5", "max_tokens": 1024,
