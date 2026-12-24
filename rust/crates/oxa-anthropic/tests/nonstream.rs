@@ -854,6 +854,42 @@ fn test_mid_conversation_system_placement_and_content_errors() {
             .contains("system message must follow a user turn")
     );
 
+    for (label, assistant_content) in [
+        (
+            "ends in server_tool_use",
+            serde_json::json!([{
+                "type": "server_tool_use",
+                "id": "srvtoolu_1",
+                "name": "web_search",
+                "input": {"query": "q"}
+            }]),
+        ),
+        (
+            "ends in client tool_result",
+            serde_json::json!([{
+                "type": "tool_result",
+                "tool_use_id": "toolu_1",
+                "content": "ok"
+            }]),
+        ),
+    ] {
+        let wire = wire_request(serde_json::json!({
+            "model": "claude-opus-5-5",
+            "max_tokens": 16,
+            "messages": [
+                {"role": "user", "content": "Hi"},
+                {"role": "assistant", "content": assistant_content},
+                {"role": "system", "content": "Be brief."}
+            ]
+        }));
+        let err = decode_request(&wire, &Config::default()).expect_err(label);
+        assert!(
+            err.to_string()
+                .contains("system message must follow a user turn"),
+            "{label}: {err}"
+        );
+    }
+
     // non-text block
     let wire = wire_request(serde_json::json!({
         "model": "claude-opus-5-5",

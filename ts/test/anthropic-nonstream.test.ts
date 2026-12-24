@@ -626,6 +626,34 @@ test("rejects invalid mid-conversation system placement and content", () => {
       error.message.includes("system message must follow a user turn"),
   );
 
+  for (const content of [
+    [
+      {
+        type: "server_tool_use",
+        id: "srvtoolu_1",
+        name: "web_search",
+        input: { query: "q" },
+      },
+    ],
+    [{ type: "tool_result", tool_use_id: "toolu_1", content: "ok" }],
+  ]) {
+    assert.throws(
+      () =>
+        decodeRequest({
+          model: "claude-opus-5-5",
+          max_tokens: integer(16n),
+          messages: [
+            { role: "user", content: "Hi" },
+            { role: "assistant", content },
+            { role: "system", content: "Be brief." },
+          ],
+        }),
+      (error: unknown) =>
+        error instanceof OxaError &&
+        error.message.includes("system message must follow a user turn"),
+    );
+  }
+
   // non-text content block
   assert.throws(
     () =>
