@@ -152,21 +152,28 @@ class ImageBlock:
 class DocumentBlock:
     """A document input (spec/01 §3.4, since 2.4.8, request-side only).
 
-    Exactly one of data / url / file_id must be present; media_type is
-    required with data. Document-level provider metadata (title, context,
-    citations) travels as native annotations (spec/15 §3.5).
+    Exactly one source form is set: data (base64, with media_type), url,
+    file_id, text (plain text, media_type "text/plain"), content_text, or
+    content (text/image blocks). Text is not base64 and must not be stored
+    in data. Document-level provider metadata (title, context, citations)
+    travels as native annotations (spec/15 §3.5).
     """
 
     media_type: str | None = None
     data: str | None = None
     url: str | None = None
     file_id: str | None = None
+    text: str | None = None
+    content_text: str | None = None
+    content: tuple[Block, ...] = ()
     native: tuple[NativeAnnotation, ...] = ()
     type: str = field(default=BLOCK_TYPE_DOCUMENT, init=False)
 
     def __post_init__(self) -> None:
         if not isinstance(self.native, tuple):
             object.__setattr__(self, "native", _normalize_native(self.native))
+        if not isinstance(self.content, tuple):
+            object.__setattr__(self, "content", tuple(self.content))
 
 
 @dataclass(frozen=True, slots=True)

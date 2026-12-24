@@ -3319,7 +3319,21 @@ function encodeUserContent(
       if (block.file_id !== undefined && block.file_id !== "") sCount++;
       if (block.url !== undefined && block.url !== "") sCount++;
       if (block.data !== undefined && block.data !== "") sCount++;
-      if (sCount === 0) {
+      const altSource =
+        (block.text !== undefined && block.text !== "") ||
+        (block.content_text !== undefined && block.content_text !== "") ||
+        (block.content !== undefined && block.content.length > 0);
+      if (altSource) {
+        losses.push({
+          path: `${path}[${index}]`,
+          field: "content",
+          reason: "unsupported-semantic",
+          detail:
+            sCount > 0
+              ? "IR DocumentBlock carries conflicting file sources"
+              : "IR DocumentBlock carries no supported file source",
+        });
+      } else if (sCount === 0) {
         losses.push({
           path: `${path}[${index}]`,
           field: "content",

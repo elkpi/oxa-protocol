@@ -292,6 +292,16 @@ pub enum Block {
         url: Option<String>,
         #[serde(rename = "file_id", default, skip_serializing_if = "Option::is_none")]
         file_id: Option<String>,
+        #[serde(rename = "text", default, skip_serializing_if = "Option::is_none")]
+        text: Option<String>,
+        #[serde(
+            rename = "content_text",
+            default,
+            skip_serializing_if = "Option::is_none"
+        )]
+        content_text: Option<String>,
+        #[serde(rename = "content", default, skip_serializing_if = "Vec::is_empty")]
+        content: Vec<Block>,
         #[serde(rename = "native", default, skip_serializing_if = "Vec::is_empty")]
         native: Vec<NativeAnnotation>,
     },
@@ -639,6 +649,9 @@ impl std::fmt::Debug for Block {
                 data,
                 url,
                 file_id,
+                text,
+                content_text,
+                content,
                 native,
             } => f
                 .debug_struct("Document")
@@ -646,6 +659,9 @@ impl std::fmt::Debug for Block {
                 .field("data", data)
                 .field("url", url)
                 .field("file_id", file_id)
+                .field("text", text)
+                .field("content_text", content_text)
+                .field("content", content)
                 .field("native", native)
                 .finish(),
             Block::ToolUse {

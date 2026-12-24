@@ -312,6 +312,10 @@ struct DocumentBlock {
     std::optional<std::string> data;
     std::optional<std::string> url;
     std::optional<std::string> file_id;
+    // Plain text is not base64 and must not be stored in data (N-AN-16).
+    std::optional<std::string> text;
+    std::optional<std::string> content_text;
+    std::vector<struct BlockHolder> content;
     std::vector<NativeAnnotation> native;
 
     DocumentBlock() = default;

@@ -435,7 +435,9 @@ fn shape(name: &str, object: &RawObject<'_>) -> Option<&'static [(&'static str, 
             ("cache_control", ""),
         ]),
         "document_source" => match tag(object, "type") {
-            Some(value) if ["base64", "url", "file"].contains(&value.as_str()) => {
+            Some(value)
+                if ["base64", "url", "file", "text", "content"].contains(&value.as_str()) =>
+            {
                 shape("document_source_fields", object)
             }
             _ => None,
@@ -446,6 +448,7 @@ fn shape(name: &str, object: &RawObject<'_>) -> Option<&'static [(&'static str, 
             ("data", ""),
             ("url", ""),
             ("file_id", ""),
+            ("content", "block[]"),
         ]),
         "source" => match tag(object, "type") {
             Some(value) => match value.as_str() {

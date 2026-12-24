@@ -343,6 +343,17 @@ json::Value dump_block_impl(const Block& b, F&& recurse) {
             out.set("url", json::Value::string(*doc->url));
         } else if (has_file) {
             out.set("file_id", json::Value::string(*doc->file_id));
+        } else if (doc->text.has_value() && !doc->text->empty()) {
+            if (doc->media_type.has_value()) {
+                out.set("media_type", json::Value::string(*doc->media_type));
+            }
+            out.set("text", json::Value::string(*doc->text));
+        } else if (doc->content_text.has_value() && !doc->content_text->empty()) {
+            out.set("content_text", json::Value::string(*doc->content_text));
+        } else if (!doc->content.empty()) {
+            json::Value items = json::Value::array();
+            for (const auto& inner : doc->content) items.push_back(recurse(inner.block));
+            out.set("content", std::move(items));
         }
         return out;
     }
@@ -691,12 +702,37 @@ StatusOr<Block> load_block_impl(const json::Value& v, Recurse&& recurse, std::ve
             OXA_ASSIGN_OR_RETURN(std::string fid, require_string(v, "file_id", "document block"));
             doc.file_id = std::move(fid);
         }
+        if (has(v, "text")) {
+            OXA_ASSIGN_OR_RETURN(std::string text, require_string(v, "text", "document block"));
+            doc.text = std::move(text);
+        }
+        if (has(v, "content_text")) {
+            OXA_ASSIGN_OR_RETURN(std::string content_text, require_string(v, "content_text", "document block"));
+            doc.content_text = std::move(content_text);
+        }
+        if (has(v, "content")) {
+            const json::Value* items = v.find("content");
+            if (items == nullptr || !items->is_array()) {
+                return invalid_argument("document content must be an array of text or image blocks");
+            }
+            for (std::size_t i = 0; i < items->as_array().size(); ++i) {
+                OXA_ASSIGN_OR_RETURN(Block inner, recurse(items->as_array()[i]));
+                if (!std::holds_alternative<TextBlock>(inner) && !std::holds_alternative<ImageBlock>(inner)) {
+                    return invalid_argument("document content item must be a text or image block");
+                }
+                doc.content.push_back(BlockHolder{std::move(inner)});
+            }
+        }
         const bool has_data = doc.data.has_value() && !doc.data->empty();
         const bool has_url = doc.url.has_value() && !doc.url->empty();
         const bool has_file = doc.file_id.has_value() && !doc.file_id->empty();
-        const int count = (has_data ? 1 : 0) + (has_url ? 1 : 0) + (has_file ? 1 : 0);
+        const bool has_text = doc.text.has_value() && !doc.text->empty();
+        const bool has_content_text = doc.content_text.has_value() && !doc.content_text->empty();
+        const bool has_content = !doc.content.empty();
+        const int count = (has_data ? 1 : 0) + (has_url ? 1 : 0) + (has_file ? 1 : 0) +
+                          (has_text ? 1 : 0) + (has_content_text ? 1 : 0) + (has_content ? 1 : 0);
         if (count != 1) {
-            return invalid_argument("document block must have exactly one of data, url, or file_id");
+            return invalid_argument("document block must have exactly one of data, url, file_id, text, content_text, or content");
         }
         if (has_data && !doc.media_type.has_value()) {
             return invalid_argument("document block with data requires media_type");

@@ -329,6 +329,120 @@ StatusOr<json::Value> encode_tool_change(const ir::ToolChange& change, const std
     return out;
 }
 
+struct DecodedDocumentContent {
+    ir::DocumentBlock doc;
+    std::optional<ir::Loss> loss;
+    std::vector<ir::Loss> extra;
+};
+
+ir::Loss document_content_item_loss(const std::string& path) {
+    return make_ant_loss(path, "type", ir::LOSS_UNSUPPORTED_SEMANTIC,
+                         "Anthropic document content source item has no IR equivalent");
+}
+
+// Content-source documents: a JSON string becomes content_text; an array of
+// text and image blocks becomes content. Any item that is not a text or image
+// block, or an image source with no IR equivalent, drops the whole document.
+StatusOr<DecodedDocumentContent> decode_document_content(const json::Value* content, bool present,
+                                                        const std::string& path) {
+    if (!present || content == nullptr) {
+        return invalid_argument("anthropic: " + path + ".source.content is required");
+    }
+    if (content->is_null() || (!content->is_string() && !content->is_array())) {
+        return invalid_argument("anthropic: " + path + ".source.content must be a string or array");
+    }
+    if (content->is_string()) {
+        if (content->as_string().empty()) {
+            return invalid_argument("anthropic: " + path + ".source.content is required");
+        }
+        DecodedDocumentContent out;
+        out.doc.content_text = content->as_string();
+        return out;
+    }
+    if (content->as_array().empty()) {
+        return invalid_argument("anthropic: " + path + ".source.content is required");
+    }
+    DecodedDocumentContent out;
+    for (std::size_t i = 0; i < content->as_array().size(); ++i) {
+        const auto& item = content->as_array()[i];
+        const std::string item_path = path + ".source.content[" + std::to_string(i) + "]";
+        if (!item.is_object()) {
+            DecodedDocumentContent dropped;
+            dropped.loss = document_content_item_loss(path);
+            return dropped;
+        }
+        const auto* type_val = item.find("type");
+        const std::string kind = type_val && type_val->is_string() ? type_val->as_string() : "";
+        ir::Block block{ir::TextBlock{}};
+        if (kind == "text") {
+            const auto* txt = item.find("text");
+            if (txt && !txt->is_string()) {
+                return invalid_argument("anthropic: " + item_path + ".text must be a string");
+            }
+            ir::TextBlock text_block{txt && txt->is_string() ? txt->as_string() : ""};
+            if (const auto* cites_val = item.find("citations")) {
+                OXA_ASSIGN_OR_RETURN(auto cites, decode_text_citations(cites_val, item_path + ".citations", out.extra));
+                text_block.citations = std::move(cites);
+            }
+            block = std::move(text_block);
+        } else if (kind == "image") {
+            const auto* src = item.find("source");
+            if (!src || !src->is_object()) {
+                return invalid_argument("anthropic: " + item_path + ".source is required");
+            }
+            const auto* st = src->find("type");
+            if (st && !st->is_string()) {
+                return invalid_argument("anthropic: " + item_path + ".source.type must be a string");
+            }
+            const std::string stype = st && st->is_string() ? st->as_string() : "";
+            ir::ImageBlock img;
+            if (stype == "base64") {
+                const auto* mt = src->find("media_type");
+                if (!mt || !mt->is_string() || mt->as_string().empty()) {
+                    return invalid_argument("anthropic: " + item_path + ".source.media_type is required");
+                }
+                const auto* dt = src->find("data");
+                if (!dt || !dt->is_string() || dt->as_string().empty()) {
+                    return invalid_argument("anthropic: " + item_path + ".source.data is required");
+                }
+                img.media_type = mt->as_string();
+                img.data = dt->as_string();
+            } else if (stype == "url") {
+                const auto* u = src->find("url");
+                if (!u || !u->is_string() || u->as_string().empty()) {
+                    return invalid_argument("anthropic: " + item_path + ".source.url is required");
+                }
+                img.url = u->as_string();
+            } else {
+                DecodedDocumentContent dropped;
+                dropped.loss = document_content_item_loss(path);
+                return dropped;
+            }
+            block = std::move(img);
+        } else {
+            DecodedDocumentContent dropped;
+            dropped.loss = document_content_item_loss(path);
+            return dropped;
+        }
+        if (const auto* cc = item.find("cache_control")) {
+            auto canon = parse_cache_control(*cc, item_path + ".cache_control", out.extra);
+            if (canon.has_value()) {
+                ir::NativeAnnotation ann{
+                    std::string(ir::NATIVE_SOURCE_ANTHROPIC),
+                    std::string(ir::NATIVE_KIND_CACHE_CONTROL),
+                    std::move(*canon),
+                    ir::NativeOmission{"cache_control", std::string(ir::LOSS_UNMAPPED_FIELD), std::string(CACHE_CONTROL_LOSS_DETAIL)},
+                    std::nullopt,
+                };
+                if (auto* tb = std::get_if<ir::TextBlock>(&block)) tb->native.push_back(std::move(ann));
+                else if (auto* img = std::get_if<ir::ImageBlock>(&block)) img->native.push_back(std::move(ann));
+            }
+        }
+        out.doc.content.push_back(ir::BlockHolder{std::move(block)});
+    }
+    return out;
+}
+
 StatusOr<std::pair<std::vector<ir::Block>, std::vector<ir::Loss>>> decode_content_blocks(
     const json::Value* content, const std::string& path, bool keep_raw_input = true,
     const std::set<std::string>& custom_tools = {}, std::set<std::string>* custom_call_ids = nullptr,
@@ -471,7 +585,7 @@ StatusOr<std::pair<std::vector<ir::Block>, std::vector<ir::Loss>>> decode_conten
                 if (!dt || !dt->is_string() || dt->as_string().empty()) {
                     return invalid_argument("anthropic: " + block_path + ".source.data is required");
                 }
-                if (src->find("url") || src->find("file_id")) {
+                if (src->find("url") || src->find("file_id") || src->find("content")) {
                     return invalid_argument("anthropic: " + block_path + ".source has conflicting source fields");
                 }
                 doc.media_type = mt->as_string();
@@ -481,7 +595,7 @@ StatusOr<std::pair<std::vector<ir::Block>, std::vector<ir::Loss>>> decode_conten
                 if (!u || !u->is_string() || u->as_string().empty()) {
                     return invalid_argument("anthropic: " + block_path + ".source.url is required");
                 }
-                if (src->find("media_type") || src->find("data") || src->find("file_id")) {
+                if (src->find("media_type") || src->find("data") || src->find("file_id") || src->find("content")) {
                     return invalid_argument("anthropic: " + block_path + ".source has conflicting source fields");
                 }
                 doc.url = u->as_string();
@@ -490,10 +604,40 @@ StatusOr<std::pair<std::vector<ir::Block>, std::vector<ir::Loss>>> decode_conten
                 if (!fid || !fid->is_string() || fid->as_string().empty()) {
                     return invalid_argument("anthropic: " + block_path + ".source.file_id is required");
                 }
-                if (src->find("media_type") || src->find("data") || src->find("url")) {
+                if (src->find("media_type") || src->find("data") || src->find("url") || src->find("content")) {
                     return invalid_argument("anthropic: " + block_path + ".source has conflicting source fields");
                 }
                 doc.file_id = fid->as_string();
+            } else if (stype == "text") {
+                const auto* mt = src->find("media_type");
+                if (!mt || !mt->is_string() || mt->as_string().empty()) {
+                    return invalid_argument("anthropic: " + block_path + ".source.media_type is required");
+                }
+                if (mt->as_string() != "text/plain") {
+                    return invalid_argument("anthropic: " + block_path + ".source.media_type must be text/plain");
+                }
+                const auto* dt = src->find("data");
+                if (!dt || !dt->is_string() || dt->as_string().empty()) {
+                    return invalid_argument("anthropic: " + block_path + ".source.data is required");
+                }
+                if (src->find("url") || src->find("file_id") || src->find("content")) {
+                    return invalid_argument("anthropic: " + block_path + ".source has conflicting source fields");
+                }
+                doc.media_type = mt->as_string();
+                doc.text = dt->as_string();
+            } else if (stype == "content") {
+                if (src->find("media_type") || src->find("data") || src->find("url") || src->find("file_id")) {
+                    return invalid_argument("anthropic: " + block_path + ".source has conflicting source fields");
+                }
+                const auto* body = src->find("content");
+                OXA_ASSIGN_OR_RETURN(auto decoded, decode_document_content(body, body != nullptr, block_path));
+                if (decoded.loss.has_value()) {
+                    losses.push_back(std::move(*decoded.loss));
+                    continue;
+                }
+                doc = std::move(decoded.doc);
+                losses.insert(losses.end(), std::make_move_iterator(decoded.extra.begin()),
+                              std::make_move_iterator(decoded.extra.end()));
             } else {
                 losses.push_back(make_ant_loss(
                     block_path, "type", ir::LOSS_UNSUPPORTED_SEMANTIC,
@@ -808,6 +952,128 @@ StatusOr<json::Value> encode_response_citations(const std::vector<ir::TextCitati
             path, "citations", ir::LOSS_UNSUPPORTED_SEMANTIC,
             "openai text annotations; the target face cannot preserve source locations and replay metadata"));
     }
+    return out;
+}
+
+struct EncodedDocument {
+    bool kept = false;
+    json::Value block = json::Value::object();
+    std::vector<ir::Loss> losses;
+};
+
+bool document_field_set(const std::optional<std::string>& value) {
+    return value.has_value() && !value->empty();
+}
+
+StatusOr<EncodedDocument> encode_document_block(const ir::DocumentBlock& doc, const std::string& path) {
+    const bool has_data = document_field_set(doc.data);
+    const bool has_url = document_field_set(doc.url);
+    const bool has_file = document_field_set(doc.file_id);
+    const bool has_text = document_field_set(doc.text);
+    const bool has_content_text = document_field_set(doc.content_text);
+    const bool has_content = !doc.content.empty();
+    const int source_count = (has_data ? 1 : 0) + (has_url ? 1 : 0) + (has_file ? 1 : 0) +
+                             (has_text ? 1 : 0) + (has_content_text ? 1 : 0) + (has_content ? 1 : 0);
+    EncodedDocument out;
+    auto fail = [&](std::string detail) {
+        out.losses.clear();
+        out.kept = false;
+        out.losses.push_back(make_ant_loss(path, "document", ir::LOSS_UNSUPPORTED_SEMANTIC, std::move(detail)));
+        return out;
+    };
+    if (source_count != 1) {
+        return fail("document must contain exactly one of data, url, file_id, text, content_text, or content");
+    }
+    const bool has_media = document_field_set(doc.media_type);
+    json::Value src = json::Value::object();
+    if (has_data) {
+        if (!has_media) return fail("base64 document data requires media_type");
+        src.set("type", json::Value::string("base64"));
+        src.set("media_type", json::Value::string(*doc.media_type));
+        src.set("data", json::Value::string(*doc.data));
+    } else if (has_url) {
+        if (has_media) return fail("url document must not carry media_type");
+        src.set("type", json::Value::string("url"));
+        src.set("url", json::Value::string(*doc.url));
+    } else if (has_file) {
+        if (has_media) return fail("file document must not carry media_type");
+        src.set("type", json::Value::string("file"));
+        src.set("file_id", json::Value::string(*doc.file_id));
+    } else if (has_text) {
+        if (!doc.media_type.has_value() || *doc.media_type != "text/plain") {
+            return fail("plain-text document requires media_type text/plain");
+        }
+        src.set("type", json::Value::string("text"));
+        src.set("media_type", json::Value::string(*doc.media_type));
+        src.set("data", json::Value::string(*doc.text));
+    } else if (has_content_text) {
+        if (has_media) return fail("content document must not carry media_type");
+        src.set("type", json::Value::string("content"));
+        src.set("content", json::Value::string(*doc.content_text));
+    } else {
+        if (has_media) return fail("content document must not carry media_type");
+        json::Value items = json::Value::array();
+        for (std::size_t i = 0; i < doc.content.size(); ++i) {
+            const auto& inner = doc.content[i].block;
+            const std::string item_path = path + ".content[" + std::to_string(i) + "]";
+            json::Value item = json::Value::object();
+            if (const auto* tb = std::get_if<ir::TextBlock>(&inner)) {
+                item.set("type", json::Value::string("text"));
+                item.set("text", json::Value::string(tb->text));
+                report_part_signature(out.losses, tb->signature, item_path);
+                for (auto& loss : ir::phase_omissions(item_path + ".phase", tb->phase)) {
+                    out.losses.push_back(std::move(loss));
+                }
+                if (tb->citations.has_value() && !tb->citations->empty()) {
+                    OXA_ASSIGN_OR_RETURN(json::Value cites,
+                                         encode_request_citations(*tb->citations, item_path + ".citations", out.losses));
+                    if (!cites.as_array().empty()) item.set("citations", std::move(cites));
+                }
+                if (auto cc = get_block_cache_control(tb->native)) item.set("cache_control", std::move(*cc));
+            } else if (const auto* img = std::get_if<ir::ImageBlock>(&inner)) {
+                const bool idata = document_field_set(img->data);
+                const bool iurl = document_field_set(img->url);
+                const bool imedia = document_field_set(img->media_type);
+                if (idata == iurl || (idata && !imedia) || (iurl && imedia)) {
+                    return fail("document content item must be a text or image block");
+                }
+                item.set("type", json::Value::string("image"));
+                json::Value isrc = json::Value::object();
+                if (idata) {
+                    isrc.set("type", json::Value::string("base64"));
+                    isrc.set("media_type", json::Value::string(*img->media_type));
+                    isrc.set("data", json::Value::string(*img->data));
+                } else {
+                    isrc.set("type", json::Value::string("url"));
+                    isrc.set("url", json::Value::string(*img->url));
+                }
+                item.set("source", std::move(isrc));
+                if (auto cc = get_block_cache_control(img->native)) item.set("cache_control", std::move(*cc));
+            } else {
+                return fail("document content item must be a text or image block");
+            }
+            items.push_back(std::move(item));
+        }
+        src.set("type", json::Value::string("content"));
+        src.set("content", std::move(items));
+    }
+    json::Value bw = json::Value::object();
+    bw.set("type", json::Value::string("document"));
+    bw.set("source", std::move(src));
+    for (const auto& n : doc.native) {
+        if (n.source != ir::NATIVE_SOURCE_ANTHROPIC) continue;
+        auto parsed = json::parse(n.value);
+        if (!parsed.ok()) continue;
+        if (n.kind == ir::NATIVE_KIND_DOCUMENT_TITLE && parsed->is_string()) {
+            bw.set("title", std::move(*parsed));
+        } else if (n.kind == ir::NATIVE_KIND_DOCUMENT_CONTEXT && parsed->is_string()) {
+            bw.set("context", std::move(*parsed));
+        } else if (n.kind == ir::NATIVE_KIND_DOCUMENT_CITATIONS && parsed->is_object()) {
+            bw.set("citations", std::move(*parsed));
+        }
+    }
+    out.kept = true;
+    out.block = std::move(bw);
     return out;
 }
 
@@ -1675,47 +1941,12 @@ static StatusOr<Conversion<json::Value>> encode_request_with_gate(
                         "type", ir::LOSS_UNSUPPORTED_SEMANTIC,
                         "audio input has no representation on the target face"));
                 } else if (const auto* doc = std::get_if<ir::DocumentBlock>(&b)) {
-                    const bool has_data = doc->data.has_value() && !doc->data->empty();
-                    const bool has_url = doc->url.has_value() && !doc->url->empty();
-                    const bool has_file = doc->file_id.has_value() && !doc->file_id->empty();
-                    const int source_count = (has_data ? 1 : 0) + (has_url ? 1 : 0) + (has_file ? 1 : 0);
-                    const bool invalid_source = source_count != 1 ||
-                        (has_data ? (!doc->media_type.has_value() || doc->media_type->empty())
-                                  : (doc->media_type.has_value() && !doc->media_type->empty()));
-                    if (invalid_source) {
-                        losses.push_back(make_ant_loss(
-                            "messages[" + std::to_string(i) + "].content[" + std::to_string(bi) + "]",
-                            "document", ir::LOSS_UNSUPPORTED_SEMANTIC,
-                            "document must have exactly one non-empty source; base64 requires media_type"));
-                        continue;
-                    }
-                    json::Value bw = json::Value::object();
-                    bw.set("type", json::Value::string("document"));
-                    json::Value src = json::Value::object();
-                    if (doc->data.has_value() && !doc->data->empty()) {
-                        src.set("type", json::Value::string("base64"));
-                        src.set("media_type", json::Value::string(doc->media_type.value_or("application/pdf")));
-                        src.set("data", json::Value::string(*doc->data));
-                    } else if (has_url) {
-                        src.set("type", json::Value::string("url"));
-                        src.set("url", json::Value::string(*doc->url));
-                    } else {
-                        src.set("type", json::Value::string("file"));
-                        src.set("file_id", json::Value::string(*doc->file_id));
-                    }
-                    bw.set("source", std::move(src));
-                    for (const auto& n : doc->native) {
-                        if (n.source != ir::NATIVE_SOURCE_ANTHROPIC) continue;
-                        auto parsed = json::parse(n.value);
-                        if (!parsed.ok()) continue;
-                        if (n.kind == ir::NATIVE_KIND_DOCUMENT_TITLE && parsed->is_string()) {
-                            bw.set("title", std::move(*parsed));
-                        } else if (n.kind == ir::NATIVE_KIND_DOCUMENT_CONTEXT && parsed->is_string()) {
-                            bw.set("context", std::move(*parsed));
-                        } else if (n.kind == ir::NATIVE_KIND_DOCUMENT_CITATIONS && parsed->is_object()) {
-                            bw.set("citations", std::move(*parsed));
-                        }
-                    }
+                    const std::string doc_path = "messages[" + std::to_string(i) + "].content[" + std::to_string(bi) + "]";
+                    OXA_ASSIGN_OR_RETURN(auto encoded, encode_document_block(*doc, doc_path));
+                    losses.insert(losses.end(), std::make_move_iterator(encoded.losses.begin()),
+                                  std::make_move_iterator(encoded.losses.end()));
+                    if (!encoded.kept) continue;
+                    json::Value bw = std::move(encoded.block);
                     if (auto cc = get_block_cache_control(doc->native)) {
                         bw.set("cache_control", std::move(*cc));
                     }
@@ -1864,47 +2095,12 @@ static StatusOr<Conversion<json::Value>> encode_request_with_gate(
                                 "type", ir::LOSS_UNSUPPORTED_SEMANTIC,
                                 "audio input has no representation on the target face"));
                         } else if (const auto* doc = std::get_if<ir::DocumentBlock>(&inner.block)) {
-                            const bool has_data = doc->data.has_value() && !doc->data->empty();
-                            const bool has_url = doc->url.has_value() && !doc->url->empty();
-                            const bool has_file = doc->file_id.has_value() && !doc->file_id->empty();
-                            const int source_count = (has_data ? 1 : 0) + (has_url ? 1 : 0) + (has_file ? 1 : 0);
-                            const bool invalid_source = source_count != 1 ||
-                                (has_data ? (!doc->media_type.has_value() || doc->media_type->empty())
-                                          : (doc->media_type.has_value() && !doc->media_type->empty()));
-                            if (invalid_source) {
-                                losses.push_back(make_ant_loss(
-                                    "messages[" + std::to_string(i) + "].content[" + std::to_string(bi) + "].content[" + std::to_string(ci) + "]",
-                                    "document", ir::LOSS_UNSUPPORTED_SEMANTIC,
-                                    "document must have exactly one non-empty source; base64 requires media_type"));
-                                continue;
-                            }
-                            json::Value ibw = json::Value::object();
-                            ibw.set("type", json::Value::string("document"));
-                            json::Value src = json::Value::object();
-                            if (doc->data.has_value() && !doc->data->empty()) {
-                                src.set("type", json::Value::string("base64"));
-                                src.set("media_type", json::Value::string(doc->media_type.value_or("application/pdf")));
-                                src.set("data", json::Value::string(*doc->data));
-                            } else if (has_url) {
-                                src.set("type", json::Value::string("url"));
-                                src.set("url", json::Value::string(*doc->url));
-                            } else {
-                                src.set("type", json::Value::string("file"));
-                                src.set("file_id", json::Value::string(*doc->file_id));
-                            }
-                            ibw.set("source", std::move(src));
-                            for (const auto& n : doc->native) {
-                                if (n.source != ir::NATIVE_SOURCE_ANTHROPIC) continue;
-                                auto parsed = json::parse(n.value);
-                                if (!parsed.ok()) continue;
-                                if (n.kind == ir::NATIVE_KIND_DOCUMENT_TITLE && parsed->is_string()) {
-                                    ibw.set("title", std::move(*parsed));
-                                } else if (n.kind == ir::NATIVE_KIND_DOCUMENT_CONTEXT && parsed->is_string()) {
-                                    ibw.set("context", std::move(*parsed));
-                                } else if (n.kind == ir::NATIVE_KIND_DOCUMENT_CITATIONS && parsed->is_object()) {
-                                    ibw.set("citations", std::move(*parsed));
-                                }
-                            }
+                            const std::string doc_path = "messages[" + std::to_string(i) + "].content[" + std::to_string(bi) + "].content[" + std::to_string(ci) + "]";
+                            OXA_ASSIGN_OR_RETURN(auto encoded, encode_document_block(*doc, doc_path));
+                            losses.insert(losses.end(), std::make_move_iterator(encoded.losses.begin()),
+                                          std::make_move_iterator(encoded.losses.end()));
+                            if (!encoded.kept) continue;
+                            json::Value ibw = std::move(encoded.block);
                             if (auto cc = get_block_cache_control(doc->native)) {
                                 ibw.set("cache_control", std::move(*cc));
                             }

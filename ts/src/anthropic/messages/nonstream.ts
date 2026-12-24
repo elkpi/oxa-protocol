@@ -1644,17 +1644,31 @@ function decodeContent(
       if (source.type === undefined || source.type === "") {
         fail(`${sourcePath}.type is required`);
       }
+      const contentPresent = source.content !== undefined;
       if (
         (source.type === "base64" &&
-          (source.url !== undefined || source.file_id !== undefined)) ||
+          (source.url !== undefined ||
+            source.file_id !== undefined ||
+            contentPresent)) ||
         (source.type === "url" &&
           (source.media_type !== undefined ||
             source.data !== undefined ||
-            source.file_id !== undefined)) ||
+            source.file_id !== undefined ||
+            contentPresent)) ||
         (source.type === "file" &&
           (source.media_type !== undefined ||
             source.data !== undefined ||
-            source.url !== undefined))
+            source.url !== undefined ||
+            contentPresent)) ||
+        (source.type === "text" &&
+          (source.url !== undefined ||
+            source.file_id !== undefined ||
+            contentPresent)) ||
+        (source.type === "content" &&
+          (source.media_type !== undefined ||
+            source.data !== undefined ||
+            source.url !== undefined ||
+            source.file_id !== undefined))
       ) {
         fail(`${sourcePath} has conflicting source fields`);
       }
@@ -1681,9 +1695,46 @@ function decodeContent(
             `${path}[${index}].source.file_id`,
           ),
         };
+      } else if (source.type === "text") {
+        if (source.media_type === undefined || source.media_type === "")
+          fail(`${sourcePath}.media_type is required`);
+        const mediaType = string(source.media_type, `${sourcePath}.media_type`);
+        if (mediaType !== "text/plain")
+          fail(`${sourcePath}.media_type must be text/plain`);
+        if (source.data === undefined || source.data === "")
+          fail(`${sourcePath}.data is required`);
+        doc = {
+          type: "document",
+          media_type: mediaType,
+          text: string(source.data, `${sourcePath}.data`),
+        };
+      } else if (source.type === "content") {
+        const decoded = decodeDocumentContent(
+          source.content,
+          contentPresent,
+          `${path}[${index}]`,
+          losses,
+        );
+        if (decoded === undefined) {
+          losses.length = lossesBeforeBlock;
+          losses.push({
+            path: `${path}[${index}]`,
+            field: "type",
+            reason: "unsupported-semantic",
+            detail:
+              "Anthropic document content source item has no IR equivalent",
+          });
+          continue;
+        }
+        doc = decoded;
       } else {
         losses.length = lossesBeforeBlock;
-        losses.push(loss(`${path}[${index}]`, "type", "unsupported-semantic"));
+        losses.push({
+          path: `${path}[${index}]`,
+          field: "type",
+          reason: "unsupported-semantic",
+          detail: `Anthropic document source type ${JSON.stringify(source.type)} has no IR equivalent`,
+        });
         continue;
       }
       const docNative: NativeAnnotation[] = [];
@@ -2167,12 +2218,13 @@ function encodeContent(
         losses.push(loss(`${path}[${index}]`, "type", "unsupported-semantic"));
         continue;
       }
-      const doc = encodeDocument(block as DocumentBlock);
-      if (doc === undefined)
-        losses.push(
-          loss(`${path}[${index}]`, "document", "unsupported-semantic"),
-        );
-      else output.push({ ...doc, ...(cc ? { cache_control: cc } : {}) });
+      const doc = encodeDocument(
+        block as DocumentBlock,
+        `${path}[${index}]`,
+        losses,
+      );
+      if (doc !== undefined)
+        output.push({ ...doc, ...(cc ? { cache_control: cc } : {}) });
     } else if (block.type === "tool_use") {
       if (block.signature !== undefined)
         losses.push(
@@ -2250,16 +2302,12 @@ function encodeContent(
             detail: "audio input has no representation on the target face",
           });
         } else if (nested.type === "document") {
-          const doc = encodeDocument(nested as DocumentBlock);
-          if (doc === undefined)
-            losses.push(
-              loss(
-                `${path}[${index}].content[${child}]`,
-                "document",
-                "unsupported-semantic",
-              ),
-            );
-          else
+          const doc = encodeDocument(
+            nested as DocumentBlock,
+            `${path}[${index}].content[${child}]`,
+            losses,
+          );
+          if (doc !== undefined)
             content.push({
               ...doc,
               ...(nestedCc ? { cache_control: nestedCc } : {}),
@@ -2402,6 +2450,148 @@ function encodeContent(
   return output;
 }
 
+function decodeDocumentContent(
+  raw: JsonValue | undefined,
+  present: boolean,
+  path: string,
+  losses: Loss[],
+): DocumentBlock | undefined {
+  if (!present) fail(`${path}.source.content is required`);
+  if (raw === null || (typeof raw !== "string" && !isJsonArray(raw)))
+    fail(`${path}.source.content must be a string or array`);
+  if (typeof raw === "string") {
+    if (raw === "") fail(`${path}.source.content is required`);
+    return { type: "document", content_text: raw };
+  }
+  if (raw.length === 0) fail(`${path}.source.content is required`);
+  const blocks: (TextBlock | ImageBlock)[] = [];
+  for (let i = 0; i < raw.length; i += 1) {
+    const item = raw[i];
+    const itemPath = `${path}.source.content[${i}]`;
+    if (
+      item === null ||
+      typeof item !== "object" ||
+      isJsonArray(item) ||
+      isJsonNumber(item)
+    )
+      return undefined;
+    if (item.type === "text") {
+      let cites: TextCitation[] | undefined;
+      if (item.citations !== undefined) {
+        cites = decodeAnthropicTextCitations(
+          item.citations,
+          `${itemPath}.citations`,
+          losses,
+          true,
+        );
+      }
+      const itemNative = attachBlockCacheControl(item, itemPath, losses);
+      blocks.push({
+        type: "text",
+        text: string(item.text, `${itemPath}.text`),
+        ...(cites && cites.length > 0 ? { citations: cites } : {}),
+        ...(itemNative ? { native: itemNative } : {}),
+      });
+    } else if (item.type === "image") {
+      const image = decodeDocumentContentImage(item.source, `${itemPath}.source`);
+      if (image === undefined) return undefined;
+      const itemNative = attachBlockCacheControl(item, itemPath, losses);
+      blocks.push(itemNative ? { ...image, native: itemNative } : image);
+    } else return undefined;
+  }
+  return { type: "document", content: blocks };
+}
+
+function decodeDocumentContentImage(
+  sourceValue: JsonValue | undefined,
+  path: string,
+): ImageBlock | undefined {
+  const source = object(sourceValue, path);
+  if (source.type !== undefined && typeof source.type !== "string")
+    fail(`${path}.type must be a string`);
+  if (source.type === "base64") {
+    const mediaType = string(source.media_type, `${path}.media_type`);
+    if (mediaType === "") fail(`${path}.media_type is required`);
+    const data = string(source.data, `${path}.data`);
+    if (data === "") fail(`${path}.data is required`);
+    return { type: "image", media_type: mediaType, data };
+  }
+  if (source.type === "url") {
+    const url = string(source.url, `${path}.url`);
+    if (url === "") fail(`${path}.url is required`);
+    return { type: "image", url };
+  }
+  return undefined;
+}
+
+function encodeDocumentContentItem(
+  block: Block,
+  path: string,
+  losses: Loss[],
+): JsonObject | undefined {
+  if (block.type === "text") {
+    if (block.signature !== undefined)
+      losses.push(loss(`${path}.signature`, "signature", "unmapped-field"));
+    losses.push(...phaseOmissions(`${path}.phase`, block.phase));
+    let rawCitations: JsonValue[] | undefined;
+    if (block.citations && block.citations.length > 0) {
+      const wireCites: JsonValue[] = [];
+      let hasOpenAI = false;
+      for (let cIdx = 0; cIdx < block.citations.length; cIdx += 1) {
+        const c = block.citations[cIdx]!;
+        if (c.source === "openai") {
+          hasOpenAI = true;
+          continue;
+        }
+        if (c.source !== "anthropic") {
+          throw new OxaError(
+            "invalid-input",
+            `unknown citation source: ${c.source}`,
+          );
+        }
+        validateCitationValue(c.value);
+        const parsed = parseJson(c.value) as JsonObject;
+        const mutable = { ...parsed };
+        if (mutable.file_id !== undefined && mutable.file_id !== null) {
+          losses.push({
+            path: `${path}.citations[${cIdx}].file_id`,
+            field: "file_id",
+            reason: "unmapped-field",
+            detail:
+              "response citation file_id has no request-side representation",
+          });
+        }
+        delete (mutable as Record<string, JsonValue>).file_id;
+        wireCites.push(mutable);
+      }
+      if (hasOpenAI) {
+        losses.push({
+          path: `${path}.citations`,
+          field: "citations",
+          reason: "unsupported-semantic",
+          detail:
+            "openai text annotations; the target face cannot preserve source locations and replay metadata",
+        });
+      }
+      if (wireCites.length > 0) rawCitations = wireCites;
+    }
+    const cc = getBlockCacheControl(block);
+    return {
+      type: "text",
+      text: block.text,
+      ...(rawCitations && rawCitations.length > 0
+        ? { citations: rawCitations }
+        : {}),
+      ...(cc ? { cache_control: cc } : {}),
+    };
+  }
+  if (block.type !== "image") return undefined;
+  const image = encodeImage(block);
+  if (image === undefined) return undefined;
+  const cc = getBlockCacheControl(block);
+  return cc ? { ...image, cache_control: cc } : image;
+}
+
 function encodeImage(image: ImageBlock): JsonObject | undefined {
   if (image.data !== undefined && image.url !== undefined) return undefined;
   if (image.data !== undefined && image.media_type !== undefined)
@@ -2421,25 +2611,122 @@ function encodeImage(image: ImageBlock): JsonObject | undefined {
   return undefined;
 }
 
-function encodeDocument(doc: DocumentBlock): JsonObject | undefined {
+function encodeDocument(
+  doc: DocumentBlock,
+  path: string,
+  losses: Loss[],
+): JsonObject | undefined {
   let source: JsonObject;
   const hasData = typeof doc.data === "string" && doc.data.length > 0;
   const hasUrl = typeof doc.url === "string" && doc.url.length > 0;
   const hasFile = typeof doc.file_id === "string" && doc.file_id.length > 0;
-  const sourceCount = (hasData ? 1 : 0) + (hasUrl ? 1 : 0) + (hasFile ? 1 : 0);
-  if (sourceCount !== 1) return undefined;
+  const hasText = typeof doc.text === "string" && doc.text.length > 0;
+  const hasContentText =
+    typeof doc.content_text === "string" && doc.content_text.length > 0;
+  const hasContent = doc.content !== undefined && doc.content.length > 0;
+  const sourceCount =
+    (hasData ? 1 : 0) +
+    (hasUrl ? 1 : 0) +
+    (hasFile ? 1 : 0) +
+    (hasText ? 1 : 0) +
+    (hasContentText ? 1 : 0) +
+    (hasContent ? 1 : 0);
+  if (sourceCount !== 1) {
+    losses.push({
+      path,
+      field: "document",
+      reason: "unsupported-semantic",
+      detail:
+        "document must contain exactly one of data, url, file_id, text, content_text, or content",
+    });
+    return undefined;
+  }
   if (hasData) {
-    if (typeof doc.media_type !== "string" || doc.media_type.length === 0)
+    if (typeof doc.media_type !== "string" || doc.media_type.length === 0) {
+      losses.push({
+        path,
+        field: "document",
+        reason: "unsupported-semantic",
+        detail: "base64 document data requires media_type",
+      });
       return undefined;
+    }
     source = { type: "base64", media_type: doc.media_type, data: doc.data };
   } else if (hasUrl) {
-    if (doc.media_type !== undefined && doc.media_type.length > 0)
+    if (doc.media_type !== undefined && doc.media_type.length > 0) {
+      losses.push({
+        path,
+        field: "document",
+        reason: "unsupported-semantic",
+        detail: "url document must not carry media_type",
+      });
       return undefined;
+    }
     source = { type: "url", url: doc.url };
-  } else {
-    if (doc.media_type !== undefined && doc.media_type.length > 0)
+  } else if (hasFile) {
+    if (doc.media_type !== undefined && doc.media_type.length > 0) {
+      losses.push({
+        path,
+        field: "document",
+        reason: "unsupported-semantic",
+        detail: "file document must not carry media_type",
+      });
       return undefined;
+    }
     source = { type: "file", file_id: doc.file_id as string };
+  } else if (hasText) {
+    if (doc.media_type !== "text/plain") {
+      losses.push({
+        path,
+        field: "document",
+        reason: "unsupported-semantic",
+        detail: "plain-text document requires media_type text/plain",
+      });
+      return undefined;
+    }
+    source = { type: "text", media_type: doc.media_type, data: doc.text };
+  } else if (hasContentText) {
+    if (doc.media_type !== undefined && doc.media_type.length > 0) {
+      losses.push({
+        path,
+        field: "document",
+        reason: "unsupported-semantic",
+        detail: "content document must not carry media_type",
+      });
+      return undefined;
+    }
+    source = { type: "content", content: doc.content_text };
+  } else {
+    if (doc.media_type !== undefined && doc.media_type.length > 0) {
+      losses.push({
+        path,
+        field: "document",
+        reason: "unsupported-semantic",
+        detail: "content document must not carry media_type",
+      });
+      return undefined;
+    }
+    const items: JsonValue[] = [];
+    const itemLosses: Loss[] = [];
+    for (let i = 0; i < doc.content!.length; i += 1) {
+      const item = encodeDocumentContentItem(
+        doc.content![i]!,
+        `${path}.content[${i}]`,
+        itemLosses,
+      );
+      if (item === undefined) {
+        losses.push({
+          path,
+          field: "document",
+          reason: "unsupported-semantic",
+          detail: "document content item must be a text or image block",
+        });
+        return undefined;
+      }
+      items.push(item);
+    }
+    losses.push(...itemLosses);
+    source = { type: "content", content: items };
   }
   let out: JsonObject = { type: "document", source };
   for (const n of doc.native ?? []) {

@@ -17,7 +17,9 @@ from oxa.anthropic.messages.constants import (
     BLOCK_TYPE_TOOL_REFERENCE,
     BLOCK_TYPE_TOOL_USE,
     SOURCE_TYPE_BASE64,
+    SOURCE_TYPE_CONTENT,
     SOURCE_TYPE_FILE,
+    SOURCE_TYPE_TEXT,
     SOURCE_TYPE_URL,
     TOOL_CHOICE_TYPE_ANY,
     TOOL_CHOICE_TYPE_AUTO,
@@ -334,6 +336,46 @@ def extract_tool_input_raw(raw_text, path: str) -> str | None:
     return raw_field(raw_text, path)
 
 
+def _document_content_item_loss(path: str) -> Loss:
+    return loss(
+        path,
+        "type",
+        LOSS_UNSUPPORTED_SEMANTIC,
+        "Anthropic document content source item has no IR equivalent",
+    )
+
+
+def _decode_document_content(
+    source: dict[str, Any],
+    path: str,
+    raw_text: str,
+    is_request: bool,
+) -> tuple[DocumentBlock | None, Loss | None, list[Loss]]:
+    if "content" not in source:
+        raise ValueError(f"anthropic: {path}.source.content is required")
+    content = source["content"]
+    if content is None or not isinstance(content, (str, list)):
+        raise ValueError(f"anthropic: {path}.source.content must be a string or array")
+    if content == "" or content == []:
+        raise ValueError(f"anthropic: {path}.source.content is required")
+    if isinstance(content, str):
+        return DocumentBlock(content_text=content), None, []
+    blocks: list[Block] = []
+    extra: list[Loss] = []
+    for index, item in enumerate(content):
+        item_path = f"{path}.source.content[{index}]"
+        if not isinstance(item, dict) or item.get("type") not in (BLOCK_TYPE_TEXT, BLOCK_TYPE_IMAGE):
+            return None, _document_content_item_loss(path), []
+        decoded, item_losses, ok = decode_block(
+            item, item_path, raw_text, is_request=is_request
+        )
+        if not ok or not decoded:
+            return None, _document_content_item_loss(path), []
+        extra.extend(item_losses)
+        blocks.append(decoded[0])
+    return DocumentBlock(content=tuple(blocks)), None, extra
+
+
 def decode_block(
     wire: dict[str, Any],
     path: str,
@@ -434,23 +476,45 @@ def decode_block(
                 raise ValueError(f"anthropic: {path}.source.media_type is required")
             if not isinstance(data, str) or not data:
                 raise ValueError(f"anthropic: {path}.source.data is required")
-            if "url" in source or "file_id" in source:
+            if "url" in source or "file_id" in source or "content" in source:
                 raise ValueError(f"anthropic: {path}.source has conflicting source fields")
             block = DocumentBlock(media_type=media_type, data=data)
         elif src_kind == SOURCE_TYPE_URL:
             url = source.get("url", "")
             if not isinstance(url, str) or not url:
                 raise ValueError(f"anthropic: {path}.source.url is required")
-            if "media_type" in source or "data" in source or "file_id" in source:
+            if "media_type" in source or "data" in source or "file_id" in source or "content" in source:
                 raise ValueError(f"anthropic: {path}.source has conflicting source fields")
             block = DocumentBlock(url=url)
         elif src_kind == SOURCE_TYPE_FILE:
             file_id = source.get("file_id", "")
             if not isinstance(file_id, str) or not file_id:
                 raise ValueError(f"anthropic: {path}.source.file_id is required")
-            if "media_type" in source or "data" in source or "url" in source:
+            if "media_type" in source or "data" in source or "url" in source or "content" in source:
                 raise ValueError(f"anthropic: {path}.source has conflicting source fields")
             block = DocumentBlock(file_id=file_id)
+        elif src_kind == SOURCE_TYPE_TEXT:
+            media_type = source.get("media_type", "")
+            data = source.get("data", "")
+            if not isinstance(media_type, str) or not media_type:
+                raise ValueError(f"anthropic: {path}.source.media_type is required")
+            if media_type != "text/plain":
+                raise ValueError(f"anthropic: {path}.source.media_type must be text/plain")
+            if not isinstance(data, str) or not data:
+                raise ValueError(f"anthropic: {path}.source.data is required")
+            if "url" in source or "file_id" in source or "content" in source:
+                raise ValueError(f"anthropic: {path}.source has conflicting source fields")
+            block = DocumentBlock(media_type=media_type, text=data)
+        elif src_kind == SOURCE_TYPE_CONTENT:
+            if "media_type" in source or "data" in source or "url" in source or "file_id" in source:
+                raise ValueError(f"anthropic: {path}.source has conflicting source fields")
+            content_block, content_loss, content_extra = _decode_document_content(
+                source, path, raw_text, is_request
+            )
+            if content_loss is not None:
+                return [], [content_loss], False
+            losses.extend(content_extra)
+            block = content_block
         else:
             losses.append(
                 loss(

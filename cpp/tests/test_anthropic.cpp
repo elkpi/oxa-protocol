@@ -113,6 +113,24 @@ int main() {
     auto conflicting_document = oxa::anthropic::messages::decode_request(
         R"({"model":"m","max_tokens":1,"messages":[{"role":"user","content":[{"type":"document","source":{"type":"base64","media_type":"application/pdf","data":"YQ==","url":""}}]}]})");
     CHECK(!conflicting_document.ok());
+    {
+        const std::pair<const char*, const char*> cases[] = {
+            {R"({"model":"m","max_tokens":1,"messages":[{"role":"user","content":[{"type":"document","source":{"type":"text","media_type":"text/plain"}}]}]})", "source.data is required"},
+            {R"({"model":"m","max_tokens":1,"messages":[{"role":"user","content":[{"type":"document","source":{"type":"text","media_type":"text/plain","data":""}}]}]})", "source.data is required"},
+            {R"({"model":"m","max_tokens":1,"messages":[{"role":"user","content":[{"type":"document","source":{"type":"text","media_type":"text/html","data":"x"}}]}]})", "source.media_type must be text/plain"},
+            {R"({"model":"m","max_tokens":1,"messages":[{"role":"user","content":[{"type":"document","source":{"type":"text","media_type":"text/plain","data":"x","file_id":"f"}}]}]})", "conflicting source fields"},
+            {R"({"model":"m","max_tokens":1,"messages":[{"role":"user","content":[{"type":"document","source":{"type":"content"}}]}]})", "source.content is required"},
+            {R"({"model":"m","max_tokens":1,"messages":[{"role":"user","content":[{"type":"document","source":{"type":"content","content":""}}]}]})", "source.content is required"},
+            {R"({"model":"m","max_tokens":1,"messages":[{"role":"user","content":[{"type":"document","source":{"type":"content","content":[]}}]}]})", "source.content is required"},
+            {R"({"model":"m","max_tokens":1,"messages":[{"role":"user","content":[{"type":"document","source":{"type":"content","content":null}}]}]})", "source.content must be a string or array"},
+            {R"({"model":"m","max_tokens":1,"messages":[{"role":"user","content":[{"type":"document","source":{"type":"content","content":"x","url":"https://example.com/a"}}]}]})", "conflicting source fields"},
+        };
+        for (const auto& [raw, want] : cases) {
+            auto decoded = oxa::anthropic::messages::decode_request(std::string_view(raw));
+            CHECK(!decoded.ok());
+            if (!decoded.ok()) CHECK(decoded.status().to_string().find(want) != std::string::npos);
+        }
+    }
 
     {
         // An IR document with an empty url alongside file_id renders the file source.
@@ -171,7 +189,7 @@ int main() {
         }
     }
     CHECK(rep_res->failures.empty());
-    CHECK(rep_res->executed == 156);
+    CHECK(rep_res->executed == 163);
 
     // Test non-positive budget rejection in enabled thinking
     {

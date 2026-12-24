@@ -233,18 +233,22 @@ type ToolUseBlock struct {
 	Signature string
 }
 
-// DocumentBlock is a document input (since 2.4.8, request-side only):
-// exactly one of Data / URL / FileID identifies the source form. Data
-// carries base64 bytes with MediaType (INV-1: never decoded or
-// transformed); URL is a document URL; FileID is a provider Files-API
-// reference. Document-level provider metadata (title, context,
-// citations) travels as NativeAnnotations per spec/15 §3.5.
+// DocumentBlock is a document input (since 2.4.8, request-side only).
+// Exactly one source form is set: Data (base64, with MediaType; INV-1),
+// URL, FileID, Text (plain text, MediaType "text/plain"; since 4.4.0),
+// ContentText (content-source string; since 4.4.0), or Content
+// (content-source text/image blocks; since 4.4.0). Text is not base64
+// and MUST NOT be stored in Data. Document-level provider metadata
+// (title, context, citations) travels as NativeAnnotations per spec/15 §3.5.
 type DocumentBlock struct {
-	MediaType string
-	Data      string
-	URL       string
-	FileID    string
-	Native    []NativeAnnotation
+	MediaType   string
+	Data        string
+	URL         string
+	FileID      string
+	Text        string
+	ContentText string
+	Content     []Block
+	Native      []NativeAnnotation
 }
 
 // ToolResultBlock is the outcome of a tool invocation, supplied by the caller.

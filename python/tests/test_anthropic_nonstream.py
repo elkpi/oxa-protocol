@@ -23,6 +23,31 @@ from oxa.ir import (
 )
 
 
+class DocumentTextAndContentSourceValidationTest(unittest.TestCase):
+    def test_structural_errors(self) -> None:
+        cases = (
+            ("text missing data", {"type": "text", "media_type": "text/plain"}, "source.data is required"),
+            ("text empty data", {"type": "text", "media_type": "text/plain", "data": ""}, "source.data is required"),
+            ("text wrong media type", {"type": "text", "media_type": "text/html", "data": "x"}, "source.media_type must be text/plain"),
+            ("text mixed file id", {"type": "text", "media_type": "text/plain", "data": "x", "file_id": "f"}, "conflicting source fields"),
+            ("content missing", {"type": "content"}, "source.content is required"),
+            ("content empty string", {"type": "content", "content": ""}, "source.content is required"),
+            ("content empty array", {"type": "content", "content": []}, "source.content is required"),
+            ("content null", {"type": "content", "content": None}, "source.content must be a string or array"),
+            ("content mixed url", {"type": "content", "content": "x", "url": "https://example.com/a"}, "conflicting source fields"),
+        )
+        for name, source, want in cases:
+            with self.subTest(name=name):
+                wire = {
+                    "model": "m",
+                    "max_tokens": 1,
+                    "messages": [{"role": "user", "content": [{"type": "document", "source": source}]}],
+                }
+                with self.assertRaises(ValueError) as caught:
+                    decode_request(wire)
+                self.assertIn(want, str(caught.exception))
+
+
 class AnthropicNonstreamTest(unittest.TestCase):
     def test_max_tokens_must_be_positive(self) -> None:
         wire = {

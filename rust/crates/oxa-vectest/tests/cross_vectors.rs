@@ -337,8 +337,8 @@ fn nonstream_cross_vectors() {
         host: std::cell::Cell::new(false),
     };
 
-    assert_cross(&anthropic, &chatcompletions, 26);
-    assert_cross(&anthropic, &responses, 24);
+    assert_cross(&anthropic, &chatcompletions, 27);
+    assert_cross(&anthropic, &responses, 25);
     assert_cross(&anthropic, &anthropic, 14);
     assert_cross(&chatcompletions, &anthropic, 17);
     assert_cross(&chatcompletions, &responses, 14);

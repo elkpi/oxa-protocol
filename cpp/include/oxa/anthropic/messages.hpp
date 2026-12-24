@@ -32,6 +32,8 @@ inline constexpr std::string_view BLOCK_TYPE_WEB_SEARCH_TOOL_RESULT = "web_searc
 inline constexpr std::string_view SOURCE_TYPE_BASE64 = "base64";
 inline constexpr std::string_view SOURCE_TYPE_URL = "url";
 inline constexpr std::string_view SOURCE_TYPE_FILE = "file";
+inline constexpr std::string_view SOURCE_TYPE_TEXT = "text";
+inline constexpr std::string_view SOURCE_TYPE_CONTENT = "content";
 
 inline constexpr std::string_view TOOL_CHOICE_TYPE_AUTO = "auto";
 inline constexpr std::string_view TOOL_CHOICE_TYPE_ANY = "any";

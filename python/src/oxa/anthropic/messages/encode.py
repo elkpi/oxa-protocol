@@ -21,7 +21,9 @@ from oxa.anthropic.messages.constants import (
     ROLE_ASSISTANT,
     ROLE_USER,
     SOURCE_TYPE_BASE64,
+    SOURCE_TYPE_CONTENT,
     SOURCE_TYPE_FILE,
+    SOURCE_TYPE_TEXT,
     SOURCE_TYPE_URL,
     STOP_REASON_END_TURN,
     STOP_REASON_MAX_TOKENS,
@@ -761,9 +763,7 @@ def encode_request_block(
             )
         ], False
     elif isinstance(block, DocumentBlock):
-        encoded, doc_losses, mapped = encode_document_block(
-            block.media_type, block.data, block.url, block.file_id, path, block.native
-        )
+        encoded, doc_losses, mapped = encode_document_block(block, path)
         losses.extend(doc_losses)
         if not mapped:
             return None, losses, False
@@ -919,94 +919,143 @@ def input_from_ir_string(input_str: str, path: str) -> dict[str, Any]:
         raise ValueError(f"anthropic: {path}.input is not valid JSON") from exc
 
 
-def encode_document_block(
-    media_type: str | None,
-    data: str | None,
-    url: str | None,
-    file_id: str | None,
-    path: str,
-    native: tuple[Any, ...] = (),
+def _invalid_document(path: str, detail: str) -> tuple[None, list[Loss], bool]:
+    return None, [loss(path, "document", LOSS_UNSUPPORTED_SEMANTIC, detail)], False
+
+
+def _encode_document_content_item(
+    block: Block, path: str
 ) -> tuple[dict[str, Any] | None, list[Loss], bool]:
-    has_data = bool(data)
-    has_url = bool(url)
-    has_file = bool(file_id)
-    if (has_data + has_url + has_file) != 1:
-        return (
-            None,
-            [
+    if isinstance(block, TextBlock):
+        losses: list[Loss] = []
+        if block.signature:
+            losses.append(
                 loss(
-                    path,
-                    "document",
-                    LOSS_UNSUPPORTED_SEMANTIC,
-                    "document must contain exactly one of data, url, or file_id",
+                    f"{path}.signature",
+                    "signature",
+                    LOSS_UNMAPPED_FIELD,
+                    "Anthropic carries no signature field on text or tool_use blocks",
                 )
-            ],
-            False,
-        )
-    if has_data:
-        if not media_type:
-            return (
-                None,
-                [
-                    loss(
-                        path,
-                        "document",
-                        LOSS_UNSUPPORTED_SEMANTIC,
-                        "base64 document data requires media_type",
-                    )
-                ],
-                False,
             )
+        losses.extend(phase_omissions(f"{path}.phase", block.phase))
+        encoded: dict[str, Any] = {"type": BLOCK_TYPE_TEXT, "text": block.text}
+        if block.citations:
+            has_openai = any(c.source == "openai" for c in block.citations)
+            if has_openai:
+                losses.append(
+                    loss(
+                        f"{path}.citations",
+                        "citations",
+                        LOSS_UNSUPPORTED_SEMANTIC,
+                        "openai text annotations; the target face cannot preserve source locations and replay metadata",
+                    )
+                )
+            raw_cites = []
+            for c_idx, c in enumerate(block.citations):
+                if c.source == "openai":
+                    continue
+                if c.source != "anthropic":
+                    raise ValueError(f"anthropic: unknown citation source {c.source!r}")
+                validate_citation_value(c.value)
+                c_obj = json.loads(c.value)
+                if c_obj.get("file_id") is not None:
+                    losses.append(
+                        loss(
+                            f"{path}.citations[{c_idx}].file_id",
+                            "file_id",
+                            LOSS_UNMAPPED_FIELD,
+                            "response citation file_id has no request-side representation",
+                        )
+                    )
+                c_obj.pop("file_id", None)
+                raw_cites.append(c_obj)
+            if raw_cites:
+                encoded["citations"] = raw_cites
+        cc = get_block_cache_control(block.native)
+        if cc is not None:
+            encoded["cache_control"] = cc
+        return encoded, losses, True
+    if isinstance(block, ImageBlock):
+        return encode_image_block(block.media_type, block.data, block.url, path, block.native)
+    return None, [], False
+
+
+def encode_document_block(
+    block: DocumentBlock,
+    path: str,
+) -> tuple[dict[str, Any] | None, list[Loss], bool]:
+    has_data = bool(block.data)
+    has_url = bool(block.url)
+    has_file = bool(block.file_id)
+    has_text = bool(block.text)
+    has_content_text = bool(block.content_text)
+    has_content = bool(block.content)
+    if (has_data + has_url + has_file + has_text + has_content_text + has_content) != 1:
+        return _invalid_document(
+            path,
+            "document must contain exactly one of data, url, file_id, text, content_text, or content",
+        )
+    losses: list[Loss] = []
+    if has_data:
+        if not block.media_type:
+            return _invalid_document(path, "base64 document data requires media_type")
         encoded: dict[str, Any] = {
             "type": BLOCK_TYPE_DOCUMENT,
             "source": {
                 "type": SOURCE_TYPE_BASE64,
-                "media_type": media_type,
-                "data": data,
+                "media_type": block.media_type,
+                "data": block.data,
             },
         }
     elif has_url:
-        if media_type:
-            return (
-                None,
-                [
-                    loss(
-                        path,
-                        "document",
-                        LOSS_UNSUPPORTED_SEMANTIC,
-                        "url document must not carry media_type",
-                    )
-                ],
-                False,
-            )
+        if block.media_type:
+            return _invalid_document(path, "url document must not carry media_type")
+        encoded = {
+            "type": BLOCK_TYPE_DOCUMENT,
+            "source": {"type": SOURCE_TYPE_URL, "url": block.url},
+        }
+    elif has_file:
+        if block.media_type:
+            return _invalid_document(path, "file document must not carry media_type")
+        encoded = {
+            "type": BLOCK_TYPE_DOCUMENT,
+            "source": {"type": SOURCE_TYPE_FILE, "file_id": block.file_id},
+        }
+    elif has_text:
+        if block.media_type != "text/plain":
+            return _invalid_document(path, "plain-text document requires media_type text/plain")
         encoded = {
             "type": BLOCK_TYPE_DOCUMENT,
             "source": {
-                "type": SOURCE_TYPE_URL,
-                "url": url,
+                "type": SOURCE_TYPE_TEXT,
+                "media_type": block.media_type,
+                "data": block.text,
             },
+        }
+    elif has_content_text:
+        if block.media_type:
+            return _invalid_document(path, "content document must not carry media_type")
+        encoded = {
+            "type": BLOCK_TYPE_DOCUMENT,
+            "source": {"type": SOURCE_TYPE_CONTENT, "content": block.content_text},
         }
     else:
-        if media_type:
-            return (
-                None,
-                [
-                    loss(
-                        path,
-                        "document",
-                        LOSS_UNSUPPORTED_SEMANTIC,
-                        "file document must not carry media_type",
-                    )
-                ],
-                False,
+        if block.media_type:
+            return _invalid_document(path, "content document must not carry media_type")
+        items: list[dict[str, Any]] = []
+        for index, item in enumerate(block.content):
+            item_wire, item_losses, ok = _encode_document_content_item(
+                item, f"{path}.content[{index}]"
             )
+            if not ok or item_wire is None:
+                return _invalid_document(path, "document content item must be a text or image block")
+            items.append(item_wire)
+            losses.extend(item_losses)
         encoded = {
             "type": BLOCK_TYPE_DOCUMENT,
-            "source": {
-                "type": SOURCE_TYPE_FILE,
-                "file_id": file_id,
-            },
+            "source": {"type": SOURCE_TYPE_CONTENT, "content": items},
         }
+    native = block.native
 
     for n in native:
         if n.source != NATIVE_SOURCE_ANTHROPIC:
@@ -1026,7 +1075,7 @@ def encode_document_block(
     if cc is not None:
         encoded["cache_control"] = cc
 
-    return encoded, [], True
+    return encoded, losses, True
 
 
 def encode_image_block(
@@ -1153,9 +1202,7 @@ def encode_tool_result_block(
                 )
             )
         elif isinstance(inner, DocumentBlock):
-            doc_wire, doc_losses, mapped = encode_document_block(
-                inner.media_type, inner.data, inner.url, inner.file_id, content_path, inner.native
-            )
+            doc_wire, doc_losses, mapped = encode_document_block(inner, content_path)
             if mapped and doc_wire is not None:
                 wire_content.append(doc_wire)
             losses.extend(doc_losses)

@@ -2655,6 +2655,9 @@ StatusOr<Conversion<json::Value>> encode_request(const ir::Request& req,
             std::vector<const ir::Block*> normal;
             std::optional<std::size_t> first_normal;
             std::optional<std::size_t> last_result;
+            // A dropped document still counts as other content, so a sibling
+            // text block stays a parts array instead of a string (N-R-19).
+            bool dropped_document = false;
 
             for (std::size_t bi = 0; bi < m.content.size(); ++bi) {
                 const auto& b = m.content[bi];
@@ -2670,12 +2673,23 @@ StatusOr<Conversion<json::Value>> encode_request(const ir::Request& req,
                     if (doc->file_id.has_value() && !doc->file_id->empty()) s_count++;
                     if (doc->url.has_value() && !doc->url->empty()) s_count++;
                     if (doc->data.has_value() && !doc->data->empty()) s_count++;
-                    if (s_count == 0) {
+                    const bool alt_source = (doc->text.has_value() && !doc->text->empty()) ||
+                        (doc->content_text.has_value() && !doc->content_text->empty()) || !doc->content.empty();
+                    if (alt_source) {
+                        dropped_document = true;
+                        losses.push_back(make_resp_loss(
+                            "messages[" + std::to_string(i) + "].content[" + std::to_string(bi) + "]",
+                            "content", ir::LOSS_UNSUPPORTED_SEMANTIC,
+                            s_count > 0 ? "IR DocumentBlock carries conflicting file sources"
+                                        : "IR DocumentBlock carries no supported file source"));
+                    } else if (s_count == 0) {
+                        dropped_document = true;
                         losses.push_back(make_resp_loss(
                             "messages[" + std::to_string(i) + "].content[" + std::to_string(bi) + "]",
                             "content", ir::LOSS_UNSUPPORTED_SEMANTIC,
                             "IR DocumentBlock carries no supported file source"));
                     } else if (s_count > 1) {
+                        dropped_document = true;
                         losses.push_back(make_resp_loss(
                             "messages[" + std::to_string(i) + "].content[" + std::to_string(bi) + "]",
                             "content", ir::LOSS_UNSUPPORTED_SEMANTIC,
@@ -2859,7 +2873,7 @@ StatusOr<Conversion<json::Value>> encode_request(const ir::Request& req,
                         break;
                     }
                 }
-                if (!has_pcb && normal.size() == 1 && std::holds_alternative<ir::TextBlock>(*normal[0])) {
+                if (!dropped_document && !has_pcb && normal.size() == 1 && std::holds_alternative<ir::TextBlock>(*normal[0])) {
                     const auto& tb = std::get<ir::TextBlock>(*normal[0]);
                     mi.set("content", json::Value::string(tb.text));
                 } else {
@@ -2909,7 +2923,7 @@ StatusOr<Conversion<json::Value>> encode_request(const ir::Request& req,
                             parts.push_back(std::move(part));
                         }
                     }
-                    if (parts.as_array().size() == 1) {
+                    if (!dropped_document && parts.as_array().size() == 1) {
                         const auto* only = parts.as_array()[0].find("type");
                         if (only != nullptr && only->is_string() && only->as_string() == "input_text" &&
                             parts.as_array()[0].find("prompt_cache_breakpoint") == nullptr) {

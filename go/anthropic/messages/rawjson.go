@@ -430,8 +430,15 @@ func documentSourceSchema(seen map[reflect.Type]*rawJSONSchema) *rawJSONSchema {
 	schema.variant = func(node *rawJSONNode) *rawJSONSchema {
 		kind, _ := rawJSONStringField(node, "type")
 		switch kind {
-		case SourceTypeBase64, SourceTypeURL, SourceTypeFile:
-			return rawObjectSchema(t, []string{"type", "media_type", "data", "url", "file_id"}, nil, seen)
+		case SourceTypeBase64, SourceTypeURL, SourceTypeFile, SourceTypeText, SourceTypeContent:
+			return rawObjectSchema(t, []string{"type", "media_type", "data", "url", "file_id", "content"}, map[string]*rawJSONSchema{
+				"content": {variant: func(content *rawJSONNode) *rawJSONSchema {
+					if content != nil && content.kind == '[' {
+						return &rawJSONSchema{items: schemaForRawTypeSeen(reflect.TypeOf(BlockWire{}), seen)}
+					}
+					return nil
+				}},
+			}, seen)
 		default:
 			return nil
 		}

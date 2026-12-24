@@ -471,13 +471,14 @@ func decodeBlock(w BlockWire, path string, customCallIDs map[string]bool, declar
 				Detail: fmt.Sprintf("Anthropic block type %q has no IR equivalent", w.Type),
 			}}, false, nil
 		}
-		doc, docLoss, err := decodeDocument(w, path)
+		doc, docLoss, docExtra, err := decodeDocument(w, path)
 		if err != nil {
 			return nil, nil, false, err
 		}
 		if docLoss != nil {
 			return nil, []ir.Loss{*docLoss}, false, nil
 		}
+		losses = append(losses, docExtra...)
 		block = doc
 	case BlockTypeToolUse:
 		if w.ID == "" {
@@ -663,54 +664,79 @@ func decodeImage(source *SourceWire, path string) (ir.ImageBlock, *ir.Loss, erro
 // bytes are preserved verbatim (INV-1). title/context/citations travel as
 // native annotations with zero decode loss; block-level cache_control is
 // attached by the caller like any other block.
-func decodeDocument(w BlockWire, path string) (ir.DocumentBlock, *ir.Loss, error) {
+func decodeDocument(w BlockWire, path string) (ir.DocumentBlock, *ir.Loss, []ir.Loss, error) {
 	if w.Source == nil {
-		return ir.DocumentBlock{}, nil, fmt.Errorf("anthropic: %s.source is required", path)
+		return ir.DocumentBlock{}, nil, nil, fmt.Errorf("anthropic: %s.source is required", path)
 	}
 	if w.Source.Type == "" {
-		return ir.DocumentBlock{}, nil, fmt.Errorf("anthropic: %s.source.type is required", path)
+		return ir.DocumentBlock{}, nil, nil, fmt.Errorf("anthropic: %s.source.type is required", path)
 	}
 	var doc ir.DocumentBlock
+	var extra []ir.Loss
 	switch w.Source.Type {
 	case SourceTypeBase64:
 		if w.Source.MediaType == "" {
-			return ir.DocumentBlock{}, nil, fmt.Errorf("anthropic: %s.source.media_type is required", path)
+			return ir.DocumentBlock{}, nil, nil, fmt.Errorf("anthropic: %s.source.media_type is required", path)
 		}
 		if w.Source.Data == "" {
-			return ir.DocumentBlock{}, nil, fmt.Errorf("anthropic: %s.source.data is required", path)
+			return ir.DocumentBlock{}, nil, nil, fmt.Errorf("anthropic: %s.source.data is required", path)
 		}
-		if w.Source.has("url", w.Source.URL) || w.Source.has("file_id", w.Source.FileID) {
-			return ir.DocumentBlock{}, nil, fmt.Errorf("anthropic: %s.source has conflicting source fields", path)
+		if w.Source.has("url", w.Source.URL) || w.Source.has("file_id", w.Source.FileID) || w.Source.hasContent() {
+			return ir.DocumentBlock{}, nil, nil, fmt.Errorf("anthropic: %s.source has conflicting source fields", path)
 		}
 		doc = ir.DocumentBlock{MediaType: w.Source.MediaType, Data: w.Source.Data}
 	case SourceTypeURL:
 		if w.Source.URL == "" {
-			return ir.DocumentBlock{}, nil, fmt.Errorf("anthropic: %s.source.url is required", path)
+			return ir.DocumentBlock{}, nil, nil, fmt.Errorf("anthropic: %s.source.url is required", path)
 		}
-		if w.Source.has("media_type", w.Source.MediaType) || w.Source.has("data", w.Source.Data) || w.Source.has("file_id", w.Source.FileID) {
-			return ir.DocumentBlock{}, nil, fmt.Errorf("anthropic: %s.source has conflicting source fields", path)
+		if w.Source.has("media_type", w.Source.MediaType) || w.Source.has("data", w.Source.Data) || w.Source.has("file_id", w.Source.FileID) || w.Source.hasContent() {
+			return ir.DocumentBlock{}, nil, nil, fmt.Errorf("anthropic: %s.source has conflicting source fields", path)
 		}
 		doc = ir.DocumentBlock{URL: w.Source.URL}
 	case SourceTypeFile:
 		if w.Source.FileID == "" {
-			return ir.DocumentBlock{}, nil, fmt.Errorf("anthropic: %s.source.file_id is required", path)
+			return ir.DocumentBlock{}, nil, nil, fmt.Errorf("anthropic: %s.source.file_id is required", path)
 		}
-		if w.Source.has("media_type", w.Source.MediaType) || w.Source.has("data", w.Source.Data) || w.Source.has("url", w.Source.URL) {
-			return ir.DocumentBlock{}, nil, fmt.Errorf("anthropic: %s.source has conflicting source fields", path)
+		if w.Source.has("media_type", w.Source.MediaType) || w.Source.has("data", w.Source.Data) || w.Source.has("url", w.Source.URL) || w.Source.hasContent() {
+			return ir.DocumentBlock{}, nil, nil, fmt.Errorf("anthropic: %s.source has conflicting source fields", path)
 		}
 		doc = ir.DocumentBlock{FileID: w.Source.FileID}
+	case SourceTypeText:
+		if w.Source.MediaType == "" {
+			return ir.DocumentBlock{}, nil, nil, fmt.Errorf("anthropic: %s.source.media_type is required", path)
+		}
+		if w.Source.MediaType != "text/plain" {
+			return ir.DocumentBlock{}, nil, nil, fmt.Errorf("anthropic: %s.source.media_type must be text/plain", path)
+		}
+		if w.Source.Data == "" {
+			return ir.DocumentBlock{}, nil, nil, fmt.Errorf("anthropic: %s.source.data is required", path)
+		}
+		if w.Source.has("url", w.Source.URL) || w.Source.has("file_id", w.Source.FileID) || w.Source.hasContent() {
+			return ir.DocumentBlock{}, nil, nil, fmt.Errorf("anthropic: %s.source has conflicting source fields", path)
+		}
+		doc = ir.DocumentBlock{MediaType: w.Source.MediaType, Text: w.Source.Data}
+	case SourceTypeContent:
+		if w.Source.has("media_type", w.Source.MediaType) || w.Source.has("data", w.Source.Data) || w.Source.has("url", w.Source.URL) || w.Source.has("file_id", w.Source.FileID) {
+			return ir.DocumentBlock{}, nil, nil, fmt.Errorf("anthropic: %s.source has conflicting source fields", path)
+		}
+		contentDoc, contentLoss, contentExtra, err := decodeDocumentContent(w.Source.Content, w.Source.hasContent(), path)
+		if err != nil || contentLoss != nil {
+			return contentDoc, contentLoss, nil, err
+		}
+		doc = contentDoc
+		extra = append(extra, contentExtra...)
 	default:
 		return ir.DocumentBlock{}, &ir.Loss{
 			Path:   path,
 			Field:  "type",
 			Reason: ir.LossUnsupportedSemantic,
 			Detail: fmt.Sprintf("Anthropic document source type %q has no IR equivalent", w.Source.Type),
-		}, nil
+		}, nil, nil
 	}
 	if w.hasTitle || w.Title != "" {
 		title, err := json.Marshal(w.Title)
 		if err != nil {
-			return ir.DocumentBlock{}, nil, err
+			return ir.DocumentBlock{}, nil, nil, err
 		}
 		doc.Native = append(doc.Native, ir.NativeAnnotation{
 			Source:   ir.NativeSourceAnthropic,
@@ -722,7 +748,7 @@ func decodeDocument(w BlockWire, path string) (ir.DocumentBlock, *ir.Loss, error
 	if w.hasContext || w.Context != "" {
 		ctx, err := json.Marshal(w.Context)
 		if err != nil {
-			return ir.DocumentBlock{}, nil, err
+			return ir.DocumentBlock{}, nil, nil, err
 		}
 		doc.Native = append(doc.Native, ir.NativeAnnotation{
 			Source:   ir.NativeSourceAnthropic,
@@ -734,19 +760,19 @@ func decodeDocument(w BlockWire, path string) (ir.DocumentBlock, *ir.Loss, error
 	if len(w.Citations) > 0 {
 		var obj map[string]any
 		if err := json.Unmarshal(w.Citations, &obj); err != nil {
-			return ir.DocumentBlock{}, nil, fmt.Errorf("anthropic: %s.citations must be a JSON object", path)
+			return ir.DocumentBlock{}, nil, nil, fmt.Errorf("anthropic: %s.citations must be a JSON object", path)
 		}
 		if obj == nil {
-			return ir.DocumentBlock{}, nil, fmt.Errorf("anthropic: %s.citations must be a JSON object", path)
+			return ir.DocumentBlock{}, nil, nil, fmt.Errorf("anthropic: %s.citations must be a JSON object", path)
 		}
 		if enabled, ok := obj["enabled"]; ok {
 			if _, isBool := enabled.(bool); !isBool {
-				return ir.DocumentBlock{}, nil, fmt.Errorf("anthropic: %s.citations.enabled must be a boolean", path)
+				return ir.DocumentBlock{}, nil, nil, fmt.Errorf("anthropic: %s.citations.enabled must be a boolean", path)
 			}
 		}
 		canon, err := json.Marshal(obj)
 		if err != nil {
-			return ir.DocumentBlock{}, nil, err
+			return ir.DocumentBlock{}, nil, nil, err
 		}
 		doc.Native = append(doc.Native, ir.NativeAnnotation{
 			Source:   ir.NativeSourceAnthropic,
@@ -755,7 +781,92 @@ func decodeDocument(w BlockWire, path string) (ir.DocumentBlock, *ir.Loss, error
 			Omission: &ir.NativeOmission{Field: "citations", Reason: ir.LossUnsupportedSemantic, Detail: ir.DocumentCitationsLossDetail},
 		})
 	}
-	return doc, nil, nil
+	return doc, nil, extra, nil
+}
+
+func decodeDocumentContent(raw json.RawMessage, present bool, path string) (ir.DocumentBlock, *ir.Loss, []ir.Loss, error) {
+	if !present {
+		return ir.DocumentBlock{}, nil, nil, fmt.Errorf("anthropic: %s.source.content is required", path)
+	}
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || string(trimmed) == "null" {
+		return ir.DocumentBlock{}, nil, nil, fmt.Errorf("anthropic: %s.source.content must be a string or array", path)
+	}
+	switch trimmed[0] {
+	case '"':
+		var text string
+		if err := json.Unmarshal(trimmed, &text); err != nil {
+			return ir.DocumentBlock{}, nil, nil, fmt.Errorf("anthropic: %s.source.content must be a string or array", path)
+		}
+		if text == "" {
+			return ir.DocumentBlock{}, nil, nil, fmt.Errorf("anthropic: %s.source.content is required", path)
+		}
+		return ir.DocumentBlock{ContentText: text}, nil, nil, nil
+	case '[':
+		var items []json.RawMessage
+		if err := json.Unmarshal(trimmed, &items); err != nil {
+			return ir.DocumentBlock{}, nil, nil, fmt.Errorf("anthropic: %s.source.content must be a string or array", path)
+		}
+		if len(items) == 0 {
+			return ir.DocumentBlock{}, nil, nil, fmt.Errorf("anthropic: %s.source.content is required", path)
+		}
+		blocks := make([]ir.Block, 0, len(items))
+		var extra []ir.Loss
+		for i, item := range items {
+			itemPath := fmt.Sprintf("%s.source.content[%d]", path, i)
+			body := bytes.TrimSpace(item)
+			if len(body) == 0 || body[0] != '{' {
+				return ir.DocumentBlock{}, documentContentItemLoss(path), nil, nil
+			}
+			var blockWire BlockWire
+			if err := json.Unmarshal(item, &blockWire); err != nil {
+				return ir.DocumentBlock{}, nil, nil, fmt.Errorf("anthropic: %s: %w", itemPath, err)
+			}
+			var block ir.Block
+			switch blockWire.Type {
+			case BlockTypeText:
+				cites, citeLosses, err := decodeTextCitations(blockWire.Citations, itemPath+".citations", true)
+				if err != nil {
+					return ir.DocumentBlock{}, nil, nil, err
+				}
+				extra = append(extra, citeLosses...)
+				block = ir.TextBlock{Text: blockWire.Text, Citations: cites}
+			case BlockTypeImage:
+				image, imageLoss, err := decodeImage(blockWire.Source, itemPath+".source")
+				if err != nil {
+					return ir.DocumentBlock{}, nil, nil, err
+				}
+				if imageLoss != nil {
+					return ir.DocumentBlock{}, documentContentItemLoss(path), nil, nil
+				}
+				block = image
+			default:
+				return ir.DocumentBlock{}, documentContentItemLoss(path), nil, nil
+			}
+			if len(blockWire.CacheControl) > 0 {
+				canon, loss, ok := parseCacheControl(blockWire.CacheControl, itemPath+".cache_control")
+				if loss != nil {
+					extra = append(extra, *loss)
+				}
+				if ok {
+					attachCacheControlToBlock(&block, canon)
+				}
+			}
+			blocks = append(blocks, block)
+		}
+		return ir.DocumentBlock{Content: blocks}, nil, extra, nil
+	default:
+		return ir.DocumentBlock{}, nil, nil, fmt.Errorf("anthropic: %s.source.content must be a string or array", path)
+	}
+}
+
+func documentContentItemLoss(path string) *ir.Loss {
+	return &ir.Loss{
+		Path:   path,
+		Field:  "type",
+		Reason: ir.LossUnsupportedSemantic,
+		Detail: "Anthropic document content source item has no IR equivalent",
+	}
 }
 
 func requireJSONObject(raw json.RawMessage, path string) error {

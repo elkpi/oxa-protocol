@@ -63,6 +63,9 @@ export interface IrSchemaRequestDocumentBlock {
   readonly data?: string;
   readonly url?: string;
   readonly file_id?: string;
+  readonly text?: string;
+  readonly content_text?: string;
+  readonly content?: readonly (IrSchemaRequestTextBlock | IrSchemaRequestImageBlock)[];
   readonly native?: readonly (IrSchemaNativeAnnotation)[];
 }
 

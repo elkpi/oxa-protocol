@@ -54,7 +54,7 @@ test("runs Anthropic cross request vectors across faces including native roundtr
       interactions,
       responses,
     }),
-    58,
+    60,
   );
 });
 

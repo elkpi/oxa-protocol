@@ -31,9 +31,11 @@ const (
 	BlockTypeServerToolUse       = "server_tool_use"
 	BlockTypeWebSearchToolResult = "web_search_tool_result"
 
-	SourceTypeBase64 = "base64"
-	SourceTypeURL    = "url"
-	SourceTypeFile   = "file"
+	SourceTypeBase64  = "base64"
+	SourceTypeURL     = "url"
+	SourceTypeFile    = "file"
+	SourceTypeText    = "text"
+	SourceTypeContent = "content"
 
 	ToolChoiceTypeAuto = "auto"
 	ToolChoiceTypeAny  = "any"
@@ -446,14 +448,17 @@ func (w BlockWire) MarshalJSON() ([]byte, error) {
 	return json.Marshal(fields)
 }
 
-// SourceWire is the source object of an image block: a base64 payload
-// (media_type + data) or a URL.
+// SourceWire is the source object of an image or document block.
+// Document plain-text sources use Data as the original characters, not
+// base64. Document content sources carry Content as a JSON string or a
+// JSON array of text and image blocks.
 type SourceWire struct {
-	Type      string `json:"type"` // base64 | url | file
-	MediaType string `json:"media_type,omitempty"`
-	Data      string `json:"data,omitempty"`
-	URL       string `json:"url,omitempty"`
-	FileID    string `json:"file_id,omitempty"`
+	Type      string          `json:"type"` // base64 | url | file | text | content
+	MediaType string          `json:"media_type,omitempty"`
+	Data      string          `json:"data,omitempty"`
+	URL       string          `json:"url,omitempty"`
+	FileID    string          `json:"file_id,omitempty"`
+	Content   json.RawMessage `json:"content,omitempty"`
 	hasFields map[string]bool
 }
 
@@ -482,6 +487,10 @@ func (s *SourceWire) UnmarshalJSON(data []byte) error {
 
 func (s SourceWire) has(key string, value string) bool {
 	return s.hasFields[key] || value != ""
+}
+
+func (s SourceWire) hasContent() bool {
+	return s.hasFields["content"] || len(bytes.TrimSpace(s.Content)) > 0
 }
 
 // StopDetailsWire carries refusal metadata on Anthropic responses (since 2.5.0).

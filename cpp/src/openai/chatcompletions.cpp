@@ -1406,7 +1406,15 @@ static StatusOr<Conversion<json::Value>> encode_request_with_gate(
                     if (doc->file_id.has_value() && !doc->file_id->empty()) s_count++;
                     if (doc->url.has_value() && !doc->url->empty()) s_count++;
                     if (doc->data.has_value() && !doc->data->empty()) s_count++;
-                    if (s_count == 0) {
+                    const bool alt_source = (doc->text.has_value() && !doc->text->empty()) ||
+                        (doc->content_text.has_value() && !doc->content_text->empty()) || !doc->content.empty();
+                    if (alt_source) {
+                        losses.push_back(make_cc_loss(
+                            "messages[" + std::to_string(i) + "].content[" + std::to_string(bi) + "]",
+                            "content", ir::LOSS_UNSUPPORTED_SEMANTIC,
+                            s_count > 0 ? "IR DocumentBlock carries conflicting file sources"
+                                        : "IR DocumentBlock carries no supported file source"));
+                    } else if (s_count == 0) {
                         losses.push_back(make_cc_loss(
                             "messages[" + std::to_string(i) + "].content[" + std::to_string(bi) + "]",
                             "content", ir::LOSS_UNSUPPORTED_SEMANTIC,
@@ -1671,28 +1679,41 @@ static StatusOr<Conversion<json::Value>> encode_request_with_gate(
                                 parts.push_back(std::move(part));
                             }
                         } else if (const auto* doc = std::get_if<ir::DocumentBlock>(b)) {
-                            std::optional<json::Value> pcb_val = ir::openai_breakpoint_wire(doc->native);
-                            if (doc->file_id.has_value() && !doc->file_id->empty()) {
-                                json::Value part = json::Value::object();
-                                part.set("type", json::Value::string("file"));
-                                json::Value f = json::Value::object();
-                                f.set("file_id", json::Value::string(*doc->file_id));
-                                part.set("file", std::move(f));
-                                if (pcb_val.has_value()) part.set("prompt_cache_breakpoint", std::move(*pcb_val));
-                                parts.push_back(std::move(part));
-                            } else if (doc->data.has_value() && !doc->data->empty()) {
-                                json::Value part = json::Value::object();
-                                part.set("type", json::Value::string("file"));
-                                json::Value f = json::Value::object();
-                                f.set("file_data", json::Value::string(*doc->data));
-                                part.set("file", std::move(f));
-                                if (pcb_val.has_value()) part.set("prompt_cache_breakpoint", std::move(*pcb_val));
-                                parts.push_back(std::move(part));
-                            } else {
+                            const bool alt_source = (doc->text.has_value() && !doc->text->empty()) ||
+                                (doc->content_text.has_value() && !doc->content_text->empty()) || !doc->content.empty();
+                            const bool file_source = (doc->file_id.has_value() && !doc->file_id->empty()) ||
+                                (doc->url.has_value() && !doc->url->empty()) ||
+                                (doc->data.has_value() && !doc->data->empty());
+                            if (alt_source) {
                                 losses.push_back(make_cc_loss(
                                     "messages[" + std::to_string(i) + "].content[" + std::to_string(normal_index) + "]",
                                     "content", ir::LOSS_UNSUPPORTED_SEMANTIC,
-                                    "IR DocumentBlock carries no supported file source"));
+                                    file_source ? "IR DocumentBlock carries conflicting file sources"
+                                                : "IR DocumentBlock carries no supported file source"));
+                            } else {
+                                std::optional<json::Value> pcb_val = ir::openai_breakpoint_wire(doc->native);
+                                if (doc->file_id.has_value() && !doc->file_id->empty()) {
+                                    json::Value part = json::Value::object();
+                                    part.set("type", json::Value::string("file"));
+                                    json::Value f = json::Value::object();
+                                    f.set("file_id", json::Value::string(*doc->file_id));
+                                    part.set("file", std::move(f));
+                                    if (pcb_val.has_value()) part.set("prompt_cache_breakpoint", std::move(*pcb_val));
+                                    parts.push_back(std::move(part));
+                                } else if (doc->data.has_value() && !doc->data->empty()) {
+                                    json::Value part = json::Value::object();
+                                    part.set("type", json::Value::string("file"));
+                                    json::Value f = json::Value::object();
+                                    f.set("file_data", json::Value::string(*doc->data));
+                                    part.set("file", std::move(f));
+                                    if (pcb_val.has_value()) part.set("prompt_cache_breakpoint", std::move(*pcb_val));
+                                    parts.push_back(std::move(part));
+                                } else {
+                                    losses.push_back(make_cc_loss(
+                                        "messages[" + std::to_string(i) + "].content[" + std::to_string(normal_index) + "]",
+                                        "content", ir::LOSS_UNSUPPORTED_SEMANTIC,
+                                        "IR DocumentBlock carries no supported file source"));
+                                }
                             }
                         }
                     }

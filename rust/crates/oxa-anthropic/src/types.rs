@@ -26,6 +26,8 @@ pub const BLOCK_TYPE_DOCUMENT: &str = "document";
 pub const SOURCE_TYPE_BASE64: &str = "base64";
 pub const SOURCE_TYPE_URL: &str = "url";
 pub const SOURCE_TYPE_FILE: &str = "file";
+pub const SOURCE_TYPE_TEXT: &str = "text";
+pub const SOURCE_TYPE_CONTENT: &str = "content";
 
 pub const TOOL_CHOICE_TYPE_AUTO: &str = "auto";
 pub const TOOL_CHOICE_TYPE_ANY: &str = "any";
@@ -741,6 +743,9 @@ pub struct SourceWire {
     pub url: String,
     #[serde(rename = "file_id", skip_serializing_if = "String::is_empty")]
     pub file_id: String,
+    /// Document content source: a JSON string or an array of text/image blocks.
+    #[serde(rename = "content", skip_serializing_if = "Option::is_none")]
+    pub content: Option<serde_json::Value>,
     #[serde(skip)]
     pub has_media_type: bool,
     #[serde(skip)]
@@ -749,6 +754,23 @@ pub struct SourceWire {
     pub has_url: bool,
     #[serde(skip)]
     pub has_file_id: bool,
+    #[serde(skip)]
+    pub has_content: bool,
+}
+
+impl SourceWire {
+    /// True when `content` was present on the wire or carries a non-empty payload.
+    /// An explicit null or empty string still counts once the key was seen.
+    pub(crate) fn has_content_field(&self) -> bool {
+        if self.has_content {
+            return true;
+        }
+        match &self.content {
+            Some(serde_json::Value::Null) | None => false,
+            Some(serde_json::Value::String(text)) => !text.is_empty(),
+            Some(_) => true,
+        }
+    }
 }
 
 impl PartialEq for SourceWire {
@@ -758,6 +780,7 @@ impl PartialEq for SourceWire {
             && self.data == other.data
             && self.url == other.url
             && self.file_id == other.file_id
+            && self.content == other.content
     }
 }
 
@@ -784,16 +807,20 @@ impl<'de> Deserialize<'de> for SourceWire {
         let (data, has_data) = read("data")?;
         let (url, has_url) = read("url")?;
         let (file_id, has_file_id) = read("file_id")?;
+        let has_content = object.contains_key("content");
+        let content = object.get("content").cloned();
         Ok(Self {
             kind,
             media_type,
             data,
             url,
             file_id,
+            content,
             has_media_type,
             has_data,
             has_url,
             has_file_id,
+            has_content,
         })
     }
 }

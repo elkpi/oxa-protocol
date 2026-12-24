@@ -11,7 +11,8 @@ use crate::error::Error;
 use crate::types::{
     BLOCK_TYPE_DOCUMENT, BLOCK_TYPE_IMAGE, BLOCK_TYPE_REDACTED_THINKING, BLOCK_TYPE_TEXT,
     BLOCK_TYPE_THINKING, BLOCK_TYPE_TOOL_RESULT, BLOCK_TYPE_TOOL_USE, BlockWire, ContentValue,
-    SOURCE_TYPE_BASE64, SOURCE_TYPE_FILE, SOURCE_TYPE_URL, SystemBlockWire, TOOL_CHOICE_TYPE_ANY,
+    SOURCE_TYPE_BASE64, SOURCE_TYPE_CONTENT, SOURCE_TYPE_FILE, SOURCE_TYPE_TEXT, SOURCE_TYPE_URL,
+    SystemBlockWire, TOOL_CHOICE_TYPE_ANY,
     TOOL_CHOICE_TYPE_AUTO, TOOL_CHOICE_TYPE_NONE, TOOL_CHOICE_TYPE_TOOL, ToolChoiceWire,
 };
 
@@ -675,6 +676,188 @@ pub(crate) fn decode_content(
     }
 }
 
+fn document_content_item_loss(path: &str) -> Loss {
+    loss(
+        path,
+        "type",
+        LossReason::UnsupportedSemantic,
+        "Anthropic document content source item has no IR equivalent",
+    )
+}
+
+fn attach_item_cache_control(
+    block: &mut Block,
+    wire: &BlockWire,
+    path: &str,
+    losses: &mut Vec<Loss>,
+) {
+    let Some(cc) = wire.cache_control.as_ref() else {
+        return;
+    };
+    let (canon, parsed_loss) =
+        crate::native::parse_cache_control(cc, &format!("{path}.cache_control"));
+    if let Some(parsed_loss) = parsed_loss {
+        losses.push(parsed_loss);
+    }
+    let Some(val) = canon else {
+        return;
+    };
+    let ann = oxa_ir::NativeAnnotation {
+        source: oxa_ir::NATIVE_SOURCE_ANTHROPIC.into(),
+        kind: oxa_ir::NATIVE_KIND_CACHE_CONTROL.into(),
+        value: val,
+        omission: Some(oxa_ir::NativeOmission {
+            field: "cache_control".into(),
+            reason: LossReason::UnmappedField,
+            detail: Some(crate::native::CACHE_CONTROL_LOSS_DETAIL.into()),
+        }),
+        projection: None,
+    };
+    match block {
+        Block::Text { native, .. } | Block::Image { native, .. } => native.push(ann),
+        _ => {}
+    }
+}
+
+/// Decodes a document `source.content` value. `Ok(Ok(_))` is the document;
+/// `Ok(Err(loss))` drops the whole document as that one loss.
+fn decode_document_content(
+    source: &crate::types::SourceWire,
+    path: &str,
+) -> Result<Result<(Block, Vec<Loss>), Loss>, Error> {
+    if !source.has_content_field() {
+        return Err(Error::new(format!(
+            "anthropic: {path}.source.content is required"
+        )));
+    }
+    let Some(content) = source.content.as_ref() else {
+        return Err(Error::new(format!(
+            "anthropic: {path}.source.content must be a string or array"
+        )));
+    };
+    if content.is_null() {
+        return Err(Error::new(format!(
+            "anthropic: {path}.source.content must be a string or array"
+        )));
+    }
+    if let Some(text) = content.as_str() {
+        if text.is_empty() {
+            return Err(Error::new(format!(
+                "anthropic: {path}.source.content is required"
+            )));
+        }
+        return Ok(Ok((
+            Block::Document {
+                media_type: None,
+                data: None,
+                url: None,
+                file_id: None,
+                text: None,
+                content_text: Some(text.to_string()),
+                content: Vec::new(),
+                native: Vec::new(),
+            },
+            Vec::new(),
+        )));
+    }
+    let Some(items) = content.as_array() else {
+        return Err(Error::new(format!(
+            "anthropic: {path}.source.content must be a string or array"
+        )));
+    };
+    if items.is_empty() {
+        return Err(Error::new(format!(
+            "anthropic: {path}.source.content is required"
+        )));
+    }
+    let mut blocks = Vec::with_capacity(items.len());
+    let mut extra = Vec::new();
+    for (index, item) in items.iter().enumerate() {
+        let item_path = format!("{path}.source.content[{index}]");
+        if !item.is_object() {
+            return Ok(Err(document_content_item_loss(path)));
+        }
+        let wire: BlockWire = serde_json::from_value(item.clone()).map_err(|err| {
+            Error::new(format!("anthropic: {item_path}: {err}"))
+        })?;
+        let mut block = match wire.kind.as_str() {
+            BLOCK_TYPE_TEXT => {
+                let (citations, cite_losses) = decode_text_citations(
+                    wire.citations.as_ref(),
+                    &format!("{item_path}.citations"),
+                    true,
+                )?;
+                extra.extend(cite_losses);
+                Block::Text {
+                    logprobs: None,
+                    text: wire.text.clone(),
+                    citations,
+                    native: Vec::new(),
+                    signature: None,
+                    phase: None,
+                }
+            }
+            BLOCK_TYPE_IMAGE => {
+                let Some(image_source) = wire.source.as_ref() else {
+                    return Err(Error::new(format!(
+                        "anthropic: {item_path}.source is required"
+                    )));
+                };
+                match image_source.kind.as_str() {
+                    SOURCE_TYPE_BASE64 => {
+                        if image_source.media_type.is_empty() {
+                            return Err(Error::new(format!(
+                                "anthropic: {item_path}.source.media_type is required"
+                            )));
+                        }
+                        if image_source.data.is_empty() {
+                            return Err(Error::new(format!(
+                                "anthropic: {item_path}.source.data is required"
+                            )));
+                        }
+                        Block::Image {
+                            media_type: Some(image_source.media_type.clone()),
+                            data: Some(image_source.data.clone()),
+                            url: None,
+                            native: Vec::new(),
+                        }
+                    }
+                    SOURCE_TYPE_URL => {
+                        if image_source.url.is_empty() {
+                            return Err(Error::new(format!(
+                                "anthropic: {item_path}.source.url is required"
+                            )));
+                        }
+                        Block::Image {
+                            media_type: None,
+                            data: None,
+                            url: Some(image_source.url.clone()),
+                            native: Vec::new(),
+                        }
+                    }
+                    _ => return Ok(Err(document_content_item_loss(path))),
+                }
+            }
+            _ => return Ok(Err(document_content_item_loss(path))),
+        };
+        attach_item_cache_control(&mut block, &wire, &item_path, &mut extra);
+        blocks.push(block);
+    }
+    Ok(Ok((
+        Block::Document {
+            media_type: None,
+            data: None,
+            url: None,
+            file_id: None,
+            text: None,
+            content_text: None,
+            content: blocks,
+            native: Vec::new(),
+        },
+        extra,
+    )))
+}
+
 /// Decodes one wire block. Returns the IR blocks (empty when the block was
 /// dropped), the block's losses, and whether the block mapped at all (unknown
 /// block types are dropped with a loss, N-AN-5).
@@ -815,6 +998,7 @@ pub(crate) fn decode_block(
                         || !source.url.is_empty()
                         || source.has_file_id
                         || !source.file_id.is_empty()
+                        || source.has_content_field()
                     {
                         return Err(Error::new(format!(
                             "anthropic: {path}.source has conflicting source fields"
@@ -825,6 +1009,9 @@ pub(crate) fn decode_block(
                         data: Some(source.data.clone()),
                         url: None,
                         file_id: None,
+                        text: None,
+                        content_text: None,
+                        content: Vec::new(),
                         native: Vec::new(),
                     }
                 }
@@ -840,6 +1027,7 @@ pub(crate) fn decode_block(
                         || !source.data.is_empty()
                         || source.has_file_id
                         || !source.file_id.is_empty()
+                        || source.has_content_field()
                     {
                         return Err(Error::new(format!(
                             "anthropic: {path}.source has conflicting source fields"
@@ -850,6 +1038,9 @@ pub(crate) fn decode_block(
                         data: None,
                         url: Some(source.url.clone()),
                         file_id: None,
+                        text: None,
+                        content_text: None,
+                        content: Vec::new(),
                         native: Vec::new(),
                     }
                 }
@@ -865,6 +1056,7 @@ pub(crate) fn decode_block(
                         || !source.data.is_empty()
                         || source.has_url
                         || !source.url.is_empty()
+                        || source.has_content_field()
                     {
                         return Err(Error::new(format!(
                             "anthropic: {path}.source has conflicting source fields"
@@ -875,7 +1067,72 @@ pub(crate) fn decode_block(
                         data: None,
                         url: None,
                         file_id: Some(source.file_id.clone()),
+                        text: None,
+                        content_text: None,
+                        content: Vec::new(),
                         native: Vec::new(),
+                    }
+                }
+                SOURCE_TYPE_TEXT => {
+                    if source.media_type.is_empty() {
+                        return Err(Error::new(format!(
+                            "anthropic: {path}.source.media_type is required"
+                        )));
+                    }
+                    if source.media_type != "text/plain" {
+                        return Err(Error::new(format!(
+                            "anthropic: {path}.source.media_type must be text/plain"
+                        )));
+                    }
+                    if source.data.is_empty() {
+                        return Err(Error::new(format!(
+                            "anthropic: {path}.source.data is required"
+                        )));
+                    }
+                    if source.has_url
+                        || !source.url.is_empty()
+                        || source.has_file_id
+                        || !source.file_id.is_empty()
+                        || source.has_content_field()
+                    {
+                        return Err(Error::new(format!(
+                            "anthropic: {path}.source has conflicting source fields"
+                        )));
+                    }
+                    Block::Document {
+                        media_type: Some(source.media_type.clone()),
+                        data: None,
+                        url: None,
+                        file_id: None,
+                        text: Some(source.data.clone()),
+                        content_text: None,
+                        content: Vec::new(),
+                        native: Vec::new(),
+                    }
+                }
+                SOURCE_TYPE_CONTENT => {
+                    if source.has_media_type
+                        || !source.media_type.is_empty()
+                        || source.has_data
+                        || !source.data.is_empty()
+                        || source.has_url
+                        || !source.url.is_empty()
+                        || source.has_file_id
+                        || !source.file_id.is_empty()
+                    {
+                        return Err(Error::new(format!(
+                            "anthropic: {path}.source has conflicting source fields"
+                        )));
+                    }
+                    match decode_document_content(source, path)? {
+                        Ok((doc, extra)) => {
+                            losses.extend(extra);
+                            doc
+                        }
+                        Err(drop_loss) => {
+                            losses.push(drop_loss);
+                            return Ok((Vec::new(), losses, false));
+                        }
                     }
                 }
                 other => {

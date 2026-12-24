@@ -817,6 +817,20 @@ func encodeUserContent(blocks []ir.Block, indexes []int, path string) (any, []ir
 			if value.Data != "" {
 				sCount++
 			}
+			if value.Text != "" || value.ContentText != "" || len(value.Content) > 0 {
+				if sCount > 0 {
+					losses = append(losses, loss(
+						blockPath, "content", ir.LossUnsupportedSemantic,
+						"IR DocumentBlock carries conflicting file sources",
+					))
+				} else {
+					losses = append(losses, loss(
+						blockPath, "content", ir.LossUnsupportedSemantic,
+						"IR DocumentBlock carries no supported file source",
+					))
+				}
+				continue
+			}
 			if sCount == 0 {
 				losses = append(losses, loss(
 					blockPath, "content", ir.LossUnsupportedSemantic,

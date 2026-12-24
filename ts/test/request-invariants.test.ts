@@ -462,6 +462,15 @@ function blockDocument(block: Block): JsonObject {
         ...(block.data === undefined ? {} : { data: block.data }),
         ...(block.url === undefined ? {} : { url: block.url }),
         ...(block.file_id === undefined ? {} : { file_id: block.file_id }),
+        ...(block.text === undefined || block.text === ""
+          ? {}
+          : { text: block.text }),
+        ...(block.content_text === undefined || block.content_text === ""
+          ? {}
+          : { content_text: block.content_text }),
+        ...(block.content === undefined || block.content.length === 0
+          ? {}
+          : { content: block.content.map(blockDocument) }),
       };
     case "custom_tool_use":
       return {
