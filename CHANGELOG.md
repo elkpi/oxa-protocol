@@ -16,7 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   text and image blocks is `content`. Same-face encode restores that shape.
   Chat Completions and Responses still drop these forms as one whole-block
   `unsupported-semantic` loss and do not render `file` or `input_file`.
-  The IR contract stays `0.3.0`. The shared suite is 1130 vectors.
+  The IR contract stays `0.3.0`. The shared suite is 1131 vectors.
 
 ### Changed
 

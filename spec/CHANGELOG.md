@@ -16,7 +16,7 @@ precedence between spec, vectors, and schemas is defined in
 
 ## 4.4.0 - 2026-12-24
 
-- Anthropic document sources `text` and `content` (spec/01 `DocumentBlock`, spec/12 N-AN-16, spec/10 N-CC-14, spec/11 N-R-19). Plain text maps to `Text` with `media_type` `text/plain` and is not stored as base64 `data`. A content source keeps its wire shape: a JSON string is `ContentText`, and an array of text and image blocks is `Content`. Same-face encode restores that shape. Chat Completions and Responses still drop these forms as one whole-block `unsupported-semantic` loss (`IR DocumentBlock carries no supported file source`) and do not render `file` or `input_file`. The IR contract stays `0.3.0`; this adds source forms, not a block variant. The shared suite is 1130 vectors.
+- Anthropic document sources `text` and `content` (spec/01 `DocumentBlock`, spec/12 N-AN-16, spec/10 N-CC-14, spec/11 N-R-19). Plain text maps to `Text` with `media_type` `text/plain` and is not stored as base64 `data`. A content source keeps its wire shape: a JSON string is `ContentText`, and an array of text and image blocks is `Content`. Same-face encode restores that shape. Chat Completions and Responses still drop these forms as one whole-block `unsupported-semantic` loss (`IR DocumentBlock carries no supported file source`) and do not render `file` or `input_file`. The IR contract stays `0.3.0`; this adds source forms, not a block variant. The shared suite is 1131 vectors.
 
 ## 4.3.0 - 2026-12-24
 
