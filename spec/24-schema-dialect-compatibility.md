@@ -1,7 +1,7 @@
 # 24 — Schema Dialect Compatibility
 
 Status: ready. The Level 1 rules are recorded in [the spec changelog](CHANGELOG.md)
-under 4.2.0; §5a (N-SC-18–N-SC-22) is under Unreleased there. The rules below
+under 4.2.0 and the §5a host validation under 4.3.0 there. The rules below
 are pinned by golden vectors and the five implementations. This document adds
 opt-in entry points; it changes no default conversion and no IR document
 shape, except that the Table GJ cycle rule of §5a tightens what the Gemini

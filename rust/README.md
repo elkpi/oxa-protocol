@@ -1,11 +1,11 @@
 # oxa Rust implementation
 
-The Rust workspace targets **4.2.0**. Rust emits IR documents
+The Rust workspace targets **4.3.0**. Rust emits IR documents
 with `specVersion: 0.3.0` and accepts `0.1.0`, `0.2.0`, and `0.3.0`; implementation
 and IR contract versions are independent version axes.
 
 It conforms to the **same shared `vectors/` golden set** as every other
-oxa implementation — Rust gets no vector set of its own, and CI runs all 1080
+oxa implementation — Rust gets no vector set of its own, and CI runs all 1119
 shared vectors against it, including structured outputs, Custom Tools, Apply Patch,
 native request options, Responses reasoning-summary fidelity, and Anthropic native tool declarations.
 
@@ -58,6 +58,19 @@ can still build and test outside the monorepo.
 - [x] `oxa-sse` — byte-level SSE frame adapter (spec/20 §6)
 - [x] streaming text (M6), tool-argument aggregation (M7), and reasoning blocks
       with signatures (M9) across all three faces
+
+## 4.3.0 迁移说明
+
+Spec 4.3.0 为三个请求编码配置增加了 `host_schema_validation` 字段（strict-schema
+宿主关键字子集校验，默认 `false`）：
+
+- `oxa_chatcompletions::Config`、`oxa_anthropic::Config`、`oxa_responses::Config`
+  增加 `host_schema_validation`。下游结构体字面量需列出该字段或以
+  `..Default::default()` 结束。
+- `oxa_ir` 新增并导出 `WebCitation`、`validate_web_citation`、
+  `validate_web_citations`；`oxa_gemini` 新增 `decode_response_with_citations` /
+  `decode_response_json_with_citations` / `StreamDecoder::with_citations`，`oxa_responses`
+  新增 `encode_response_with_citations` 与流式伴随引用方法。默认入口与 IR JSON 不变。
 
 ## 4.2.0 迁移说明
 

@@ -9,10 +9,10 @@ is the contract every implementation (Go first, then TypeScript, Rust, Python,
 and C++) MUST satisfy.
 
 The specification versions itself independently of the implementations.
-Current spec version: **4.2.0**. The IR contract is **0.3.0**.
+Current spec version: **4.3.0**. The IR contract is **0.3.0**.
 Custom Tools 扩展见 [13](13-custom-tools.md)，专用 Apply Patch 见 [14](14-apply-patch.md)，原生请求配置保真见 [15](15-native-request-options.md)，原生工具声明保真见 [16](16-native-tool-declarations.md)，SystemOne Jev face 映射见 [17](17-systemone-jev.md)，Google Gemini face 映射见 [18](18-mapping-google-gemini.md)，请求侧音频输入见 [19](19-audio-input.md)，Gemini Interactions 映射见 [22](22-mapping-gemini-interactions.md)（非流式与流式均已实现），控制面保真度矩阵见 [21](21-capability-matrix.md)。
 
-The golden suite currently contains **1086 vectors**, covering reasoning,
+The golden suite currently contains **1119 vectors**, covering reasoning,
 usage granularity, Responses reasoning content/message phase/cache-write
 usage, signature bindings, response terminal states, strict-schema
 encoding, Responses tool containers, structured-output format mapping,
@@ -73,6 +73,7 @@ The version series are tied to the implementation roadmap:
 | 4.0.0 | Official Responses audio-input shape |
 | 4.1.0 | Codex metadata inspector |
 | 4.1.1 | Codex metadata field catalog |
+| 4.3.0 | Gemini grounding web-citation companions and strict-schema host validation |
 
 The authoritative release-by-release scope is recorded in
 [CHANGELOG.md](CHANGELOG.md); this table lists only framing milestones.
@@ -106,8 +107,6 @@ Read the documents in this order:
 7. [21 — control-plane fidelity matrix](21-capability-matrix.md)
 8. [24 — schema dialect compatibility](24-schema-dialect-compatibility.md)
 9. [90 — glossary](90-glossary.md)
-
-### Core semantics
 
 ### Core semantics
 
