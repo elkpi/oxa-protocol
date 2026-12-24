@@ -5,6 +5,15 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Changed
+
+- Anthropic mid-conversation `system` messages may follow an assistant turn that
+  ends in a server tool result, when the system run is text-only (spec/12
+  N-AN-15). Tool-change blocks in that position remain a structural error.
+  The shared suite is 1121 vectors.
+
 ## [v4.3.0] - 2026-12-24
 
 ### Added

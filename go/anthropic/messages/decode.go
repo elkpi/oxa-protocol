@@ -811,27 +811,86 @@ func decodeToolChoice(choice *ToolChoiceWire, customTools, nativeTools map[strin
 
 func validateSystemMessagePlacement(msgs []Message) error {
 	for i, m := range msgs {
-		if m.Role == RoleSystem {
-			if i == 0 {
-				return fmt.Errorf("anthropic: messages[0]: system message cannot appear at messages[0]")
-			}
-			prevRole := msgs[i-1].Role
-			if prevRole != RoleUser && prevRole != RoleSystem {
+		if m.Role != RoleSystem {
+			continue
+		}
+		if i == 0 {
+			return fmt.Errorf("anthropic: messages[0]: system message cannot appear at messages[0]")
+		}
+		last := i
+		for last+1 < len(msgs) && msgs[last+1].Role == RoleSystem {
+			last++
+		}
+		prev := msgs[i-1]
+		switch prev.Role {
+		case RoleUser, RoleSystem:
+		case RoleAssistant:
+			if !assistantEndsWithServerToolResult(prev) || !systemRunIsTextOnly(msgs[i:last+1]) {
 				return fmt.Errorf("anthropic: messages[%d]: system message must follow a user turn", i)
 			}
-			last := i
-			for last+1 < len(msgs) && msgs[last+1].Role == RoleSystem {
-				last++
-			}
-			if last+1 < len(msgs) {
-				nextRole := msgs[last+1].Role
-				if nextRole != RoleAssistant {
-					return fmt.Errorf("anthropic: messages[%d]: system message must be followed by an assistant turn or be the last message", i)
-				}
-			}
+		default:
+			return fmt.Errorf("anthropic: messages[%d]: system message must follow a user turn", i)
+		}
+		if last+1 < len(msgs) && msgs[last+1].Role != RoleAssistant {
+			return fmt.Errorf("anthropic: messages[%d]: system message must be followed by an assistant turn or be the last message", i)
 		}
 	}
 	return nil
+}
+
+// assistantEndsWithServerToolResult reports whether the last content block is a
+// server tool result. Client tool_result does not use the _tool_result suffix.
+func assistantEndsWithServerToolResult(m Message) bool {
+	types, ok := messageBlockTypes(m.Content)
+	if !ok || len(types) == 0 {
+		return false
+	}
+	typ := types[len(types)-1]
+	return strings.HasSuffix(typ, "_tool_result") && typ != BlockTypeToolResult
+}
+
+func systemRunIsTextOnly(msgs []Message) bool {
+	for _, m := range msgs {
+		switch m.Content.(type) {
+		case string:
+			continue
+		}
+		types, ok := messageBlockTypes(m.Content)
+		if !ok {
+			return false
+		}
+		for _, typ := range types {
+			if typ != BlockTypeText {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func messageBlockTypes(content any) ([]string, bool) {
+	switch v := content.(type) {
+	case []BlockWire:
+		out := make([]string, len(v))
+		for i, b := range v {
+			out[i] = b.Type
+		}
+		return out, true
+	case []any:
+		out := make([]string, len(v))
+		for i, item := range v {
+			switch b := item.(type) {
+			case BlockWire:
+				out[i] = b.Type
+			case map[string]any:
+				s, _ := b["type"].(string)
+				out[i] = s
+			}
+		}
+		return out, true
+	default:
+		return nil, false
+	}
 }
 
 func decodeSystemMessageContent(content any, msgIndex int) ([]ir.SystemBlock, []ir.Loss, error) {

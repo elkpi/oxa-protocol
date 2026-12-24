@@ -19,6 +19,29 @@ void report_part_signature(std::vector<ir::Loss>& losses, const std::optional<st
     }
 }
 
+bool is_server_tool_result_type(std::string_view type) {
+    return type.ends_with("_tool_result") && type != "tool_result";
+}
+
+bool assistant_ends_with_server_tool_result(const json::Value& message) {
+    const auto* content = message.find("content");
+    if (!content || !content->is_array() || content->as_array().empty()) return false;
+    const auto& last = content->as_array().back();
+    const auto* type_val = last.find("type");
+    return type_val && type_val->is_string() && is_server_tool_result_type(type_val->as_string());
+}
+
+bool system_message_is_text_only(const json::Value& message) {
+    const auto* content = message.find("content");
+    if (content && content->is_string()) return true;
+    if (!content || !content->is_array()) return false;
+    for (const auto& block : content->as_array()) {
+        const auto* type_val = block.find("type");
+        if (!type_val || !type_val->is_string() || type_val->as_string() != "text") return false;
+    }
+    return true;
+}
+
 bool is_custom_tool_input_schema(const json::Value& schema) {
     if (!schema.is_object()) return false;
     const auto* type_val = schema.find("type");
@@ -1011,11 +1034,6 @@ static StatusOr<Conversion<ir::Request>> decode_request_unchecked(const json::Va
             if (i == 0) {
                 return invalid_argument("anthropic: messages[0]: system message cannot appear at messages[0]");
             }
-            const auto* prev_role_val = msgs[i - 1].find("role");
-            std::string prev_role = prev_role_val && prev_role_val->is_string() ? prev_role_val->as_string() : "";
-            if (prev_role != "user" && prev_role != "system") {
-                return invalid_argument("anthropic: messages[" + std::to_string(i) + "]: system message must follow a user turn");
-            }
             std::size_t last_in_run = i;
             while (last_in_run + 1 < msgs.size()) {
                 const auto* next_r = msgs[last_in_run + 1].find("role");
@@ -1023,6 +1041,20 @@ static StatusOr<Conversion<ir::Request>> decode_request_unchecked(const json::Va
                     last_in_run++;
                 } else {
                     break;
+                }
+            }
+            const auto* prev_role_val = msgs[i - 1].find("role");
+            std::string prev_role = prev_role_val && prev_role_val->is_string() ? prev_role_val->as_string() : "";
+            if (prev_role != "user" && prev_role != "system") {
+                bool text_only = true;
+                for (std::size_t j = i; j <= last_in_run; ++j) {
+                    if (!system_message_is_text_only(msgs[j])) {
+                        text_only = false;
+                        break;
+                    }
+                }
+                if (prev_role != "assistant" || !assistant_ends_with_server_tool_result(msgs[i - 1]) || !text_only) {
+                    return invalid_argument("anthropic: messages[" + std::to_string(i) + "]: system message must follow a user turn");
                 }
             }
             if (last_in_run + 1 < msgs.size()) {
