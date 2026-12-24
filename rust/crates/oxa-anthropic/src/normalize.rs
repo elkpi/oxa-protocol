@@ -12,8 +12,8 @@ use crate::types::{
     BLOCK_TYPE_DOCUMENT, BLOCK_TYPE_IMAGE, BLOCK_TYPE_REDACTED_THINKING, BLOCK_TYPE_TEXT,
     BLOCK_TYPE_THINKING, BLOCK_TYPE_TOOL_RESULT, BLOCK_TYPE_TOOL_USE, BlockWire, ContentValue,
     SOURCE_TYPE_BASE64, SOURCE_TYPE_CONTENT, SOURCE_TYPE_FILE, SOURCE_TYPE_TEXT, SOURCE_TYPE_URL,
-    SystemBlockWire, TOOL_CHOICE_TYPE_ANY,
-    TOOL_CHOICE_TYPE_AUTO, TOOL_CHOICE_TYPE_NONE, TOOL_CHOICE_TYPE_TOOL, ToolChoiceWire,
+    SystemBlockWire, TOOL_CHOICE_TYPE_ANY, TOOL_CHOICE_TYPE_AUTO, TOOL_CHOICE_TYPE_NONE,
+    TOOL_CHOICE_TYPE_TOOL, ToolChoiceWire,
 };
 
 pub(crate) fn extract_custom_input(raw: &str) -> Option<String> {
@@ -777,9 +777,8 @@ fn decode_document_content(
         if !item.is_object() {
             return Ok(Err(document_content_item_loss(path)));
         }
-        let wire: BlockWire = serde_json::from_value(item.clone()).map_err(|err| {
-            Error::new(format!("anthropic: {item_path}: {err}"))
-        })?;
+        let wire: BlockWire = serde_json::from_value(item.clone())
+            .map_err(|err| Error::new(format!("anthropic: {item_path}: {err}")))?;
         let mut block = match wire.kind.as_str() {
             BLOCK_TYPE_TEXT => {
                 let (citations, cite_losses) = decode_text_citations(
