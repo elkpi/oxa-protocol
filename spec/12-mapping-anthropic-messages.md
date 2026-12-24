@@ -314,11 +314,24 @@ Each rule has a stable ID usable as a vector tag.
   - **Placement validation.** A `role: "system"` message MUST NOT appear at `messages[0]`
     (top-level `system` MUST be used for the initial prompt; violation is a structural error).
     A mid-conversation system message (or run of consecutive system messages) MUST follow
-    a `user` turn, and MUST either be the last entry in `messages` or be immediately followed
-    by an `assistant` turn. A system message followed directly by a `user` turn is a
-    structural error. The documented server-tool exception (an `assistant` turn ending in a
-    server tool result) is NOT recognized in this version: any `assistant` predecessor is
-    rejected as a structural error; recognizing it is deferred to a follow-up release.
+    a `user` turn, or an `assistant` turn that ends in a server tool result, and MUST
+    either be the last entry in `messages` or be immediately followed by an `assistant`
+    turn. A system message followed directly by a `user` turn is a structural error.
+    An assistant turn ends in a server tool result only when `content` is a non-empty
+    array and the last element's `type` is a string with the suffix `_tool_result` other
+    than the client type `tool_result`. A string `content`, an empty array, a non-object
+    last element, `server_tool_use`, `tool_use`, and `tool_result` do not qualify. The
+    suffix is the wire discriminator: `web_search_tool_result` qualifies, and so does a
+    later server result type that uses the same suffix, whether or not that block has an
+    IR mapping. An unmapped result block still records its own block loss and does not
+    by itself reject the following system message.
+    The exception accepts only a text-only run. Every message in the run MUST be a
+    string or an array of `type: "text"` blocks. A run containing `tool_addition`,
+    `tool_removal`, or any other non-text block keeps the structural error
+    `system message must follow a user turn` and MUST NOT be decoded as a tool-change
+    group. Tool changes cannot directly follow a paused turn. Text in an accepted run
+    is still folded into `Request.System` with the same `degraded` loss; the
+    mid-conversation position is not preserved.
   - **Content validation.** Content MUST be a string or an array of blocks.
     If content consists purely of text (a string or an array where every block is `type: "text"`),
     it is folded into `Request.System[]` with the `degraded` loss per N-AN-15.

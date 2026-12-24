@@ -30,6 +30,16 @@ Anthropic Messages face 支持请求/响应、流式、原生请求配置保真�
 - 规范落点：`spec/16`、`spec/01 §3.5`。
 - 验证与发布：v2.4.5。
 
+### server tool result 之后的会话中间 system（未发布）
+
+- 日期：2026-12-24
+- 问题：官方允许在以 server tool result 结尾的 assistant 轮次之后插入纯文本 mid-conversation `system`。N-AN-15 此前把任何 assistant 前置都判成结构错误。
+- 选定方案：只放宽这一处。判定是 content 为非空数组且最后一块的 `type` 以 `_tool_result` 结尾、且不是客户端 `tool_result`。其后的连续 system 必须整段都是文本，仍折进 `Request.System` 并保留 `degraded`。含 `tool_addition` / `tool_removal` 或其他非文本块的段保持原来的结构错误，不走 N-AN-22。
+- 放弃方案：把任意 assistant 前置都当成合法；把暂停轮次后的工具增删也接进来；只认 `web_search_tool_result` 而漏掉同后缀的其他 server result。
+- 依据：Claude Platform「Mid-conversation system messages and tool changes」（2026-12-24 读取），placement 与 “tool changes can’t directly follow a paused turn”。
+- 规范落点：`spec/12` N-AN-15。
+- 验证：`anthropic.nonstream.mid-conversation-system-after-server-tool-to-ir` 与 `anthropic.nonstream.mid-conversation-system-after-server-result-suffix-to-ir`。
+
 ### 会话中间 System 消息（v2.4.6）
 
 - 日期：2026-10-22

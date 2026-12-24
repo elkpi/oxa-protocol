@@ -5,6 +5,15 @@ implementations. The spec follows [Semantic Versioning](https://semver.org/);
 precedence between spec, vectors, and schemas is defined in
 [README.md](README.md#source-of-truth-precedence).
 
+## Unreleased
+
+- N-AN-15 recognizes an assistant turn that ends in a server tool result as a
+  valid predecessor of a text-only mid-conversation system run. The discriminator
+  is a final block type with suffix `_tool_result` other than client `tool_result`.
+  A run that contains `tool_addition`, `tool_removal`, or any other non-text block
+  stays a structural error and is not a tool-change group. Folded text still
+  records the existing `degraded` loss. No IR change.
+
 ## 4.3.0 - 2026-12-24
 
 - Gemini grounding web citations (spec/01 §4.3, spec/18 N-GM-63–66, spec/11 N-R-25, spec/20 N-S-13): explicit Gemini response decode entries return a non-document `WebCitation` companion extracted from `groundingMetadata` and `citationMetadata`, with UTF-8 byte ranges verified and normalized to Unicode scalar-value offsets bound to retained `TextBlock`s; explicit Responses response encode entries render verified web citations as `url_citation` annotations with UTF-16 code-unit offsets; explicit streaming Gemini decode returns late metadata as the non-document `MessageDelta` companion and explicit Responses streaming encode reports the N-R-25 encoding-gap loss per citation. Default entries, `TextBlock.Citations`, `CitationDelta`, and IR JSON documents are unchanged.
