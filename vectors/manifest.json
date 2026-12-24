@@ -127,6 +127,66 @@
       "sha256": "00ded273aea9a0e77ec696b8f1e3c741562743a68519d3a2e8dda3790b5904d5"
     },
     {
+      "name": "anthropic.nonstream.document-content-blocks-from-ir",
+      "file": "anthropic/nonstream/document-content-blocks-from-ir.json",
+      "tags": [
+        "document",
+        "request",
+        "n-an-16"
+      ],
+      "sha256": "b0233e97147f26fe0e6ad5aeca436dd996ce6f3941fb1afd673ca585da78483e"
+    },
+    {
+      "name": "anthropic.nonstream.document-content-blocks-to-ir",
+      "file": "anthropic/nonstream/document-content-blocks-to-ir.json",
+      "tags": [
+        "document",
+        "request",
+        "n-an-16"
+      ],
+      "sha256": "a5bde93fa5f5497d10c806628ce7609980d72ed23ea704dfedf535538204deba"
+    },
+    {
+      "name": "anthropic.nonstream.document-content-string-from-ir",
+      "file": "anthropic/nonstream/document-content-string-from-ir.json",
+      "tags": [
+        "document",
+        "request",
+        "n-an-16"
+      ],
+      "sha256": "99db994ef1d6c53072fead4325ab58efa7d17bcb9e1bb4a795ab51e572ab1c49"
+    },
+    {
+      "name": "anthropic.nonstream.document-content-string-to-ir",
+      "file": "anthropic/nonstream/document-content-string-to-ir.json",
+      "tags": [
+        "document",
+        "request",
+        "n-an-16"
+      ],
+      "sha256": "02d448fe386111398da5c2f08cf019565ed3a0ad841671802090784484292f6a"
+    },
+    {
+      "name": "anthropic.nonstream.document-text-source-from-ir",
+      "file": "anthropic/nonstream/document-text-source-from-ir.json",
+      "tags": [
+        "document",
+        "request",
+        "n-an-16"
+      ],
+      "sha256": "3f916aabe1f24dc76933104b48d69226de85885638e561c552d6bbc747c94f21"
+    },
+    {
+      "name": "anthropic.nonstream.document-text-source-to-ir",
+      "file": "anthropic/nonstream/document-text-source-to-ir.json",
+      "tags": [
+        "document",
+        "request",
+        "n-an-16"
+      ],
+      "sha256": "f45d393b6a03cccd724c24206c9e3afeedd8b63a0f5d1a0918fc1666ea654e71"
+    },
+    {
       "name": "anthropic.nonstream.documents-from-ir",
       "file": "anthropic/nonstream/documents-from-ir.json",
       "tags": [
@@ -213,6 +273,17 @@
       "sha256": "79b8f72874d466a5d1fc10bc0f297dd72ac317779f654009bd2812c5764979b5"
     },
     {
+      "name": "anthropic.nonstream.loss-document-content-item-to-ir",
+      "file": "anthropic/nonstream/loss-document-content-item-to-ir.json",
+      "tags": [
+        "loss",
+        "document",
+        "request",
+        "n-an-16"
+      ],
+      "sha256": "02f2534e784359f64862cff9ea66c80d99e1963d8ae2d09dcf7bbee308b99ce3"
+    },
+    {
       "name": "anthropic.nonstream.loss-unknown-block-to-ir",
       "file": "anthropic/nonstream/loss-unknown-block-to-ir.json",
       "tags": [
@@ -232,7 +303,7 @@
         "n-an-9",
         "n-an-16"
       ],
-      "sha256": "fb4cef8001c7d62ecaef14b7eae636329692b1937af04cd471f41da8bc9f70e3"
+      "sha256": "9d88cabde8d92e0048046674f3cb12944f6a564cfd8d25815a5207496a228bb4"
     },
     {
       "name": "anthropic.nonstream.metadata-extra-key-request-from-ir",
@@ -3612,6 +3683,19 @@
       "sha256": "9cfa509554367e0004527141d8ad8002b6804ab90c38e238815117dae4a2004a"
     },
     {
+      "name": "cross.nonstream.anthropic-to-chatcompletions-document-text-content-request",
+      "file": "cross/nonstream/anthropic-to-chatcompletions-document-text-content-request.json",
+      "tags": [
+        "cross",
+        "document",
+        "request",
+        "n-an-16",
+        "n-cc-14",
+        "loss"
+      ],
+      "sha256": "597c1c1bd4ecb199f0199d650d011af821bf9b444c074c4506bacaf4ae209e02"
+    },
+    {
       "name": "cross.nonstream.anthropic-to-chatcompletions-function-tool-strict",
       "file": "cross/nonstream/anthropic-to-chatcompletions-function-tool-strict.json",
       "tags": [
@@ -4000,6 +4084,19 @@
         "n-r-19"
       ],
       "sha256": "9f0c19d13a2d35b90c8a7d76d7a59861db516e5329473264bbe42b7a96152145"
+    },
+    {
+      "name": "cross.nonstream.anthropic-to-responses-document-text-content-request",
+      "file": "cross/nonstream/anthropic-to-responses-document-text-content-request.json",
+      "tags": [
+        "cross",
+        "document",
+        "request",
+        "n-an-16",
+        "n-r-19",
+        "loss"
+      ],
+      "sha256": "d81a6b8b3e58305a1cece51db7c7cb5e2201edf3a8723860d9a7fbb5f6ef7a6e"
     },
     {
       "name": "cross.nonstream.anthropic-to-responses-function-tool-strict",

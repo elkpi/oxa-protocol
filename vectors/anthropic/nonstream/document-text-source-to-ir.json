@@ -1,0 +1,55 @@
+{
+  "name": "anthropic.nonstream.document-text-source-to-ir",
+  "description": "An Anthropic plain-text document source maps to DocumentBlock.text with media_type text/plain. The wire data string is not stored as base64 (N-AN-16).",
+  "spec_version": "0.3.0",
+  "mode": "nonstream",
+  "conversion": "to-ir",
+  "source": { "protocol": "anthropic" },
+  "input": {
+    "model": "claude-opus-5-5",
+    "max_tokens": 128,
+    "messages": [
+      {
+        "role": "user",
+        "content": [
+          {
+            "type": "document",
+            "source": { "type": "text", "media_type": "text/plain", "data": "Quarterly notes" },
+            "title": "Notes"
+          }
+        ]
+      }
+    ]
+  },
+  "expected_ir": {
+    "specVersion": "0.3.0",
+    "model": "claude-opus-5-5",
+    "messages": [
+      {
+        "role": "user",
+        "content": [
+          {
+            "type": "document",
+            "media_type": "text/plain",
+            "text": "Quarterly notes",
+            "native": [
+              {
+                "source": "anthropic",
+                "kind": "document_title",
+                "value": "\"Notes\"",
+                "omission": {
+                  "field": "title",
+                  "reason": "unmapped-field",
+                  "detail": "anthropic-native document title; the target face has no document representation"
+                }
+              }
+            ]
+          }
+        ]
+      }
+    ],
+    "params": { "max_tokens": 128 }
+  },
+  "expected_losses": [],
+  "tags": ["document", "request", "n-an-16"]
+}

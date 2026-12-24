@@ -1,0 +1,39 @@
+{
+  "name": "anthropic.nonstream.document-content-string-from-ir",
+  "description": "DocumentBlock.content_text encodes as a content document source whose content is a string, not a one-element text array (N-AN-16).",
+  "spec_version": "0.3.0",
+  "mode": "nonstream",
+  "conversion": "from-ir",
+  "source": { "protocol": "anthropic" },
+  "target": { "protocol": "anthropic" },
+  "input": {
+    "specVersion": "0.3.0",
+    "model": "claude-opus-5-5",
+    "messages": [
+      {
+        "role": "user",
+        "content": [
+          { "type": "document", "content_text": "plain text document" }
+        ]
+      }
+    ],
+    "params": { "max_tokens": 128 }
+  },
+  "expected_output": {
+    "model": "claude-opus-5-5",
+    "max_tokens": 128,
+    "messages": [
+      {
+        "role": "user",
+        "content": [
+          {
+            "type": "document",
+            "source": { "type": "content", "content": "plain text document" }
+          }
+        ]
+      }
+    ]
+  },
+  "expected_losses": [],
+  "tags": ["document", "request", "n-an-16"]
+}

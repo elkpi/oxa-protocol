@@ -1,0 +1,64 @@
+{
+  "name": "cross.nonstream.anthropic-to-chatcompletions-document-text-content-request",
+  "description": "Anthropic plain-text and content document sources are not Chat Completions file parts. Each drops as one unsupported-semantic loss and the sibling text remains (N-AN-16, N-CC-14).",
+  "spec_version": "0.3.0",
+  "mode": "nonstream",
+  "conversion": "protocol-to-protocol",
+  "source": { "protocol": "anthropic" },
+  "target": { "protocol": "chatcompletions" },
+  "input": {
+    "model": "claude-opus-5-5",
+    "max_tokens": 128,
+    "messages": [
+      {
+        "role": "user",
+        "content": [
+          { "type": "text", "text": "Summarize." },
+          {
+            "type": "document",
+            "source": { "type": "text", "media_type": "text/plain", "data": "notes" }
+          },
+          {
+            "type": "document",
+            "source": { "type": "content", "content": "body" }
+          },
+          {
+            "type": "document",
+            "source": {
+              "type": "content",
+              "content": [{ "type": "text", "text": "figure" }]
+            }
+          }
+        ]
+      }
+    ]
+  },
+  "expected_output": {
+    "model": "claude-opus-5-5",
+    "max_tokens": 128,
+    "messages": [
+      { "role": "user", "content": "Summarize." }
+    ]
+  },
+  "expected_losses": [
+    {
+      "path": "messages[0].content[1]",
+      "field": "content",
+      "reason": "unsupported-semantic",
+      "detail": "IR DocumentBlock carries no supported file source"
+    },
+    {
+      "path": "messages[0].content[2]",
+      "field": "content",
+      "reason": "unsupported-semantic",
+      "detail": "IR DocumentBlock carries no supported file source"
+    },
+    {
+      "path": "messages[0].content[3]",
+      "field": "content",
+      "reason": "unsupported-semantic",
+      "detail": "IR DocumentBlock carries no supported file source"
+    }
+  ],
+  "tags": ["cross", "document", "request", "n-an-16", "n-cc-14", "loss"]
+}
