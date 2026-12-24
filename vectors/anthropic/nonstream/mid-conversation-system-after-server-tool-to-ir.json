@@ -1,0 +1,83 @@
+{
+  "name": "anthropic.nonstream.mid-conversation-system-after-server-tool-to-ir",
+  "description": "A text-only mid-conversation system message after an assistant turn ending in web_search_tool_result folds into request system with one degraded loss (N-AN-15).",
+  "spec_version": "0.3.0",
+  "mode": "nonstream",
+  "conversion": "to-ir",
+  "source": {"protocol": "anthropic"},
+  "input": {
+    "model": "claude-opus-5-5",
+    "max_tokens": 1024,
+    "system": [{"type": "text", "text": "Base."}],
+    "messages": [
+      {"role": "user", "content": "search"},
+      {
+        "role": "assistant",
+        "content": [
+          {
+            "type": "server_tool_use",
+            "id": "srvtoolu_1",
+            "name": "web_search",
+            "input": {"query": "news"},
+            "caller": {"type": "direct"}
+          },
+          {
+            "type": "web_search_tool_result",
+            "tool_use_id": "srvtoolu_1",
+            "content": [
+              {
+                "type": "web_search_result",
+                "url": "https://example.com/a",
+                "title": "A",
+                "encrypted_content": "CIPHER"
+              }
+            ],
+            "caller": {"type": "direct"}
+          }
+        ]
+      },
+      {"role": "system", "content": "Be brief."},
+      {"role": "assistant", "content": "Done."}
+    ]
+  },
+  "expected_ir": {
+    "specVersion": "0.3.0",
+    "model": "claude-opus-5-5",
+    "system": [
+      {"type": "text", "text": "Base."},
+      {"type": "text", "text": "Be brief."}
+    ],
+    "messages": [
+      {"role": "user", "content": [{"type": "text", "text": "search"}]},
+      {
+        "role": "assistant",
+        "content": [
+          {
+            "type": "server_tool_use",
+            "id": "srvtoolu_1",
+            "name": "web_search",
+            "input": "{\"query\":\"news\"}",
+            "caller": "{\"type\":\"direct\"}"
+          },
+          {
+            "type": "web_search_tool_result",
+            "tool_use_id": "srvtoolu_1",
+            "content": "[{\"encrypted_content\":\"CIPHER\",\"title\":\"A\",\"type\":\"web_search_result\",\"url\":\"https://example.com/a\"}]",
+            "caller": "{\"type\":\"direct\"}"
+          }
+        ]
+      },
+      {"role": "assistant", "content": [{"type": "text", "text": "Done."}]}
+    ],
+    "params": {"max_tokens": 1024}
+  },
+  "expected_losses": [
+    {
+      "path": "messages[2].role",
+      "field": "role",
+      "reason": "degraded",
+      "detail": "Anthropic mid-conversation system message is carried as request-level system content; mid-conversation position is not preserved."
+    }
+  ],
+  "tags": ["system", "request", "N-AN-15", "web-search-history"]
+}

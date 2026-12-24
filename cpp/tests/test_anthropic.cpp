@@ -171,7 +171,7 @@ int main() {
         }
     }
     CHECK(rep_res->failures.empty());
-    CHECK(rep_res->executed == 154);
+    CHECK(rep_res->executed == 156);
 
     // Test non-positive budget rejection in enabled thinking
     {
@@ -283,6 +283,36 @@ int main() {
         auto dec_asst = oxa::anthropic::messages::decode_request(*err_asst);
         CHECK(!dec_asst.ok());
         CHECK(dec_asst.status().to_string().find("system message must follow a user turn") != std::string::npos);
+
+        auto ok_pause = oxa::json::parse(R"({
+            "model": "claude-opus-5-5", "max_tokens": 16,
+            "messages": [
+                {"role": "user", "content": "search"},
+                {"role": "assistant", "content": [{"type": "web_search_tool_result", "tool_use_id": "srvtoolu_1", "content": []}]},
+                {"role": "system", "content": "Be brief."}
+            ]
+        })");
+        CHECK(ok_pause.ok());
+        auto dec_pause = oxa::anthropic::messages::decode_request(*ok_pause);
+        CHECK(dec_pause.ok());
+        if (dec_pause.ok()) {
+            CHECK(dec_pause->value.system.size() == 1);
+            CHECK(dec_pause->value.system[0].text == "Be brief.");
+            CHECK(dec_pause->losses[0].path == "messages[2].role");
+        }
+
+        auto err_change = oxa::json::parse(R"({
+            "model": "claude-opus-5-5", "max_tokens": 16,
+            "messages": [
+                {"role": "user", "content": "search"},
+                {"role": "assistant", "content": [{"type": "web_search_tool_result", "tool_use_id": "srvtoolu_1", "content": []}]},
+                {"role": "system", "content": [{"type": "tool_addition", "tool": {"type": "tool_reference", "name": "get_weather"}}]}
+            ]
+        })");
+        CHECK(err_change.ok());
+        auto dec_change = oxa::anthropic::messages::decode_request(*err_change);
+        CHECK(!dec_change.ok());
+        CHECK(dec_change.status().to_string().find("system message must follow a user turn") != std::string::npos);
 
         // Content error: non-text block
         auto err_content = oxa::json::parse(R"({
