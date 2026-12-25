@@ -258,10 +258,30 @@ type rawJSONDuplicate struct {
 	key   string
 }
 
+const rawJSONArenaBlock = 16
+
+type rawJSONArena struct {
+	block *[rawJSONArenaBlock]rawJSONNode
+	used  int
+}
+
+func (a *rawJSONArena) newNode(kind byte, start int) *rawJSONNode {
+	if a.block == nil || a.used == rawJSONArenaBlock {
+		a.block = new([rawJSONArenaBlock]rawJSONNode)
+		a.used = 0
+	}
+	node := &a.block[a.used]
+	a.used++
+	node.kind = kind
+	node.start = start
+	return node
+}
+
 func parseRawJSON(raw []byte) (*rawJSONNode, error) {
 	position := 0
 	var duplicate rawJSONDuplicate
-	node, err := parseRawJSONNode(raw, &position, &duplicate)
+	var arena rawJSONArena
+	node, err := parseRawJSONNode(raw, &position, &duplicate, &arena)
 	if err != nil {
 		return nil, fmt.Errorf("malformed JSON")
 	}
@@ -275,12 +295,12 @@ func parseRawJSON(raw []byte) (*rawJSONNode, error) {
 	return node, nil
 }
 
-func parseRawJSONNode(raw []byte, position *int, duplicate *rawJSONDuplicate) (*rawJSONNode, error) {
+func parseRawJSONNode(raw []byte, position *int, duplicate *rawJSONDuplicate, arena *rawJSONArena) (*rawJSONNode, error) {
 	skipRawJSONSpace(raw, position)
 	if *position >= len(raw) {
 		return nil, fmt.Errorf("unexpected end of JSON")
 	}
-	node := &rawJSONNode{kind: raw[*position], start: *position}
+	node := arena.newNode(raw[*position], *position)
 	switch node.kind {
 	case '{':
 		(*position)++
@@ -340,7 +360,7 @@ func parseRawJSONNode(raw []byte, position *int, duplicate *rawJSONDuplicate) (*
 				duplicate.found = true
 				duplicate.key = key
 			}
-			value, err := parseRawJSONNode(raw, position, duplicate)
+			value, err := parseRawJSONNode(raw, position, duplicate, arena)
 			if err != nil {
 				return nil, err
 			}
@@ -369,7 +389,7 @@ func parseRawJSONNode(raw []byte, position *int, duplicate *rawJSONDuplicate) (*
 		var itemBuf [8]*rawJSONNode
 		items := itemBuf[:0]
 		for {
-			item, err := parseRawJSONNode(raw, position, duplicate)
+			item, err := parseRawJSONNode(raw, position, duplicate, arena)
 			if err != nil {
 				return nil, err
 			}
