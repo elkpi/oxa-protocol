@@ -151,3 +151,24 @@ func TestDecodeSimpleTextStreamEventRawMatchesJSON(t *testing.T) {
 		t.Fatalf("duplicate key error = %v", err)
 	}
 }
+
+func TestVariantCacheBounds(t *testing.T) {
+	schema := schemaForRawTypeSeen(reflect.TypeOf(Request{}), make(map[reflect.Type]*rawJSONSchema))
+	branch := schema.fields["tools"].items
+	for i := 1; i <= 128; i++ {
+		node, err := parseRawJSON([]byte(`{"type":"vendor_` + strings.Repeat("x", i) + `"}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		branch.selectVariant(node)
+	}
+	var count, bytes int
+	branch.variants.Range(func(key, _ any) bool {
+		count++
+		bytes += len(key.(rawJSONVariantKey).typeName)
+		return true
+	})
+	if count >= 128 || bytes > 4096 {
+		t.Fatalf("retained %d variants (%d type bytes) from 128 vendor names", count, bytes)
+	}
+}

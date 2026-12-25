@@ -34,8 +34,7 @@ type rawJSONSchema struct {
 	variant         func(*rawJSONNode) *rawJSONSchema
 	variants        sync.Map
 	variantConstant bool
-	variantOnce     sync.Once
-	variantResolved *rawJSONSchema
+	variantCount    int
 	variantCache    atomic.Pointer[rawJSONVariantEntry]
 	opaque          bool
 }
@@ -55,39 +54,38 @@ var (
 	rawSchemaBuildMu sync.Mutex
 )
 
-// selectVariant resolves a node-dependent schema once per node shape. Lazy
-// variants otherwise rebuild reflection-based field maps for every block.
+// 各个 variant 闭包共享构造时的 seen 表。固定分支也要在同一把锁内首次构造。
 func (s *rawJSONSchema) selectVariant(node *rawJSONNode) *rawJSONSchema {
 	if s.variant == nil {
 		return s
 	}
-	if s.variantConstant {
-		s.variantOnce.Do(func() { s.variantResolved = s.variant(nil) })
-		return s.variantResolved
+	var key rawJSONVariantKey
+	if node != nil && !s.variantConstant {
+		key.kind = node.kind
+		key.typeName, _ = rawJSONStringField(node, "type")
 	}
-	if node == nil {
-		return s.variant(node)
-	}
-	typeName, _ := rawJSONStringField(node, "type")
-	key := rawJSONVariantKey{kind: node.kind, typeName: typeName}
 	if entry := s.variantCache.Load(); entry != nil && entry.key == key {
 		return entry.schema
 	}
 	if cached, ok := s.variants.Load(key); ok {
-		resolved := cached.(*rawJSONSchema)
-		s.variantCache.Store(&rawJSONVariantEntry{key: key, schema: resolved})
-		return resolved
+		entry := cached.(*rawJSONVariantEntry)
+		s.variantCache.Store(entry)
+		return entry.schema
 	}
 	rawSchemaBuildMu.Lock()
 	defer rawSchemaBuildMu.Unlock()
 	if cached, ok := s.variants.Load(key); ok {
-		resolved := cached.(*rawJSONSchema)
-		s.variantCache.Store(&rawJSONVariantEntry{key: key, schema: resolved})
-		return resolved
+		return cached.(*rawJSONVariantEntry).schema
 	}
 	resolved := s.variant(node)
-	s.variants.Store(key, resolved)
-	s.variantCache.Store(&rawJSONVariantEntry{key: key, schema: resolved})
+	// type 由输入提供：常驻表只收录有限的已知形状，其余仅记忆最近一次结果。
+	if s.variantCount < 32 && len(key.typeName) <= 64 && (resolved != nil || key.typeName == "") {
+		s.variants.Store(key, &rawJSONVariantEntry{key: key, schema: resolved})
+		s.variantCount++
+	}
+	if len(key.typeName) <= 256 {
+		s.variantCache.Store(&rawJSONVariantEntry{key: key, schema: resolved})
+	}
 	return resolved
 }
 
@@ -1147,7 +1145,7 @@ func schemaForResponseBlock(seen map[reflect.Type]*rawJSONSchema) *rawJSONSchema
 				map[string]*rawJSONSchema{
 					"content": {variant: func(content *rawJSONNode) *rawJSONSchema {
 						if content != nil && content.kind == '[' {
-							return &rawJSONSchema{items: schemaForResponseBlock(seen)}
+							return &rawJSONSchema{items: schema}
 						}
 						return nil
 					}},
