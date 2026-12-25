@@ -606,6 +606,8 @@ func parseRawJSONNode(raw []byte, position *int, duplicate *rawJSONDuplicate) (*
 			return node, nil
 		}
 		var seen map[string]struct{}
+		var fieldBuf [8]rawJSONField
+		fields := fieldBuf[:0]
 		for {
 			skipRawJSONSpace(raw, position)
 			keyStart := *position
@@ -614,7 +616,7 @@ func parseRawJSONNode(raw []byte, position *int, duplicate *rawJSONDuplicate) (*
 				return nil, fmt.Errorf("invalid object key")
 			}
 			var key string
-			if simple, ok := simpleRawJSONString(raw[keyStart:keyEnd]); ok {
+			if simple, ok := simpleRawJSONKey(raw[keyStart:keyEnd]); ok {
 				key = simple
 			} else if err := json.Unmarshal(raw[keyStart:keyEnd], &key); err != nil {
 				return nil, err
@@ -633,15 +635,15 @@ func parseRawJSONNode(raw []byte, position *int, duplicate *rawJSONDuplicate) (*
 					seen[key] = struct{}{}
 				}
 			} else {
-				for _, previous := range node.fields {
+				for _, previous := range fields {
 					if previous.name == key {
 						duplicateSeen = true
 						break
 					}
 				}
-				if len(node.fields) >= 8 {
-					seen = make(map[string]struct{}, len(node.fields)+2)
-					for _, previous := range node.fields {
+				if len(fields) >= 8 {
+					seen = make(map[string]struct{}, len(fields)+2)
+					for _, previous := range fields {
 						seen[previous.name] = struct{}{}
 					}
 					if !duplicateSeen {
@@ -657,7 +659,7 @@ func parseRawJSONNode(raw []byte, position *int, duplicate *rawJSONDuplicate) (*
 			if err != nil {
 				return nil, err
 			}
-			node.fields = append(node.fields, rawJSONField{name: key, keyOffset: keyStart, value: value})
+			fields = append(fields, rawJSONField{name: key, keyOffset: keyStart, value: value})
 			skipRawJSONSpace(raw, position)
 			if *position < len(raw) && raw[*position] == ',' {
 				(*position)++
@@ -666,6 +668,7 @@ func parseRawJSONNode(raw []byte, position *int, duplicate *rawJSONDuplicate) (*
 			if *position < len(raw) && raw[*position] == '}' {
 				(*position)++
 				node.end = *position
+				node.fields = append([]rawJSONField(nil), fields...)
 				return node, nil
 			}
 			return nil, fmt.Errorf("unterminated object")
@@ -678,12 +681,14 @@ func parseRawJSONNode(raw []byte, position *int, duplicate *rawJSONDuplicate) (*
 			node.end = *position
 			return node, nil
 		}
+		var itemBuf [8]*rawJSONNode
+		items := itemBuf[:0]
 		for {
 			item, err := parseRawJSONNode(raw, position, duplicate)
 			if err != nil {
 				return nil, err
 			}
-			node.items = append(node.items, item)
+			items = append(items, item)
 			skipRawJSONSpace(raw, position)
 			if *position < len(raw) && raw[*position] == ',' {
 				(*position)++
@@ -692,6 +697,7 @@ func parseRawJSONNode(raw []byte, position *int, duplicate *rawJSONDuplicate) (*
 			if *position < len(raw) && raw[*position] == ']' {
 				(*position)++
 				node.end = *position
+				node.items = append([]*rawJSONNode(nil), items...)
 				return node, nil
 			}
 			return nil, fmt.Errorf("unterminated array")
