@@ -174,18 +174,59 @@ var rawJSONInternedKeys = map[string]string{
 	"verbosity":                      "verbosity",
 }
 
+const rawJSONKeyTableSize = 512
+
+var rawJSONInternedKeyTable = func() [rawJSONKeyTableSize]string {
+	var table [rawJSONKeyTableSize]string
+	for key := range rawJSONInternedKeys {
+		hash := uint32(2166136261)
+		for index := 0; index < len(key); index++ {
+			hash ^= uint32(key[index])
+			hash *= 16777619
+		}
+		slot := hash & (rawJSONKeyTableSize - 1)
+		for table[slot] != "" {
+			slot = (slot + 1) & (rawJSONKeyTableSize - 1)
+		}
+		table[slot] = key
+	}
+	return table
+}()
+
+func rawJSONKeyMatches(raw []byte, key string) bool {
+	if len(raw) != len(key) {
+		return false
+	}
+	for index := range raw {
+		if raw[index] != key[index] {
+			return false
+		}
+	}
+	return true
+}
+
 func simpleRawJSONKey(raw []byte) (string, bool) {
 	if len(raw) < 2 || raw[0] != '"' || raw[len(raw)-1] != '"' {
 		return "", false
 	}
 	body := raw[1 : len(raw)-1]
+	hash := uint32(2166136261)
 	for _, b := range body {
 		if b < 0x20 || b >= 0x80 || b == '\\' {
 			return "", false
 		}
+		hash ^= uint32(b)
+		hash *= 16777619
 	}
-	if key, ok := rawJSONInternedKeys[string(body)]; ok {
-		return key, true
+	slot := hash & (rawJSONKeyTableSize - 1)
+	for {
+		candidate := rawJSONInternedKeyTable[slot]
+		if candidate == "" {
+			return string(body), true
+		}
+		if rawJSONKeyMatches(body, candidate) {
+			return candidate, true
+		}
+		slot = (slot + 1) & (rawJSONKeyTableSize - 1)
 	}
-	return string(body), true
 }
