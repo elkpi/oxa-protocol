@@ -1,6 +1,9 @@
 package messages
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestRawJSONNumberTokenValidation(t *testing.T) {
 	for _, token := range []string{"0", "-0", "1", "123", "-123", "1.5", "1e+01", "1E-2", "0.0e0"} {
@@ -33,6 +36,27 @@ func TestSimpleRawJSONString(t *testing.T) {
 	for _, raw := range []string{`"a\nb"`, `"a\u0041"`, `"é"`, "\"a\x00b\""} {
 		if _, ok := simpleRawJSONString([]byte(raw)); ok {
 			t.Fatalf("simpleRawJSONString(%q) unexpectedly accepted", raw)
+		}
+	}
+}
+
+func TestParseRawJSONRejectsDuplicateKeys(t *testing.T) {
+	for _, input := range []string{
+		`{"a":1,"a":2}`,
+		`{"a":1,"\u0061":2}`,
+		`{"outer":{"k":1,"k":2}}`,
+		`{"a":1,"b":1,"c":1,"d":1,"e":1,"f":1,"g":1,"h":1,"i":1,"a":2}`,
+	} {
+		if _, err := parseRawJSON([]byte(input)); err == nil || !strings.Contains(err.Error(), "duplicate object key") {
+			t.Fatalf("parseRawJSON(%s) error = %v, want duplicate object key", input, err)
+		}
+	}
+	for _, input := range []string{
+		`{"a":1,"b":2,"c":3,"d":4,"e":5,"f":6,"g":7,"h":8,"i":9}`,
+		`[{"a":1},{"a":2}]`,
+	} {
+		if _, err := parseRawJSON([]byte(input)); err != nil {
+			t.Fatalf("parseRawJSON(%s) error = %v, want nil", input, err)
 		}
 	}
 }
