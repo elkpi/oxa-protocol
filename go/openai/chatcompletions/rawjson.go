@@ -951,8 +951,8 @@ func (d *StreamDecoder) FeedJSON(raw []byte) ([]ir.Event, error) {
 	if err != nil {
 		return nil, fmt.Errorf("chatcompletions: chunk JSON: %w", err)
 	}
-	chunk, simple := decodeSimpleChunkFromRaw(root, raw)
-	if !simple {
+	chunk, simpleChunk := decodeSimpleChunkFromRaw(root, raw)
+	if !simpleChunk {
 		// Typed decoding sees only exact-name envelope members of choices[0]; a
 		// case-variant member stays unknown and is reported by the raw audit
 		// against the original document (spec/20 N-S-5).
@@ -983,6 +983,9 @@ func (d *StreamDecoder) FeedJSON(raw []byte) ([]ir.Event, error) {
 		return nil, err
 	}
 	defer d.finishToolExtensions(before)
+	if simpleChunk && len(d.losses) == before {
+		return events, nil
+	}
 	dropped, overrides := d.streamToolAudit(d.losses[before:], &chunk)
 	audited, locations := inspectRawJSON(root, schemaForRawType(reflect.TypeOf(Chunk{})), "", dropped, overrides, len(d.losses[before:]) > 0)
 	ordered := orderRawLosses(d.losses[before:], audited, locations)

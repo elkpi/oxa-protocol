@@ -656,8 +656,10 @@ func (d *StreamDecoder) FeedJSON(raw []byte) ([]ir.Event, error) {
 	}
 	streamSchema := schemaForRawType(reflect.TypeOf(StreamEvent{}))
 	var event StreamEvent
+	simpleEvent := false
 	if simple, ok := decodeSimpleStreamEventFromRaw(root, raw); ok {
 		event = simple
+		simpleEvent = true
 	} else {
 		kind, _ := rawJSONStringField(root, "type")
 		// Go's decoder matches member names case-insensitively, so a case-variant
@@ -693,6 +695,9 @@ func (d *StreamDecoder) FeedJSON(raw []byte) ([]ir.Event, error) {
 	events, err := d.Feed(&event)
 	if err != nil {
 		return nil, err
+	}
+	if simpleEvent && len(d.losses) == before {
+		return events, nil
 	}
 	dropped := droppedUnits(d.losses[before:])
 	// A skipped unit stays open across its done and snapshot events; absorb
