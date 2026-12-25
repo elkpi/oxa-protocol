@@ -435,10 +435,11 @@ enabled and the origin must be `generate_content` (spec/01 §3.10, spec/02
   native source provided no title. `url` is carried verbatim. Companion offsets
   are Unicode scalar-value offsets in the bound `TextBlock.Text`. Chat
   Completions renders all assistant `TextBlock`s concatenated, in content
-  order, into the single `message.content` string (N-CC-8); the encoder
-  therefore adds the scalar-value count of every earlier `TextBlock` in
-  `Response.Content` to both offsets before conversion, so a citation bound to
-  block `i` addresses its position in the concatenated `message.content`.
+  order, into the single `message.content` string (N-CC-8). The encoder shifts
+  each citation bound to block `i` by the UTF-16 code-unit length of every
+  earlier `TextBlock` in `Response.Content` (equivalently, adds the scalar-value
+  count of every earlier `TextBlock` to both offsets before conversion), so the
+  wire range addresses its position in the concatenated `message.content`.
   Non-text blocks contribute no characters. The written offset unit is the
   UTF-16 code unit: `start_index` is the code-unit index of the first cited
   scalar value (inclusive), and `end_index` is the code-unit index immediately

@@ -2,8 +2,7 @@ package chatcompletions
 
 import (
 	"fmt"
-	"strings"
-	"unicode/utf8"
+	"sort"
 
 	"github.com/elkpi/oxa-protocol/go/v4/ir"
 )
@@ -21,56 +20,69 @@ func EncodeResponseWithCitations(resp *ir.Response, citations []ir.WebCitation, 
 	return encodeResponse(resp, citations, opts...)
 }
 
-// encodeWebCitationAnnotations shifts each companion citation from its bound
-// TextBlock into the concatenated assistant message.content (N-CC-8), then
-// writes the range in UTF-16 code units (N-CC-19). The caller validates the
-// companion with ir.ValidateWebCitations.
-func encodeWebCitationAnnotations(blocks []ir.Block, citations []ir.WebCitation) []Annotation {
-	if len(citations) == 0 {
-		return nil
-	}
-	prefix := make([]int, len(blocks))
-	var content strings.Builder
-	scalars := 0
-	for i, block := range blocks {
-		prefix[i] = scalars
-		if textBlock, ok := block.(ir.TextBlock); ok {
-			content.WriteString(textBlock.Text)
-			scalars += utf8.RuneCountInString(textBlock.Text)
-		}
-	}
-	fullText := content.String()
-	out := make([]Annotation, 0, len(citations))
-	for _, citation := range citations {
-		base := prefix[citation.BlockIndex]
-		start := utf16Offset(fullText, base+citation.StartIndex)
-		end := utf16Offset(fullText, base+citation.EndIndex)
-		out = append(out, Annotation{
-			Type: "url_citation",
-			URLCitation: URLCitation{
-				StartIndex: int64(start),
-				EndIndex:   int64(end),
-				Title:      citation.Title,
-				URL:        citation.URL,
-			},
-		})
-	}
-	return out
+type webCitationOffsetRequest struct {
+	annotation int
+	end        bool
+	scalar     int
 }
 
-func utf16Offset(text string, scalarOffset int) int {
-	index := 0
-	units := 0
-	for _, r := range text {
-		if index == scalarOffset {
-			return units
+// encodeWebCitationAnnotations resolves each companion citation's scalar range
+// directly in its bound TextBlock and shifts it by the UTF-16 code-unit length
+// of every earlier TextBlock (spec/10 N-CC-19). It scans each TextBlock once
+// and trusts ir.ValidateWebCitations for the companion invariants.
+func encodeWebCitationAnnotations(blocks []ir.Block, citations []ir.WebCitation) []Annotation {
+	annotations := make([]Annotation, len(citations))
+	groups := make([][]webCitationOffsetRequest, len(blocks))
+	for index, citation := range citations {
+		annotations[index] = Annotation{
+			Type: "url_citation",
+			URLCitation: URLCitation{
+				Title: citation.Title,
+				URL:   citation.URL,
+			},
 		}
-		if r > 0xFFFF {
-			units += 2
-		} else {
-			units++
-		}
-		index++
+		groups[citation.BlockIndex] = append(groups[citation.BlockIndex],
+			webCitationOffsetRequest{annotation: index, scalar: citation.StartIndex},
+			webCitationOffsetRequest{annotation: index, end: true, scalar: citation.EndIndex},
+		)
 	}
-	return units
+	for index := range groups {
+		requests := groups[index]
+		sort.Slice(requests, func(a, b int) bool { return requests[a].scalar < requests[b].scalar })
+	}
+	base := int64(0)
+	for blockIndex, block := range blocks {
+		textBlock, ok := block.(ir.TextBlock)
+		if !ok {
+			continue
+		}
+		requests := groups[blockIndex]
+		next := 0
+		scalar := 0
+		localUnits := int64(0)
+		resolve := func() {
+			for next < len(requests) && requests[next].scalar == scalar {
+				offset := base + localUnits
+				citation := &annotations[requests[next].annotation].URLCitation
+				if requests[next].end {
+					citation.EndIndex = offset
+				} else {
+					citation.StartIndex = offset
+				}
+				next++
+			}
+		}
+		for _, character := range textBlock.Text {
+			resolve()
+			if character > 0xFFFF {
+				localUnits += 2
+			} else {
+				localUnits++
+			}
+			scalar++
+		}
+		resolve()
+		base += localUnits
+	}
+	return annotations
 }

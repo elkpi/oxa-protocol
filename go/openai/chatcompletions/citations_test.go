@@ -132,6 +132,7 @@ func TestEncodeResponseWithCitationsRejectsMalformedCompanion(t *testing.T) {
 		"empty url":           {{BlockIndex: 0, URL: "", Title: "A", StartIndex: 0, EndIndex: 1}},
 		"block out of range":  {{BlockIndex: 3, URL: "https://example.test/a", StartIndex: 0, EndIndex: 1}},
 		"negative block":      {{BlockIndex: -1, URL: "https://example.test/a", StartIndex: 0, EndIndex: 1}},
+		"negative start":      {{BlockIndex: 0, URL: "https://example.test/a", StartIndex: -1, EndIndex: 1}},
 		"range out of bounds": {{BlockIndex: 0, URL: "https://example.test/a", StartIndex: 0, EndIndex: 3}},
 		"inverted range":      {{BlockIndex: 0, URL: "https://example.test/a", StartIndex: 2, EndIndex: 1}},
 		"empty range":         {{BlockIndex: 0, URL: "https://example.test/a", StartIndex: 1, EndIndex: 1}},
@@ -158,6 +159,23 @@ func TestDecodeResponseStillReportsAnnotationsLoss(t *testing.T) {
 	_, losses, err := DecodeResponseJSON(raw)
 	if err != nil {
 		t.Fatalf("DecodeResponseJSON: %v", err)
+	}
+	if len(losses) != 1 || losses[0].Path != "choices[0].message.annotations" ||
+		losses[0].Field != "annotations" || losses[0].Reason != ir.LossUnmappedField {
+		t.Fatalf("losses = %+v, want one message.annotations unmapped-field loss", losses)
+	}
+}
+
+func TestDecodeResponseTypedReportsAnnotationsLoss(t *testing.T) {
+	wire, _, err := EncodeResponseWithCitations(citationResponse(), []ir.WebCitation{
+		{BlockIndex: 0, URL: "https://example.test/a", Title: "A", StartIndex: 0, EndIndex: 1},
+	})
+	if err != nil {
+		t.Fatalf("EncodeResponseWithCitations: %v", err)
+	}
+	_, losses, err := DecodeResponse(wire)
+	if err != nil {
+		t.Fatalf("DecodeResponse: %v", err)
 	}
 	if len(losses) != 1 || losses[0].Path != "choices[0].message.annotations" ||
 		losses[0].Field != "annotations" || losses[0].Reason != ir.LossUnmappedField {

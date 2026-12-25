@@ -543,46 +543,61 @@ def encode_response_with_citations(
     return _encode_response(resp, citations, table, gemini_compat_output)
 
 
-def _utf16_offset(text: str, scalar_offset: int) -> int:
-    index = 0
-    units = 0
-    for character in text:
-        if index == scalar_offset:
-            return units
-        units += 2 if ord(character) > 0xFFFF else 1
-        index += 1
-    return units
-
-
 def _web_citation_annotations(
     blocks: Sequence[Block], citations: Sequence[WebCitation]
 ) -> list[dict[str, Any]]:
-    if not citations:
-        return []
-    prefixes: list[int] = []
-    chunks: list[str] = []
-    scalars = 0
-    for block in blocks:
-        prefixes.append(scalars)
-        if isinstance(block, TextBlock):
-            chunks.append(block.text)
-            scalars += len(block.text)
-    content = "".join(chunks)
-    annotations: list[dict[str, Any]] = []
-    for citation in citations:
-        base = prefixes[citation.block_index]
-        annotations.append(
-            {
-                "type": "url_citation",
-                "url_citation": {
-                    "start_index": _utf16_offset(content, base + citation.start_index),
-                    "end_index": _utf16_offset(content, base + citation.end_index),
-                    "title": citation.title,
-                    "url": citation.url,
-                },
-            }
+    starts = [0] * len(citations)
+    ends = [0] * len(citations)
+    groups: dict[int, list[tuple[int, bool, int]]] = {}
+    for annotation, citation in enumerate(citations):
+        groups.setdefault(citation.block_index, []).extend(
+            (
+                (annotation, False, citation.start_index),
+                (annotation, True, citation.end_index),
+            )
         )
-    return annotations
+    for requests in groups.values():
+        requests.sort(key=lambda request: request[2])
+    base = 0
+    for block_index, block in enumerate(blocks):
+        if not isinstance(block, TextBlock):
+            continue
+        requests = groups.get(block_index, ())
+        next_request = 0
+        scalar = 0
+        local_units = 0
+
+        def resolve() -> None:
+            nonlocal next_request
+            while (
+                next_request < len(requests)
+                and requests[next_request][2] == scalar
+            ):
+                annotation, is_end, _ = requests[next_request]
+                if is_end:
+                    ends[annotation] = base + local_units
+                else:
+                    starts[annotation] = base + local_units
+                next_request += 1
+
+        for character in block.text:
+            resolve()
+            local_units += 2 if ord(character) > 0xFFFF else 1
+            scalar += 1
+        resolve()
+        base += local_units
+    return [
+        {
+            "type": "url_citation",
+            "url_citation": {
+                "start_index": starts[annotation],
+                "end_index": ends[annotation],
+                "title": citation.title,
+                "url": citation.url,
+            },
+        }
+        for annotation, citation in enumerate(citations)
+    ]
 
 
 def _encode_response(

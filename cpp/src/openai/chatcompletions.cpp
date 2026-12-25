@@ -1992,61 +1992,76 @@ StatusOr<ir::SignatureConversion<ir::Response>> decode_response_with_signature_b
 
 namespace {
 
-std::int64_t cc_utf8_scalar_count(std::string_view text) {
-    std::int64_t count = 0;
-    for (const unsigned char byte : text) {
-        if ((byte & 0xC0) != 0x80) ++count;
-    }
-    return count;
-}
+struct cc_offset_request {
+    std::size_t annotation = 0;
+    bool end = false;
+    std::int64_t scalar = 0;
+};
 
-std::int64_t cc_utf16_offset(std::string_view text, std::int64_t code_point_offset) {
-    std::int64_t index = 0;
-    std::int64_t units = 0;
-    for (std::size_t i = 0; i < text.size();) {
-        if (index == code_point_offset) return units;
-        const unsigned char lead = static_cast<unsigned char>(text[i]);
-        std::size_t length = lead < 0x80 ? 1 : (lead & 0xE0) == 0xC0 ? 2
-                                          : (lead & 0xF0) == 0xE0 ? 3 : 4;
-        if (i + length > text.size()) length = text.size() - i;
-        units += length == 4 ? 2 : 1;
-        i += length;
-        ++index;
-    }
-    return units;
-}
-
-StatusOr<json::Value> cc_web_citation_annotations(
+json::Value cc_web_citation_annotations(
     const std::vector<ir::Block>& blocks,
     const std::vector<ir::WebCitation>& citations) {
-    std::vector<std::int64_t> prefix(blocks.size(), 0);
-    std::string content;
-    std::int64_t scalars = 0;
-    for (std::size_t i = 0; i < blocks.size(); ++i) {
-        prefix[i] = scalars;
-        if (const auto* tb = std::get_if<ir::TextBlock>(&blocks[i])) {
-            content += tb->text;
-            scalars += cc_utf8_scalar_count(tb->text);
+    std::vector<std::int64_t> starts(citations.size(), 0);
+    std::vector<std::int64_t> ends(citations.size(), 0);
+    std::vector<std::vector<cc_offset_request>> groups(blocks.size());
+    for (std::size_t annotation = 0; annotation < citations.size(); ++annotation) {
+        const auto& citation = citations[annotation];
+        const auto block_index = static_cast<std::size_t>(citation.block_index);
+        groups[block_index].push_back({annotation, false, citation.start_index});
+        groups[block_index].push_back({annotation, true, citation.end_index});
+    }
+    for (auto& requests : groups) {
+        std::sort(requests.begin(), requests.end(),
+                  [](const cc_offset_request& a, const cc_offset_request& b) {
+                      return a.scalar < b.scalar;
+                  });
+    }
+    std::int64_t base = 0;
+    for (std::size_t block_index = 0; block_index < blocks.size(); ++block_index) {
+        const auto* text_block = std::get_if<ir::TextBlock>(&blocks[block_index]);
+        if (text_block == nullptr) continue;
+        const auto& requests = groups[block_index];
+        std::size_t next = 0;
+        std::int64_t scalar = 0;
+        std::int64_t local_units = 0;
+        const auto resolve = [&]() {
+            while (next < requests.size() && requests[next].scalar == scalar) {
+                const auto offset = base + local_units;
+                if (requests[next].end) {
+                    ends[requests[next].annotation] = offset;
+                } else {
+                    starts[requests[next].annotation] = offset;
+                }
+                ++next;
+            }
+        };
+        for (std::size_t i = 0; i < text_block->text.size();) {
+            resolve();
+            const unsigned char lead = static_cast<unsigned char>(text_block->text[i]);
+            std::size_t length = lead < 0x80 ? 1 : (lead & 0xE0) == 0xC0 ? 2
+                                              : (lead & 0xF0) == 0xE0 ? 3 : 4;
+            if (i + length > text_block->text.size()) {
+                length = text_block->text.size() - i;
+            }
+            local_units += length == 4 ? 2 : 1;
+            i += length;
+            ++scalar;
         }
+        resolve();
+        base += local_units;
     }
     json::Value annotations = json::Value::array();
-    for (const auto& citation : citations) {
-        if (citation.block_index < 0 ||
-            static_cast<std::size_t>(citation.block_index) >= prefix.size()) {
-            return invalid_argument("chatcompletions: web citation block index is out of range");
-        }
-        const auto base = prefix[static_cast<std::size_t>(citation.block_index)];
-        const auto start = base + citation.start_index;
-        const auto end = base + citation.end_index;
-        json::Value annotation = json::Value::object();
-        annotation.set("type", json::Value::string("url_citation"));
+    for (std::size_t annotation = 0; annotation < citations.size(); ++annotation) {
+        const auto& citation = citations[annotation];
+        json::Value item = json::Value::object();
+        item.set("type", json::Value::string("url_citation"));
         json::Value nested = json::Value::object();
-        nested.set("start_index", json::Value::integer(cc_utf16_offset(content, start)));
-        nested.set("end_index", json::Value::integer(cc_utf16_offset(content, end)));
+        nested.set("start_index", json::Value::integer(starts[annotation]));
+        nested.set("end_index", json::Value::integer(ends[annotation]));
         nested.set("title", json::Value::string(citation.title));
         nested.set("url", json::Value::string(citation.url));
-        annotation.set("url_citation", std::move(nested));
-        annotations.push_back(std::move(annotation));
+        item.set("url_citation", std::move(nested));
+        annotations.push_back(std::move(item));
     }
     return annotations;
 }
@@ -2197,8 +2212,7 @@ static StatusOr<Conversion<json::Value>> encode_response_internal(
         msg.set("reasoning_content", json::Value::string(std::move(reasoning)));
     }
     if (!citations.empty()) {
-        OXA_ASSIGN_OR_RETURN(auto annotations, cc_web_citation_annotations(resp.content, citations));
-        msg.set("annotations", std::move(annotations));
+        msg.set("annotations", cc_web_citation_annotations(resp.content, citations));
     }
     const bool has_tool_calls = !tc_arr.as_array().empty();
     if (has_tool_calls) {

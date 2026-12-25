@@ -180,6 +180,26 @@ fn malformed_companion_is_structural_error() {
             }],
         ),
         (
+            "negative block",
+            vec![WebCitation {
+                block_index: -1,
+                url: "https://example.test/a".to_string(),
+                title: "A".to_string(),
+                start_index: 0,
+                end_index: 1,
+            }],
+        ),
+        (
+            "negative start",
+            vec![WebCitation {
+                block_index: 0,
+                url: "https://example.test/a".to_string(),
+                title: "A".to_string(),
+                start_index: -1,
+                end_index: 1,
+            }],
+        ),
+        (
             "out of bounds",
             vec![WebCitation {
                 block_index: 0,
@@ -269,6 +289,29 @@ fn default_decode_still_reports_message_annotations_loss() {
     })
     .to_string();
     let (_, losses) = decode_response_json(&raw, &Config::default()).expect("decode");
+    assert_eq!(losses.len(), 1, "{losses:?}");
+    assert_eq!(losses[0].path, "choices[0].message.annotations");
+    assert_eq!(losses[0].field, "annotations");
+    assert_eq!(losses[0].reason, LossReason::UnmappedField);
+}
+
+#[test]
+fn typed_decode_reports_message_annotations_loss() {
+    let (wire, losses) = encode_response_with_citations(
+        &response(),
+        &[WebCitation {
+            block_index: 0,
+            url: "https://example.test/a".to_string(),
+            title: "A".to_string(),
+            start_index: 0,
+            end_index: 1,
+        }],
+        &Config::default(),
+    )
+    .expect("encode");
+    assert!(losses.is_empty(), "{losses:?}");
+    let (_, losses) =
+        oxa_chatcompletions::decode_response(&wire, &Config::default()).expect("typed decode");
     assert_eq!(losses.len(), 1, "{losses:?}");
     assert_eq!(losses[0].path, "choices[0].message.annotations");
     assert_eq!(losses[0].field, "annotations");

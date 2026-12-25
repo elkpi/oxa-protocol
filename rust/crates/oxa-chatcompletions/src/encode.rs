@@ -742,59 +742,68 @@ pub fn encode_response_with_citations(
     encode_response_internal(resp, citations, config)
 }
 
-fn utf16_offset(text: &str, scalar_offset: usize) -> i64 {
-    let mut units = 0i64;
-    for (index, character) in text.chars().enumerate() {
-        if index == scalar_offset {
-            return units;
+fn web_citation_annotations(blocks: &[Block], citations: &[WebCitation]) -> Vec<Value> {
+    let mut starts = vec![0i64; citations.len()];
+    let mut ends = vec![0i64; citations.len()];
+    let mut groups = vec![Vec::new(); blocks.len()];
+    for (annotation, citation) in citations.iter().enumerate() {
+        let block_index = citation.block_index as usize;
+        groups[block_index].push((annotation, false, citation.start_index as usize));
+        groups[block_index].push((annotation, true, citation.end_index as usize));
+    }
+    for requests in &mut groups {
+        requests.sort_by_key(|request| request.2);
+    }
+    let mut base = 0i64;
+    for (block_index, block) in blocks.iter().enumerate() {
+        let Block::Text { text, .. } = block else {
+            continue;
+        };
+        let requests = &groups[block_index];
+        let mut next = 0usize;
+        let mut scalar = 0usize;
+        let mut local_units = 0i64;
+        for character in text.chars() {
+            while next < requests.len() && requests[next].2 == scalar {
+                let (annotation, is_end, _) = requests[next];
+                let offset = base + local_units;
+                if is_end {
+                    ends[annotation] = offset;
+                } else {
+                    starts[annotation] = offset;
+                }
+                next += 1;
+            }
+            local_units += if character as u32 > 0xFFFF { 2 } else { 1 };
+            scalar += 1;
         }
-        units += if character as u32 > 0xFFFF { 2 } else { 1 };
-    }
-    units
-}
-
-fn web_citation_annotations(
-    blocks: &[Block],
-    citations: &[WebCitation],
-) -> Result<Vec<Value>, Error> {
-    let mut prefix = vec![0usize; blocks.len()];
-    let mut content = String::new();
-    let mut scalars = 0usize;
-    for (index, block) in blocks.iter().enumerate() {
-        prefix[index] = scalars;
-        if let Block::Text { text, .. } = block {
-            content.push_str(text);
-            scalars += text.chars().count();
+        while next < requests.len() && requests[next].2 == scalar {
+            let (annotation, is_end, _) = requests[next];
+            let offset = base + local_units;
+            if is_end {
+                ends[annotation] = offset;
+            } else {
+                starts[annotation] = offset;
+            }
+            next += 1;
         }
+        base += local_units;
     }
-    let mut annotations = Vec::with_capacity(citations.len());
-    for citation in citations {
-        let block_index = usize::try_from(citation.block_index)
-            .map_err(|_| Error::new("chatcompletions: web citation block index is out of range"))?;
-        let base = *prefix.get(block_index).ok_or_else(|| {
-            Error::new("chatcompletions: web citation block index is out of range")
-        })?;
-        let start_local = usize::try_from(citation.start_index)
-            .map_err(|_| Error::new("chatcompletions: web citation range is out of bounds"))?;
-        let end_local = usize::try_from(citation.end_index)
-            .map_err(|_| Error::new("chatcompletions: web citation range is out of bounds"))?;
-        let start = base
-            .checked_add(start_local)
-            .ok_or_else(|| Error::new("chatcompletions: web citation range is out of bounds"))?;
-        let end = base
-            .checked_add(end_local)
-            .ok_or_else(|| Error::new("chatcompletions: web citation range is out of bounds"))?;
-        annotations.push(serde_json::json!({
-            "type": "url_citation",
-            "url_citation": {
-                "start_index": utf16_offset(&content, start),
-                "end_index": utf16_offset(&content, end),
-                "title": citation.title,
-                "url": citation.url,
-            },
-        }));
-    }
-    Ok(annotations)
+    citations
+        .iter()
+        .enumerate()
+        .map(|(annotation, citation)| {
+            serde_json::json!({
+                "type": "url_citation",
+                "url_citation": {
+                    "start_index": starts[annotation],
+                    "end_index": ends[annotation],
+                    "title": citation.title,
+                    "url": citation.url,
+                },
+            })
+        })
+        .collect()
 }
 
 fn encode_response_internal(
@@ -811,7 +820,7 @@ fn encode_response_internal(
     let (mut message, mut losses) =
         encode_assistant_message(&resp.content, "content", config.gemini_compat_output, None)?;
     if !citations.is_empty() {
-        message.annotations = Some(web_citation_annotations(&resp.content, citations)?);
+        message.annotations = Some(web_citation_annotations(&resp.content, citations));
     }
     let has_native_call = resp
         .content

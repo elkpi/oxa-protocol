@@ -800,6 +800,14 @@ pub fn decode_response(wire: &Response, config: &Config) -> Result<(IrResponse, 
             "legacy Chat Completions function_call has no IR equivalent",
         ));
     }
+    if choice.message.annotations.is_some() {
+        losses.push(loss(
+            "choices[0].message.annotations",
+            "annotations",
+            LossReason::UnmappedField,
+            "",
+        ));
+    }
     let (stop, finish_loss) = decode_finish_reason(&choice.finish_reason)?;
     if let Some(finish_loss) = finish_loss {
         losses.push(finish_loss);
