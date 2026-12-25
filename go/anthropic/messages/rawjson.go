@@ -6,6 +6,7 @@ import (
 	"reflect"
 	"sort"
 	"strings"
+	"sync"
 
 	"github.com/elkpi/oxa-protocol/go/v4/ir"
 )
@@ -26,10 +27,45 @@ type rawJSONNode struct {
 }
 
 type rawJSONSchema struct {
-	fields  map[string]*rawJSONSchema
-	items   *rawJSONSchema
-	variant func(*rawJSONNode) *rawJSONSchema
-	opaque  bool
+	fields   map[string]*rawJSONSchema
+	items    *rawJSONSchema
+	variant  func(*rawJSONNode) *rawJSONSchema
+	variants sync.Map
+	opaque   bool
+}
+
+type rawJSONVariantKey struct {
+	kind     byte
+	typeName string
+}
+
+var (
+	rawSchemaCache   sync.Map
+	rawSchemaBuildMu sync.Mutex
+)
+
+// selectVariant resolves a node-dependent schema once per node shape. Lazy
+// variants otherwise rebuild reflection-based field maps for every block.
+func (s *rawJSONSchema) selectVariant(node *rawJSONNode) *rawJSONSchema {
+	if s.variant == nil {
+		return s
+	}
+	if node == nil {
+		return s.variant(node)
+	}
+	typeName, _ := rawJSONStringField(node, "type")
+	key := rawJSONVariantKey{kind: node.kind, typeName: typeName}
+	if cached, ok := s.variants.Load(key); ok {
+		return cached.(*rawJSONSchema)
+	}
+	rawSchemaBuildMu.Lock()
+	defer rawSchemaBuildMu.Unlock()
+	if cached, ok := s.variants.Load(key); ok {
+		return cached.(*rawJSONSchema)
+	}
+	resolved := s.variant(node)
+	s.variants.Store(key, resolved)
+	return resolved
 }
 
 type rawJSONLoss struct {
@@ -222,13 +258,25 @@ func contentFromRaw(raw json.RawMessage) (any, error) {
 		}
 		return text, nil
 	}
-	var nodes []json.RawMessage
-	if err := json.Unmarshal(raw, &nodes); err != nil {
-		return nil, err
+	node, err := parseRawJSON(raw)
+	if err != nil {
+		// Keep the legacy error path for malformed content payloads.
+		var nodes []json.RawMessage
+		if err := json.Unmarshal(raw, &nodes); err != nil {
+			return nil, err
+		}
+		return []BlockWire{}, nil
 	}
-	blocks := make([]BlockWire, 0, len(nodes))
-	for _, node := range nodes {
-		block, err := blockFromRaw(node)
+	if node.kind != '[' {
+		var nodes []json.RawMessage
+		if err := json.Unmarshal(raw, &nodes); err != nil {
+			return nil, err
+		}
+		return []BlockWire{}, nil
+	}
+	blocks := make([]BlockWire, 0, len(node.items))
+	for _, item := range node.items {
+		block, err := blockFromRaw(raw, item)
 		if err != nil {
 			return nil, err
 		}
@@ -237,32 +285,23 @@ func contentFromRaw(raw json.RawMessage) (any, error) {
 	return blocks, nil
 }
 
-func blockFromRaw(raw json.RawMessage) (BlockWire, error) {
-	node, err := parseRawJSON(raw)
-	if err != nil {
-		var block BlockWire
-		err := json.Unmarshal(raw, &block)
-		return block, err
-	}
-	blockSchema := schemaForRawType(reflect.TypeOf(BlockWire{}))
-	cleanJSON := filterKnownJSON(raw, node, blockSchema)
+// blockFromRaw decodes one block from the already filtered request content
+// tree. raw is the content-array source that node's offsets refer to.
+func blockFromRaw(raw []byte, node *rawJSONNode) (BlockWire, error) {
+	blockRaw := raw[node.start:node.end]
 	var block BlockWire
-	if err := json.Unmarshal(cleanJSON, &block); err != nil {
+	if err := json.Unmarshal(blockRaw, &block); err != nil {
 		return BlockWire{}, err
 	}
 	if block.Type == BlockTypeToolUse {
-		for _, f := range node.fields {
-			if f.name == "input" {
-				block.Input = raw[f.value.start:f.value.end]
-				break
-			}
+		if input := rawJSONFieldValue(node, "input"); input != nil {
+			block.Input = raw[input.start:input.end]
 		}
 	} else if block.Type == BlockTypeToolResult {
-		var nodes []json.RawMessage
-		if err := json.Unmarshal(raw, &shadowBlockContent{Content: &nodes}); err == nil && nodes != nil {
-			nested := make([]BlockWire, 0, len(nodes))
-			for _, childRaw := range nodes {
-				child, err := blockFromRaw(childRaw)
+		if content := rawJSONFieldValue(node, "content"); content != nil && content.kind == '[' {
+			nested := make([]BlockWire, 0, len(content.items))
+			for _, childNode := range content.items {
+				child, err := blockFromRaw(raw, childNode)
 				if err != nil {
 					return BlockWire{}, err
 				}
@@ -274,10 +313,13 @@ func blockFromRaw(raw json.RawMessage) (BlockWire, error) {
 	return block, nil
 }
 
-// shadowBlockContent re-reads only a tool_result's content array, leaving the
-// string shorthand untouched for the normal decode path.
-type shadowBlockContent struct {
-	Content *[]json.RawMessage `json:"content"`
+func rawJSONFieldValue(node *rawJSONNode, name string) *rawJSONNode {
+	for index := len(node.fields) - 1; index >= 0; index-- {
+		if node.fields[index].name == name {
+			return node.fields[index].value
+		}
+	}
+	return nil
 }
 
 func parseRawJSON(raw []byte) (*rawJSONNode, error) {
@@ -447,7 +489,12 @@ func documentSourceSchema(seen map[reflect.Type]*rawJSONSchema) *rawJSONSchema {
 }
 
 func schemaForRawType(t reflect.Type) *rawJSONSchema {
-	return schemaForRawTypeSeen(t, make(map[reflect.Type]*rawJSONSchema))
+	if cached, ok := rawSchemaCache.Load(t); ok {
+		return cached.(*rawJSONSchema)
+	}
+	schema := schemaForRawTypeSeen(t, make(map[reflect.Type]*rawJSONSchema))
+	actual, _ := rawSchemaCache.LoadOrStore(t, schema)
+	return actual.(*rawJSONSchema)
 }
 
 func schemaForRawTypeSeen(t reflect.Type, seen map[reflect.Type]*rawJSONSchema) *rawJSONSchema {
@@ -837,7 +884,7 @@ func inspectRawJSON(node *rawJSONNode, schema *rawJSONSchema, path string) ([]ra
 				locations.keys[fieldPath] = field.keyOffset
 				locations.values[fieldPath] = field.value.start
 			}
-			shape = shape.variant(current)
+			shape = shape.selectVariant(current)
 			if shape == nil {
 				return
 			}
@@ -966,7 +1013,7 @@ func filterKnownJSON(raw []byte, node *rawJSONNode, schema *rawJSONSchema) []byt
 		return raw[node.start:node.end]
 	}
 	if schema.variant != nil {
-		v := schema.variant(node)
+		v := schema.selectVariant(node)
 		if v == nil {
 			var buf []byte
 			buf = append(buf, '{')
