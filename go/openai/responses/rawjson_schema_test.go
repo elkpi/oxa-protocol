@@ -29,6 +29,10 @@ func TestDecodeSimpleStreamEventFromRawMatchesJSON(t *testing.T) {
 		`{"type":"response.output_text.delta","item_id":"m1","output_index":0,"content_index":0,"delta":"hi"}`,
 		`{"type":"response.output_text.delta","item_id":"m1","output_index":1,"content_index":2,"delta":"","sequence_number":7}`,
 		`{"delta":"x","type":"response.output_text.delta"}`,
+		`{"type":"response.output_text.done","item_id":"m1","output_index":0,"content_index":0,"text":"done"}`,
+		`{"type":"response.content_part.done","item_id":"m1","output_index":0,"content_index":0,"part":{"type":"output_text","text":"done","annotations":[]}}`,
+		`{"type":"response.output_item.done","output_index":0,"item":{"type":"message","id":"m1","status":"completed","role":"assistant","content":[{"type":"output_text","text":"done","annotations":[]}]}}`,
+		`{"type":"response.completed","response":{"id":"r1","object":"response","status":"completed","model":"m","output":[{"type":"message","id":"m1","status":"completed","role":"assistant","content":[{"type":"output_text","text":"done","annotations":[]}]}],"usage":{"input_tokens":1,"output_tokens":2,"total_tokens":3}}}`,
 	}
 	for _, raw := range events {
 		root, err := parseRawJSON([]byte(raw))
@@ -61,6 +65,29 @@ func TestDecodeSimpleStreamEventFromRawMatchesJSON(t *testing.T) {
 		}
 		if _, ok := decodeSimpleStreamEventFromRaw(root, []byte(raw)); ok {
 			t.Fatalf("decodeSimpleStreamEventFromRaw(%s) unexpectedly took fast path", raw)
+		}
+	}
+}
+
+func TestOutputItemJSONType(t *testing.T) {
+	cases := []struct {
+		raw  string
+		want string
+		ok   bool
+	}{
+		{`{"type":"message","id":"m1"}`, "message", true},
+		{`{"id":"m1","type":"web_search_call","action":{}}`, "web_search_call", true},
+		{`{"id":"m1"}`, "", true},
+		{`null`, "", false},
+		{`{"Type":"message"}`, "", false},
+		{`{"type":"a","type":"b"}`, "", false},
+		{`{"type":"mess\u0061ge"}`, "", false},
+		{`{"type":"message",}`, "", false},
+	}
+	for _, tc := range cases {
+		got, ok := outputItemJSONType([]byte(tc.raw))
+		if got != tc.want || ok != tc.ok {
+			t.Fatalf("outputItemJSONType(%s) = (%q, %v), want (%q, %v)", tc.raw, got, ok, tc.want, tc.ok)
 		}
 	}
 }

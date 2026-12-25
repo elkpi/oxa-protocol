@@ -193,15 +193,35 @@ func DecodeResponseJSONWithTerminal(raw []byte, opts ...Option) (*ir.Response, *
 	return resp, terminal, orderRawLosses(losses, audited, locations), nil
 }
 
-// decodeSimpleStreamEventFromRaw decodes the common output_text.delta event
-// directly from the parsed raw tree. Any other shape returns ok=false so the
-// general filter+Unmarshal path remains authoritative.
+// decodeSimpleStreamEventFromRaw decodes common exact-shape stream events
+// directly from the parsed raw tree. Anything outside those shapes returns
+// ok=false so the general filter+Unmarshal path remains authoritative.
 func decodeSimpleStreamEventFromRaw(root *rawJSONNode, raw []byte) (StreamEvent, bool) {
 	if root == nil || root.kind != '{' {
 		return StreamEvent{}, false
 	}
-	var event StreamEvent
-	hasType := false
+	kind, ok := rawJSONStringField(root, "type")
+	if !ok {
+		return StreamEvent{}, false
+	}
+	switch kind {
+	case EventTypeResponseOutputTextDelta:
+		return decodeSimpleTextDeltaEvent(root, raw, kind)
+	case EventTypeResponseOutputTextDone:
+		return decodeSimpleTextDoneEvent(root, raw, kind)
+	case EventTypeResponseContentPartDone:
+		return decodeSimpleContentPartDoneEvent(root, raw, kind)
+	case EventTypeResponseOutputItemDone:
+		return decodeSimpleOutputItemDoneEvent(root, raw, kind)
+	case EventTypeResponseCompleted:
+		return decodeSimpleCompletedEvent(root, raw, kind)
+	default:
+		return StreamEvent{}, false
+	}
+}
+
+func decodeSimpleTextDeltaEvent(root *rawJSONNode, raw []byte, kind string) (StreamEvent, bool) {
+	event := StreamEvent{Type: kind}
 	for _, field := range root.fields {
 		value := field.value
 		if value == nil {
@@ -209,11 +229,9 @@ func decodeSimpleStreamEventFromRaw(root *rawJSONNode, raw []byte) (StreamEvent,
 		}
 		switch field.name {
 		case "type":
-			if value.kind != '"' || value.text != EventTypeResponseOutputTextDelta {
+			if value.kind != '"' || value.text != kind {
 				return StreamEvent{}, false
 			}
-			event.Type = value.text
-			hasType = true
 		case "item_id":
 			if value.kind != '"' {
 				return StreamEvent{}, false
@@ -246,7 +264,345 @@ func decodeSimpleStreamEventFromRaw(root *rawJSONNode, raw []byte) (StreamEvent,
 			return StreamEvent{}, false
 		}
 	}
-	if !hasType {
+	return event, true
+}
+
+func decodeSimpleTextDoneEvent(root *rawJSONNode, raw []byte, kind string) (StreamEvent, bool) {
+	event := StreamEvent{Type: kind}
+	for _, field := range root.fields {
+		value := field.value
+		if value == nil {
+			return StreamEvent{}, false
+		}
+		switch field.name {
+		case "type":
+			if value.kind != '"' || value.text != kind {
+				return StreamEvent{}, false
+			}
+		case "item_id":
+			if value.kind != '"' {
+				return StreamEvent{}, false
+			}
+			event.ItemID = value.text
+		case "output_index":
+			n, ok := rawJSONInt64Value(raw, value)
+			if !ok || int64(int(n)) != n {
+				return StreamEvent{}, false
+			}
+			event.OutputIndex = int(n)
+		case "content_index":
+			n, ok := rawJSONInt64Value(raw, value)
+			if !ok || int64(int(n)) != n {
+				return StreamEvent{}, false
+			}
+			event.ContentIndex = int(n)
+		case "text":
+			if value.kind != '"' {
+				return StreamEvent{}, false
+			}
+			event.Text = value.text
+		case "sequence_number":
+			n, ok := rawJSONInt64Value(raw, value)
+			if !ok {
+				return StreamEvent{}, false
+			}
+			event.SequenceNumber = n
+		default:
+			return StreamEvent{}, false
+		}
+	}
+	return event, true
+}
+
+func decodeSimpleOutputContentNode(node *rawJSONNode) (OutputContent, bool) {
+	if node == nil || node.kind != '{' {
+		return OutputContent{}, false
+	}
+	var content OutputContent
+	for _, field := range node.fields {
+		value := field.value
+		if value == nil {
+			return OutputContent{}, false
+		}
+		switch field.name {
+		case "type":
+			if value.kind != '"' {
+				return OutputContent{}, false
+			}
+			content.Type = value.text
+		case "text":
+			if value.kind != '"' {
+				return OutputContent{}, false
+			}
+			content.Text = value.text
+		case "annotations":
+			if value.kind != '[' || len(value.items) != 0 {
+				return OutputContent{}, false
+			}
+			content.Annotations = []json.RawMessage{}
+		default:
+			return OutputContent{}, false
+		}
+	}
+	if content.Type == "refusal" {
+		return OutputContent{}, false
+	}
+	return content, true
+}
+
+func decodeSimpleContentPartDoneEvent(root *rawJSONNode, raw []byte, kind string) (StreamEvent, bool) {
+	event := StreamEvent{Type: kind}
+	for _, field := range root.fields {
+		value := field.value
+		if value == nil {
+			return StreamEvent{}, false
+		}
+		switch field.name {
+		case "type":
+			if value.kind != '"' || value.text != kind {
+				return StreamEvent{}, false
+			}
+		case "item_id":
+			if value.kind != '"' {
+				return StreamEvent{}, false
+			}
+			event.ItemID = value.text
+		case "output_index":
+			n, ok := rawJSONInt64Value(raw, value)
+			if !ok || int64(int(n)) != n {
+				return StreamEvent{}, false
+			}
+			event.OutputIndex = int(n)
+		case "content_index":
+			n, ok := rawJSONInt64Value(raw, value)
+			if !ok || int64(int(n)) != n {
+				return StreamEvent{}, false
+			}
+			event.ContentIndex = int(n)
+		case "part":
+			part, ok := decodeSimpleOutputContentNode(value)
+			if !ok {
+				return StreamEvent{}, false
+			}
+			event.Part = &part
+		case "sequence_number":
+			n, ok := rawJSONInt64Value(raw, value)
+			if !ok {
+				return StreamEvent{}, false
+			}
+			event.SequenceNumber = n
+		default:
+			return StreamEvent{}, false
+		}
+	}
+	return event, true
+}
+
+func decodeSimpleOutputItemNode(node *rawJSONNode) (OutputItem, bool) {
+	if node == nil || node.kind != '{' {
+		return OutputItem{}, false
+	}
+	var item OutputItem
+	for _, field := range node.fields {
+		value := field.value
+		if value == nil {
+			return OutputItem{}, false
+		}
+		switch field.name {
+		case "type":
+			if value.kind != '"' {
+				return OutputItem{}, false
+			}
+			item.Type = value.text
+		case "id":
+			if value.kind != '"' {
+				return OutputItem{}, false
+			}
+			item.ID = value.text
+		case "status":
+			if value.kind != '"' {
+				return OutputItem{}, false
+			}
+			item.Status = value.text
+		case "role":
+			if value.kind != '"' {
+				return OutputItem{}, false
+			}
+			item.Role = value.text
+		case "content":
+			if value.kind != '[' || len(value.items) != 1 {
+				return OutputItem{}, false
+			}
+			content, ok := decodeSimpleOutputContentNode(value.items[0])
+			if !ok {
+				return OutputItem{}, false
+			}
+			item.Content = []OutputContent{content}
+		default:
+			return OutputItem{}, false
+		}
+	}
+	if item.Type == ItemTypeWebSearchCall {
+		return OutputItem{}, false
+	}
+	return item, true
+}
+
+func decodeSimpleOutputItemDoneEvent(root *rawJSONNode, raw []byte, kind string) (StreamEvent, bool) {
+	event := StreamEvent{Type: kind}
+	for _, field := range root.fields {
+		value := field.value
+		if value == nil {
+			return StreamEvent{}, false
+		}
+		switch field.name {
+		case "type":
+			if value.kind != '"' || value.text != kind {
+				return StreamEvent{}, false
+			}
+		case "output_index":
+			n, ok := rawJSONInt64Value(raw, value)
+			if !ok || int64(int(n)) != n {
+				return StreamEvent{}, false
+			}
+			event.OutputIndex = int(n)
+		case "item":
+			item, ok := decodeSimpleOutputItemNode(value)
+			if !ok {
+				return StreamEvent{}, false
+			}
+			event.Item = &item
+		case "sequence_number":
+			n, ok := rawJSONInt64Value(raw, value)
+			if !ok {
+				return StreamEvent{}, false
+			}
+			event.SequenceNumber = n
+		default:
+			return StreamEvent{}, false
+		}
+	}
+	return event, true
+}
+
+func decodeSimpleUsageNode(node *rawJSONNode, raw []byte) (UsageWire, bool) {
+	if node == nil || node.kind != '{' {
+		return UsageWire{}, false
+	}
+	var usage UsageWire
+	for _, field := range node.fields {
+		value := field.value
+		if value == nil {
+			return UsageWire{}, false
+		}
+		switch field.name {
+		case "input_tokens":
+			n, ok := rawJSONInt64Value(raw, value)
+			if !ok {
+				return UsageWire{}, false
+			}
+			usage.InputTokens = n
+		case "output_tokens":
+			n, ok := rawJSONInt64Value(raw, value)
+			if !ok {
+				return UsageWire{}, false
+			}
+			usage.OutputTokens = n
+		case "total_tokens":
+			n, ok := rawJSONInt64Value(raw, value)
+			if !ok {
+				return UsageWire{}, false
+			}
+			usage.TotalTokens = n
+		default:
+			return UsageWire{}, false
+		}
+	}
+	return usage, true
+}
+
+func decodeSimpleResponseNode(node *rawJSONNode, raw []byte) (Response, bool) {
+	if node == nil || node.kind != '{' {
+		return Response{}, false
+	}
+	var response Response
+	for _, field := range node.fields {
+		value := field.value
+		if value == nil {
+			return Response{}, false
+		}
+		switch field.name {
+		case "id":
+			if value.kind != '"' {
+				return Response{}, false
+			}
+			response.ID = value.text
+		case "object":
+			if value.kind != '"' {
+				return Response{}, false
+			}
+			response.Object = value.text
+		case "status":
+			if value.kind != '"' {
+				return Response{}, false
+			}
+			response.Status = value.text
+		case "model":
+			if value.kind != '"' {
+				return Response{}, false
+			}
+			response.Model = value.text
+		case "output":
+			if value.kind != '[' || len(value.items) != 1 {
+				return Response{}, false
+			}
+			item, ok := decodeSimpleOutputItemNode(value.items[0])
+			if !ok {
+				return Response{}, false
+			}
+			response.Output = []OutputItem{item}
+		case "usage":
+			usage, ok := decodeSimpleUsageNode(value, raw)
+			if !ok {
+				return Response{}, false
+			}
+			response.Usage = &usage
+		default:
+			return Response{}, false
+		}
+	}
+	return response, true
+}
+
+func decodeSimpleCompletedEvent(root *rawJSONNode, raw []byte, kind string) (StreamEvent, bool) {
+	event := StreamEvent{Type: kind}
+	for _, field := range root.fields {
+		value := field.value
+		if value == nil {
+			return StreamEvent{}, false
+		}
+		switch field.name {
+		case "type":
+			if value.kind != '"' || value.text != kind {
+				return StreamEvent{}, false
+			}
+		case "response":
+			response, ok := decodeSimpleResponseNode(value, raw)
+			if !ok {
+				return StreamEvent{}, false
+			}
+			event.Response = &response
+		case "sequence_number":
+			n, ok := rawJSONInt64Value(raw, value)
+			if !ok {
+				return StreamEvent{}, false
+			}
+			event.SequenceNumber = n
+		default:
+			return StreamEvent{}, false
+		}
+	}
+	if event.Response == nil {
 		return StreamEvent{}, false
 	}
 	return event, true
