@@ -316,6 +316,34 @@ func canonicalizeChoicesRaw(root *rawJSONNode, raw []byte) []byte {
 			last = index
 		}
 	}
+	changed := false
+	for index := range root.fields {
+		field := &root.fields[index]
+		if strings.EqualFold(field.name, "choices") {
+			if field.name != "choices" || index != last {
+				changed = true
+				continue
+			}
+			if _, childChanged := canonicalValue("choices", field.value, raw); childChanged {
+				changed = true
+			}
+			continue
+		}
+		if !topLevelMembers[field.name] {
+			for known := range topLevelMembers {
+				if strings.EqualFold(field.name, known) {
+					changed = true
+					break
+				}
+			}
+		}
+		if _, childChanged := canonicalValue(field.name, field.value, raw); childChanged {
+			changed = true
+		}
+	}
+	if !changed {
+		return raw
+	}
 	out := make([]byte, 0, len(raw))
 	out = append(out, '{')
 	first := true
@@ -330,15 +358,21 @@ func canonicalizeChoicesRaw(root *rawJSONNode, raw []byte) []byte {
 			}
 			first = false
 			out = append(out, `"choices":`...)
-			out = append(out, canonicalValue("choices", field.value, raw)...)
+			value, _ := canonicalValue("choices", field.value, raw)
+			out = append(out, value...)
 			continue
 		}
 		if !topLevelMembers[field.name] {
+			skip := false
 			for known := range topLevelMembers {
 				if strings.EqualFold(field.name, known) {
 					// A case-variant chunk member stays unknown (spec/20 N-S-5).
-					goto nextField
+					skip = true
+					break
 				}
+			}
+			if skip {
+				continue
 			}
 		}
 		if !first {
@@ -348,41 +382,56 @@ func canonicalizeChoicesRaw(root *rawJSONNode, raw []byte) []byte {
 		out = append(out, '"')
 		out = append(out, field.name...)
 		out = append(out, `":`...)
-		out = append(out, canonicalValue(field.name, field.value, raw)...)
-	nextField:
+		value, _ := canonicalValue(field.name, field.value, raw)
+		out = append(out, value...)
 	}
 	out = append(out, '}')
 	return out
 }
 
-func canonicalValue(key string, node *rawJSONNode, raw []byte) []byte {
+func canonicalValue(key string, node *rawJSONNode, raw []byte) ([]byte, bool) {
 	if node == nil {
-		return []byte("null")
+		return []byte("null"), true
 	}
 	switch key {
 	case "choices":
 		if node.kind != '[' {
-			return raw[node.start:node.end]
+			return raw[node.start:node.end], false
 		}
 		if len(node.items) == 0 {
-			return []byte("[]")
+			return raw[node.start:node.end], false
 		}
-		out := append([]byte{'['}, canonicalObject(node.items[0], raw, choiceMembers)...)
-		return append(out, ']')
+		first, changed := canonicalObject(node.items[0], raw, choiceMembers)
+		if len(node.items) == 1 && !changed {
+			return raw[node.start:node.end], false
+		}
+		out := append([]byte{'['}, first...)
+		return append(out, ']'), true
 	case "delta":
 		return canonicalObject(node, raw, deltaMembers)
 	case "tool_calls":
 		if node.kind != '[' {
-			return raw[node.start:node.end]
+			return raw[node.start:node.end], false
+		}
+		changed := false
+		for _, item := range node.items {
+			if _, itemChanged := canonicalObject(item, raw, toolCallMembers); itemChanged {
+				changed = true
+				break
+			}
+		}
+		if !changed {
+			return raw[node.start:node.end], false
 		}
 		out := []byte{'['}
 		for index, item := range node.items {
 			if index > 0 {
 				out = append(out, ',')
 			}
-			out = append(out, canonicalObject(item, raw, toolCallMembers)...)
+			value, _ := canonicalObject(item, raw, toolCallMembers)
+			out = append(out, value...)
 		}
-		return append(out, ']')
+		return append(out, ']'), true
 	case "usage":
 		return canonicalObject(node, raw, usageMembers)
 	case "prompt_tokens_details":
@@ -394,16 +443,31 @@ func canonicalValue(key string, node *rawJSONNode, raw []byte) []byte {
 	case "custom":
 		return canonicalObject(node, raw, customMembers)
 	default:
-		return raw[node.start:node.end]
+		return raw[node.start:node.end], false
 	}
 }
 
-func canonicalObject(node *rawJSONNode, raw []byte, known map[string]bool) []byte {
+func canonicalObject(node *rawJSONNode, raw []byte, known map[string]bool) ([]byte, bool) {
 	if node == nil || node.kind != '{' {
 		if node == nil {
-			return []byte("null")
+			return []byte("null"), true
 		}
-		return raw[node.start:node.end]
+		return raw[node.start:node.end], false
+	}
+	changed := false
+	for index := range node.fields {
+		field := &node.fields[index]
+		if !known[field.name] {
+			changed = true
+			break
+		}
+		if _, childChanged := canonicalValue(field.name, field.value, raw); childChanged {
+			changed = true
+			break
+		}
+	}
+	if !changed {
+		return raw[node.start:node.end], false
 	}
 	out := make([]byte, 0, node.end-node.start+16)
 	out = append(out, '{')
@@ -420,10 +484,11 @@ func canonicalObject(node *rawJSONNode, raw []byte, known map[string]bool) []byt
 		out = append(out, '"')
 		out = append(out, field.name...)
 		out = append(out, `":`...)
-		out = append(out, canonicalValue(field.name, field.value, raw)...)
+		value, _ := canonicalValue(field.name, field.value, raw)
+		out = append(out, value...)
 	}
 	out = append(out, '}')
-	return out
+	return out, true
 }
 
 // rawNodeLastChildren returns the items of the last exact array member.
