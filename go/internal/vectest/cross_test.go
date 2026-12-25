@@ -181,6 +181,19 @@ func (c *crossChatCompletions) EncodeResponseIR(resp *ir.Response) (json.RawMess
 	return raw, losses, err
 }
 
+func (c *crossChatCompletions) EncodeResponseIRWithCitations(resp *ir.Response, citations []ir.WebCitation) (json.RawMessage, []ir.Loss, error) {
+	var opts []chatcompletions.Option
+	if c.geminiCompat {
+		opts = append(opts, chatcompletions.WithGeminiCompatOutput())
+	}
+	out, losses, err := chatcompletions.EncodeResponseWithCitations(resp, citations, opts...)
+	if err != nil {
+		return nil, nil, err
+	}
+	raw, err := json.Marshal(out)
+	return raw, losses, err
+}
+
 // crossResponses binds the Responses face to the cross runner.
 type crossResponses struct {
 	officialAudioOutput bool

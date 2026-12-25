@@ -2,9 +2,10 @@
 
 use oxa_ir::{
     Block, Loss, LossReason, ReasoningEffort, Request as IrRequest, Response as IrResponse,
-    ResponseFormat, StopReason, Terminal, TerminalCategory, Usage, classify_tool_calls,
-    terminal_not_encodable_loss, validate_terminal,
+    ResponseFormat, StopReason, Terminal, TerminalCategory, Usage, WebCitation,
+    classify_tool_calls, terminal_not_encodable_loss, validate_terminal,
 };
+use serde_json::Value;
 
 use crate::config::Config;
 use crate::error::Error;
@@ -726,14 +727,93 @@ fn non_null(value: &serde_json::Value) -> Option<serde_json::Value> {
 /// message role assistant) and record no loss. usage.total_tokens is derived
 /// and recomputed.
 pub fn encode_response(resp: &IrResponse, config: &Config) -> Result<(Response, Vec<Loss>), Error> {
+    encode_response_internal(resp, &[], config)
+}
+
+/// Explicit Chat Completions encode entry accepting the non-document
+/// WebCitation companion (spec/10 N-CC-19). Default encode reads no companion.
+pub fn encode_response_with_citations(
+    resp: &IrResponse,
+    citations: &[WebCitation],
+    config: &Config,
+) -> Result<(Response, Vec<Loss>), Error> {
+    oxa_ir::validate_web_citations(&resp.content, citations)
+        .map_err(|error| Error::new(error.to_string()))?;
+    encode_response_internal(resp, citations, config)
+}
+
+fn utf16_offset(text: &str, scalar_offset: usize) -> i64 {
+    let mut units = 0i64;
+    for (index, character) in text.chars().enumerate() {
+        if index == scalar_offset {
+            return units;
+        }
+        units += if character as u32 > 0xFFFF { 2 } else { 1 };
+    }
+    units
+}
+
+fn web_citation_annotations(
+    blocks: &[Block],
+    citations: &[WebCitation],
+) -> Result<Vec<Value>, Error> {
+    let mut prefix = vec![0usize; blocks.len()];
+    let mut content = String::new();
+    let mut scalars = 0usize;
+    for (index, block) in blocks.iter().enumerate() {
+        prefix[index] = scalars;
+        if let Block::Text { text, .. } = block {
+            content.push_str(text);
+            scalars += text.chars().count();
+        }
+    }
+    let mut annotations = Vec::with_capacity(citations.len());
+    for citation in citations {
+        oxa_ir::validate_web_citation(citation).map_err(|error| Error::new(error.to_string()))?;
+        let block_index = usize::try_from(citation.block_index)
+            .map_err(|_| Error::new("chatcompletions: web citation block index is out of range"))?;
+        let base = *prefix.get(block_index).ok_or_else(|| {
+            Error::new("chatcompletions: web citation block index is out of range")
+        })?;
+        let start_local = usize::try_from(citation.start_index)
+            .map_err(|_| Error::new("chatcompletions: web citation range is out of bounds"))?;
+        let end_local = usize::try_from(citation.end_index)
+            .map_err(|_| Error::new("chatcompletions: web citation range is out of bounds"))?;
+        let start = base
+            .checked_add(start_local)
+            .ok_or_else(|| Error::new("chatcompletions: web citation range is out of bounds"))?;
+        let end = base
+            .checked_add(end_local)
+            .ok_or_else(|| Error::new("chatcompletions: web citation range is out of bounds"))?;
+        annotations.push(serde_json::json!({
+            "type": "url_citation",
+            "url_citation": {
+                "start_index": utf16_offset(&content, start),
+                "end_index": utf16_offset(&content, end),
+                "title": citation.title,
+                "url": citation.url,
+            },
+        }));
+    }
+    Ok(annotations)
+}
+
+fn encode_response_internal(
+    resp: &IrResponse,
+    citations: &[WebCitation],
+    config: &Config,
+) -> Result<(Response, Vec<Loss>), Error> {
     validate_usage(&resp.usage)?;
     let total_tokens = resp
         .usage
         .input_tokens
         .checked_add(resp.usage.output_tokens)
         .ok_or_else(|| Error::new("chatcompletions: derived total_tokens exceeds int64"))?;
-    let (message, mut losses) =
+    let (mut message, mut losses) =
         encode_assistant_message(&resp.content, "content", config.gemini_compat_output, None)?;
+    if !citations.is_empty() {
+        message.annotations = Some(web_citation_annotations(&resp.content, citations)?);
+    }
     let has_native_call = resp
         .content
         .iter()

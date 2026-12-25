@@ -30,6 +30,8 @@ import {
   SCHEMA_TARGET_JSON_SCHEMA,
   terminalNotEncodableLoss,
   validateTerminal,
+  validateWebCitation,
+  validateWebCitations,
 } from "../../ir/index.js";
 import {
   parseUsageInteger,
@@ -77,6 +79,7 @@ import type {
   Tool,
   ToolChoice,
   ToolResultBlock,
+  WebCitation,
 } from "../../ir/index.js";
 
 export interface NonstreamOptions {
@@ -1167,6 +1170,75 @@ export function encodeResponse(
   response: Response,
   options: NonstreamOptions = {},
 ): ConversionResult<JsonObject> {
+  return encodeResponseInternal(response, [], options);
+}
+
+/** Explicit Chat Completions encode entry accepting a non-document WebCitation
+ * companion (spec/10 N-CC-19). Default encode reads no companion. */
+export function encodeResponseWithCitations(
+  response: Response,
+  citations: readonly WebCitation[],
+  options: NonstreamOptions = {},
+): ConversionResult<JsonObject> {
+  validateWebCitations(response.content, citations);
+  return encodeResponseInternal(response, citations, options);
+}
+
+function utf16Offset(text: string, scalarOffset: number): number {
+  let index = 0;
+  let units = 0;
+  for (const character of text) {
+    if (index === scalarOffset) return units;
+    units += character.codePointAt(0)! > 0xffff ? 2 : 1;
+    index += 1;
+  }
+  return units;
+}
+
+function scalarLength(text: string): number {
+  let count = 0;
+  for (const _ of text) count += 1;
+  return count;
+}
+
+function webCitationAnnotations(
+  blocks: readonly Block[],
+  citations: readonly WebCitation[],
+): JsonValue[] {
+  const prefix: number[] = [];
+  let content = "";
+  let scalars = 0;
+  for (const block of blocks) {
+    prefix.push(scalars);
+    if (block.type === "text") {
+      content += block.text;
+      scalars += scalarLength(block.text);
+    }
+  }
+  return citations.map((citation) => {
+    validateWebCitation(citation);
+    const base = prefix[citation.blockIndex]!;
+    return {
+      type: "url_citation",
+      url_citation: {
+        start_index: integer(
+          BigInt(utf16Offset(content, base + citation.startIndex)),
+        ),
+        end_index: integer(
+          BigInt(utf16Offset(content, base + citation.endIndex)),
+        ),
+        title: citation.title,
+        url: citation.url,
+      },
+    };
+  });
+}
+
+function encodeResponseInternal(
+  response: Response,
+  citations: readonly WebCitation[],
+  options: NonstreamOptions,
+): ConversionResult<JsonObject> {
   response.content.forEach((block, index) =>
     validateBlockStandardFields(block, `content[${index}]`),
   );
@@ -1178,6 +1250,13 @@ export function encodeResponse(
     losses,
     options.geminiCompatOutput === true,
   );
+  const encodedMessage =
+    citations.length > 0
+      ? {
+          ...message,
+          annotations: webCitationAnnotations(response.content, citations),
+        }
+      : message;
   let finishReason: string;
   switch (response.stop_reason) {
     case "end_turn":
@@ -1218,7 +1297,7 @@ export function encodeResponse(
       choices: [
         {
           index: integer(0n),
-          message,
+          message: encodedMessage,
           finish_reason: finishReason,
         },
       ],

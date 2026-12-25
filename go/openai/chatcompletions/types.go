@@ -427,13 +427,29 @@ func (c *ToolChoiceWire) UnmarshalJSON(data []byte) error {
 // values. ToolCalls is populated on assistant messages; ToolCallID is
 // populated on role:"tool" result messages.
 type Message struct {
-	Role             string     `json:"role"`
-	Content          any        `json:"content,omitempty"`
-	Refusal          string     `json:"refusal,omitempty"`
-	ReasoningContent string     `json:"reasoning_content,omitempty"`
-	ToolCalls        []ToolCall `json:"tool_calls,omitempty"`
-	ToolCallID       string     `json:"tool_call_id,omitempty"`
-	FunctionCall     any        `json:"function_call,omitempty"`
+	Role             string       `json:"role"`
+	Content          any          `json:"content,omitempty"`
+	Refusal          string       `json:"refusal,omitempty"`
+	ReasoningContent string       `json:"reasoning_content,omitempty"`
+	ToolCalls        []ToolCall   `json:"tool_calls,omitempty"`
+	ToolCallID       string       `json:"tool_call_id,omitempty"`
+	FunctionCall     any          `json:"function_call,omitempty"`
+	Annotations      []Annotation `json:"annotations,omitempty"`
+}
+
+// Annotation is one message-level web citation annotation (spec/10 N-CC-19).
+// Only the explicit citation encode entry writes it.
+type Annotation struct {
+	Type        string      `json:"type"`
+	URLCitation URLCitation `json:"url_citation"`
+}
+
+// URLCitation is the nested payload of a url_citation message annotation.
+type URLCitation struct {
+	StartIndex int64  `json:"start_index"`
+	EndIndex   int64  `json:"end_index"`
+	Title      string `json:"title"`
+	URL        string `json:"url"`
 }
 
 func (m Message) MarshalJSON() ([]byte, error) {

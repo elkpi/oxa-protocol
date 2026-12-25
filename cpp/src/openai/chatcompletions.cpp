@@ -1990,8 +1990,73 @@ StatusOr<ir::SignatureConversion<ir::Response>> decode_response_with_signature_b
     return decode_response_with_signature_bindings(v, opts);
 }
 
-StatusOr<Conversion<json::Value>> encode_response(const ir::Response& resp,
-                                                  const Options& opts) {
+namespace {
+
+std::int64_t cc_utf8_scalar_count(std::string_view text) {
+    std::int64_t count = 0;
+    for (const unsigned char byte : text) {
+        if ((byte & 0xC0) != 0x80) ++count;
+    }
+    return count;
+}
+
+std::int64_t cc_utf16_offset(std::string_view text, std::int64_t code_point_offset) {
+    std::int64_t index = 0;
+    std::int64_t units = 0;
+    for (std::size_t i = 0; i < text.size();) {
+        if (index == code_point_offset) return units;
+        const unsigned char lead = static_cast<unsigned char>(text[i]);
+        std::size_t length = lead < 0x80 ? 1 : (lead & 0xE0) == 0xC0 ? 2
+                                          : (lead & 0xF0) == 0xE0 ? 3 : 4;
+        if (i + length > text.size()) length = text.size() - i;
+        units += length == 4 ? 2 : 1;
+        i += length;
+        ++index;
+    }
+    return units;
+}
+
+StatusOr<json::Value> cc_web_citation_annotations(
+    const std::vector<ir::Block>& blocks,
+    const std::vector<ir::WebCitation>& citations) {
+    std::vector<std::int64_t> prefix(blocks.size(), 0);
+    std::string content;
+    std::int64_t scalars = 0;
+    for (std::size_t i = 0; i < blocks.size(); ++i) {
+        prefix[i] = scalars;
+        if (const auto* tb = std::get_if<ir::TextBlock>(&blocks[i])) {
+            content += tb->text;
+            scalars += cc_utf8_scalar_count(tb->text);
+        }
+    }
+    json::Value annotations = json::Value::array();
+    for (const auto& citation : citations) {
+        OXA_RETURN_IF_ERROR(ir::validate_web_citation(citation));
+        if (citation.block_index < 0 ||
+            static_cast<std::size_t>(citation.block_index) >= prefix.size()) {
+            return invalid_argument("chatcompletions: web citation block index is out of range");
+        }
+        const auto base = prefix[static_cast<std::size_t>(citation.block_index)];
+        const auto start = base + citation.start_index;
+        const auto end = base + citation.end_index;
+        json::Value annotation = json::Value::object();
+        annotation.set("type", json::Value::string("url_citation"));
+        json::Value nested = json::Value::object();
+        nested.set("start_index", json::Value::integer(cc_utf16_offset(content, start)));
+        nested.set("end_index", json::Value::integer(cc_utf16_offset(content, end)));
+        nested.set("title", json::Value::string(citation.title));
+        nested.set("url", json::Value::string(citation.url));
+        annotation.set("url_citation", std::move(nested));
+        annotations.push_back(std::move(annotation));
+    }
+    return annotations;
+}
+
+}  // namespace
+
+static StatusOr<Conversion<json::Value>> encode_response_internal(
+    const ir::Response& resp, const std::vector<ir::WebCitation>& citations,
+    const Options& opts) {
     OXA_RETURN_IF_ERROR(ir::validate_usage(resp.usage));
     std::vector<ir::Loss> losses;
     json::Value out = json::Value::object();
@@ -2132,6 +2197,10 @@ StatusOr<Conversion<json::Value>> encode_response(const ir::Response& resp,
     if (has_reasoning) {
         msg.set("reasoning_content", json::Value::string(std::move(reasoning)));
     }
+    if (!citations.empty()) {
+        OXA_ASSIGN_OR_RETURN(auto annotations, cc_web_citation_annotations(resp.content, citations));
+        msg.set("annotations", std::move(annotations));
+    }
     const bool has_tool_calls = !tc_arr.as_array().empty();
     if (has_tool_calls) {
         msg.set("tool_calls", std::move(tc_arr));
@@ -2160,6 +2229,18 @@ StatusOr<Conversion<json::Value>> encode_response(const ir::Response& resp,
     out.set("usage", std::move(usage));
 
     return Conversion<json::Value>{std::move(out), std::move(losses)};
+}
+
+StatusOr<Conversion<json::Value>> encode_response(const ir::Response& resp,
+                                                  const Options& opts) {
+    return encode_response_internal(resp, {}, opts);
+}
+
+StatusOr<Conversion<json::Value>> encode_response_with_citations(
+    const ir::Response& resp, const std::vector<ir::WebCitation>& citations,
+    const Options& opts) {
+    OXA_RETURN_IF_ERROR(ir::validate_web_citations(resp.content, citations));
+    return encode_response_internal(resp, citations, opts);
 }
 
 StatusOr<Conversion<std::optional<json::Value>>> encode_response_with_terminal(

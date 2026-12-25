@@ -265,6 +265,21 @@ impl Converter for ChatCompletions {
         Ok((wire, losses))
     }
 
+    fn encode_response_ir_with_citations(
+        &self,
+        response: &oxa_ir::Response,
+        citations: &[oxa_ir::WebCitation],
+    ) -> Result<(String, Vec<oxa_ir::Loss>), String> {
+        let (wire, losses) = chatcompletions::encode_response_with_citations(
+            response,
+            citations,
+            &self.live.borrow(),
+        )
+        .map_err(|err| err.to_string())?;
+        let wire = serde_json::to_string(&wire).map_err(|err| err.to_string())?;
+        Ok((wire, losses))
+    }
+
     fn encode_request_ir_strict(
         &self,
         request: &oxa_ir::Request,
@@ -355,7 +370,7 @@ fn nonstream_cross_vectors() {
         config: gemini::Config::default(),
         host: std::cell::Cell::new(false),
     };
-    assert_cross(&gemini, &chatcompletions, 7);
+    assert_cross(&gemini, &chatcompletions, 8);
     assert_cross(&chatcompletions, &gemini, 7);
     assert_cross(&gemini, &responses, 7);
     assert_cross(&responses, &gemini, 7);

@@ -74,6 +74,13 @@ public:
         opts.gemini_compat_output = gemini_compat_;
         return oxa::openai::chatcompletions::encode_response(resp, opts);
     }
+    oxa::StatusOr<oxa::Conversion<oxa::json::Value>> encode_response_with_citations(
+        const oxa::ir::Response& resp,
+        const std::vector<oxa::ir::WebCitation>& citations) const override {
+        oxa::openai::chatcompletions::Options opts;
+        opts.gemini_compat_output = gemini_compat_;
+        return oxa::openai::chatcompletions::encode_response_with_citations(resp, citations, opts);
+    }
 private:
     mutable bool gemini_compat_ = false;
     mutable bool host_schema_ = false;

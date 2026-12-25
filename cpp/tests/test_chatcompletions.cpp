@@ -218,6 +218,84 @@ int main() {
         }
     }
 
+    // Explicit web citation encoding (spec/10 N-CC-19).
+    {
+        oxa::ir::Response response{"resp_cite", "m",
+                                   {oxa::ir::TextBlock{"A🌍"}, oxa::ir::ThinkingBlock{"plan"},
+                                    oxa::ir::TextBlock{"B"}},
+                                   "end_turn", std::nullopt, {1, 1}};
+        std::vector<oxa::ir::WebCitation> citations{
+            {2, "https://example.test/b", "", 0, 1},
+            {0, "https://example.test/a", "A", 1, 2},
+        };
+        auto encoded = oxa::openai::chatcompletions::encode_response_with_citations(response, citations);
+        CHECK_MSG(encoded.ok(), encoded.status().to_string());
+        if (encoded.ok()) {
+            CHECK(encoded->losses.empty());
+            const auto* message = encoded->value.find("choices")->as_array()[0].find("message");
+            CHECK(message != nullptr);
+            const auto* annotations = message->find("annotations");
+            CHECK(annotations != nullptr && annotations->is_array());
+            if (annotations != nullptr && annotations->is_array()) {
+                const auto& items = annotations->as_array();
+                CHECK(items.size() == 2);
+                if (items.size() == 2) {
+                    const auto* first = items[0].find("url_citation");
+                    const auto* second = items[1].find("url_citation");
+                    CHECK(first != nullptr && second != nullptr);
+                    if (first != nullptr && second != nullptr) {
+                        CHECK(first->find("start_index")->as_int() == 3);
+                        CHECK(first->find("end_index")->as_int() == 4);
+                        CHECK(first->find("title")->as_string().empty());
+                        CHECK(second->find("start_index")->as_int() == 1);
+                        CHECK(second->find("end_index")->as_int() == 3);
+                        CHECK(second->find("title")->as_string() == "A");
+                    }
+                }
+            }
+        }
+        auto default_encoded = oxa::openai::chatcompletions::encode_response(response);
+        CHECK_MSG(default_encoded.ok(), default_encoded.status().to_string());
+        if (default_encoded.ok()) {
+            const auto* message = default_encoded->value.find("choices")->as_array()[0].find("message");
+            CHECK(message != nullptr && message->find("annotations") == nullptr);
+        }
+        auto empty_encoded = oxa::openai::chatcompletions::encode_response_with_citations(response, {});
+        CHECK(empty_encoded.ok());
+        if (empty_encoded.ok()) {
+            const auto* message = empty_encoded->value.find("choices")->as_array()[0].find("message");
+            CHECK(message != nullptr && message->find("annotations") == nullptr);
+        }
+        const std::vector<oxa::ir::WebCitation> malformed{
+            {0, "", "A", 0, 1},
+        };
+        CHECK(!oxa::openai::chatcompletions::encode_response_with_citations(response, malformed).ok());
+        const std::vector<oxa::ir::WebCitation> out_of_bounds{
+            {0, "https://example.test/a", "A", 0, 3},
+        };
+        CHECK(!oxa::openai::chatcompletions::encode_response_with_citations(response, out_of_bounds).ok());
+        oxa::ir::Response thinking{"resp_thinking", "m",
+                                   {oxa::ir::ThinkingBlock{"x"}}, "end_turn",
+                                   std::nullopt, {1, 1}};
+        const std::vector<oxa::ir::WebCitation> non_text{
+            {0, "https://example.test/a", "A", 0, 1},
+        };
+        CHECK(!oxa::openai::chatcompletions::encode_response_with_citations(thinking, non_text).ok());
+        const auto raw_wire = oxa::json::parse(
+            R"({"id":"resp_cite","object":"chat.completion","created":0,"model":"m","choices":[{"index":0,"message":{"role":"assistant","content":"A","annotations":[{"type":"url_citation","url_citation":{"start_index":0,"end_index":1,"title":"A","url":"https://example.test/a"}}]},"finish_reason":"stop"}],"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}})");
+        CHECK_MSG(raw_wire.ok(), raw_wire.status().to_string());
+        auto decoded = oxa::openai::chatcompletions::decode_response(*raw_wire);
+        CHECK_MSG(decoded.ok(), decoded.status().to_string());
+        if (decoded.ok()) {
+            CHECK(decoded->losses.size() == 1);
+            if (decoded->losses.size() == 1) {
+                CHECK(decoded->losses[0].path == "choices[0].message.annotations");
+                CHECK(decoded->losses[0].field == "annotations");
+                CHECK(decoded->losses[0].reason == oxa::ir::LOSS_UNMAPPED_FIELD);
+            }
+        }
+    }
+
     std::printf("test_chatcompletions: all %zu vectors passed\n", rep_res->executed);
     return 0;
 }
