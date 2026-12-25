@@ -166,6 +166,38 @@ func TestDecodeResponseStillReportsAnnotationsLoss(t *testing.T) {
 	}
 }
 
+func TestDecodeRequestTypedReportsAnnotationsLoss(t *testing.T) {
+	wire := &Request{
+		Model: "m",
+		Messages: []Message{
+			{Role: RoleUser, Content: "hi", Annotations: []Annotation{{Type: "url_citation"}}},
+			{Role: RoleTool, ToolCallID: "call_1", Content: "ok", Annotations: []Annotation{{Type: "url_citation"}}},
+		},
+	}
+	_, losses, err := DecodeRequest(wire)
+	if err != nil {
+		t.Fatalf("DecodeRequest: %v", err)
+	}
+	if len(losses) != 2 ||
+		losses[0].Path != "messages[0].annotations" || losses[0].Field != "annotations" ||
+		losses[0].Reason != ir.LossUnmappedField ||
+		losses[1].Path != "messages[1].annotations" || losses[1].Field != "annotations" ||
+		losses[1].Reason != ir.LossUnmappedField {
+		t.Fatalf("losses = %+v, want two message.annotations unmapped-field losses", losses)
+	}
+}
+
+func TestDecodeRequestJSONReportsAnnotationsLoss(t *testing.T) {
+	_, losses, err := DecodeRequestJSON([]byte(`{"model":"m","messages":[{"role":"user","content":"hi","annotations":[{"type":"url_citation"}]}]}`))
+	if err != nil {
+		t.Fatalf("DecodeRequestJSON: %v", err)
+	}
+	if len(losses) != 1 || losses[0].Path != "messages[0].annotations" ||
+		losses[0].Field != "annotations" || losses[0].Reason != ir.LossUnmappedField {
+		t.Fatalf("losses = %+v, want one request message.annotations unmapped-field loss", losses)
+	}
+}
+
 func TestDecodeResponseTypedReportsAnnotationsLoss(t *testing.T) {
 	wire, _, err := EncodeResponseWithCitations(citationResponse(), []ir.WebCitation{
 		{BlockIndex: 0, URL: "https://example.test/a", Title: "A", StartIndex: 0, EndIndex: 1},

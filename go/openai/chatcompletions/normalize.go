@@ -588,6 +588,11 @@ func decodeToolResultRun(messages []Message, start int, customCallIDs map[string
 				"legacy Chat Completions function_call has no IR equivalent",
 			))
 		}
+		if messages[i].Annotations != nil {
+			losses = append(losses, loss(
+				fmt.Sprintf("messages[%d].annotations", i), "annotations", ir.LossUnmappedField, "",
+			))
+		}
 	}
 	return ir.Message{Role: ir.RoleUser, Content: content}, i, losses, nil
 }

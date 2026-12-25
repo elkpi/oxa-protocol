@@ -1,7 +1,8 @@
 //! Explicit Chat Completions web citation encoding (spec/10 N-CC-19).
 
 use oxa_chatcompletions::{
-    Config, decode_response_json, encode_response, encode_response_with_citations,
+    Config, Request, decode_request, decode_request_json, decode_response_json, encode_response,
+    encode_response_with_citations,
 };
 use oxa_ir::{Block, LossReason, Response as IrResponse, StopReason, Usage, WebCitation};
 use serde_json::{Value, json};
@@ -291,6 +292,36 @@ fn default_decode_still_reports_message_annotations_loss() {
     let (_, losses) = decode_response_json(&raw, &Config::default()).expect("decode");
     assert_eq!(losses.len(), 1, "{losses:?}");
     assert_eq!(losses[0].path, "choices[0].message.annotations");
+    assert_eq!(losses[0].field, "annotations");
+    assert_eq!(losses[0].reason, LossReason::UnmappedField);
+}
+
+#[test]
+fn typed_request_decode_reports_message_annotations_loss() {
+    let wire: Request = serde_json::from_value(json!({
+        "model": "m",
+        "messages": [
+            {"role": "user", "content": "hi", "annotations": [{"type": "url_citation"}]},
+            {"role": "tool", "tool_call_id": "call_1", "content": "ok", "annotations": [{"type": "url_citation"}]}
+        ]
+    }))
+    .expect("request");
+    let (_, losses) = decode_request(&wire, &Config::default()).expect("decode request");
+    assert_eq!(losses.len(), 2, "{losses:?}");
+    assert_eq!(losses[0].path, "messages[0].annotations");
+    assert_eq!(losses[0].field, "annotations");
+    assert_eq!(losses[0].reason, LossReason::UnmappedField);
+    assert_eq!(losses[1].path, "messages[1].annotations");
+    assert_eq!(losses[1].field, "annotations");
+    assert_eq!(losses[1].reason, LossReason::UnmappedField);
+}
+
+#[test]
+fn request_json_decode_reports_message_annotations_loss() {
+    let raw = r#"{"model":"m","messages":[{"role":"user","content":"hi","annotations":[{"type":"url_citation"}]}]}"#;
+    let (_, losses) = decode_request_json(raw, &Config::default()).expect("decode request");
+    assert_eq!(losses.len(), 1, "{losses:?}");
+    assert_eq!(losses[0].path, "messages[0].annotations");
     assert_eq!(losses[0].field, "annotations");
     assert_eq!(losses[0].reason, LossReason::UnmappedField);
 }
