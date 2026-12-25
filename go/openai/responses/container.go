@@ -20,7 +20,7 @@ type containerAnnotationPayload struct {
 }
 
 // decodeToolItem recursively flattens a tool declaration or container.
-func decodeToolItem(raw json.RawMessage, pathStack []ContainerEntry, path string, seenNames map[string]bool) ([]ir.Tool, []ir.Loss, error) {
+func decodeToolItem(raw json.RawMessage, pathStack []ContainerEntry, prefix, path string, seenNames map[string]bool) ([]ir.Tool, []ir.Loss, error) {
 	var probe struct {
 		Type         string                `json:"type"`
 		Name         string                `json:"name"`
@@ -44,13 +44,17 @@ func decodeToolItem(raw json.RawMessage, pathStack []ContainerEntry, path string
 			return nil, nil, fmt.Errorf("responses: %s: %s requires non-empty tools array", path, probe.Type)
 		}
 		entry := ContainerEntry{Type: probe.Type, Name: probe.Name, Description: probe.Description}
-		newStack := append(append([]ContainerEntry(nil), pathStack...), entry)
+		childPrefix := entry.Name
+		if prefix != "" {
+			childPrefix = prefix + "." + entry.Name
+		}
+		stack := append(pathStack, entry)
 
 		var tools []ir.Tool
 		var losses []ir.Loss
 		for idx, childRaw := range probe.Tools {
 			childPath := fmt.Sprintf("%s.tools[%d]", path, idx)
-			childTools, childLosses, err := decodeToolItem(childRaw, newStack, childPath, seenNames)
+			childTools, childLosses, err := decodeToolItem(childRaw, stack, childPrefix, childPath, seenNames)
 			if err != nil {
 				return nil, nil, err
 			}
@@ -60,27 +64,8 @@ func decodeToolItem(raw json.RawMessage, pathStack []ContainerEntry, path string
 		return tools, losses, nil
 	}
 
-	prefix := ""
-	if len(pathStack) > 0 {
-		var names []string
-		for _, e := range pathStack {
-			names = append(names, e.Name)
-		}
-		prefix = strings.Join(names, ".")
-	}
-
-	// Validate defer_loading format if present
-	var hasDeferLoading bool
-	var rawMap map[string]json.RawMessage
-	if err := json.Unmarshal(raw, &rawMap); err == nil {
-		if dlRaw, ok := rawMap["defer_loading"]; ok {
-			var b bool
-			if err := json.Unmarshal(dlRaw, &b); err != nil {
-				return nil, nil, fmt.Errorf("responses: %s.defer_loading must be a boolean", path)
-			}
-			hasDeferLoading = b
-		}
-	}
+	// probe already validates defer_loading's JSON type while decoding.
+	hasDeferLoading := probe.DeferLoading != nil && *probe.DeferLoading
 
 	var child ir.Tool
 	var losses []ir.Loss
@@ -226,6 +211,20 @@ func parseContainerPath(tool ir.Tool) []ContainerEntry {
 	return nil
 }
 
+type toolContainerMeta struct {
+	path []ContainerEntry
+}
+
+// prepareToolContainerMeta parses each tool's container path once for the
+// encode pass so recursive grouping never re-decodes the same annotation.
+func prepareToolContainerMeta(tools []ir.Tool) []toolContainerMeta {
+	metas := make([]toolContainerMeta, len(tools))
+	for i := range tools {
+		metas[i].path = parseContainerPath(tools[i])
+	}
+	return metas
+}
+
 // containerPrefix joins the container chain names up to depth into the dotted
 // prefix the chain removes from a child tool's name.
 func containerPrefix(pathStack []ContainerEntry, depth int) string {
@@ -273,16 +272,15 @@ func containerChild(subTool ir.Tool, prefix string) (json.RawMessage, error) {
 // it, and tools sharing the next entry recurse into a nested container built
 // from their full path. Every tool renders exactly once, in encounter order
 // (N-R-15).
-func buildNestedContainer(pathStack []ContainerEntry, tools []ir.Tool, depth int) (ToolDef, error) {
+func buildNestedContainer(pathStack []ContainerEntry, prefix string, tools []ir.Tool, metas []toolContainerMeta, depth int) (ToolDef, error) {
 	if depth >= len(pathStack) {
 		return ToolDef{}, fmt.Errorf("empty pathStack")
 	}
 	curr := pathStack[depth]
-	prefix := containerPrefix(pathStack, depth)
 	var childRaw []json.RawMessage
 	k := 0
 	for k < len(tools) {
-		subPath := parseContainerPath(tools[k])
+		subPath := metas[k].path
 		if len(subPath) <= depth+1 {
 			b, err := containerChild(tools[k], prefix)
 			if err != nil {
@@ -295,13 +293,14 @@ func buildNestedContainer(pathStack []ContainerEntry, tools []ir.Tool, depth int
 		nextEntry := subPath[depth+1]
 		m := k
 		for m < len(tools) {
-			p := parseContainerPath(tools[m])
+			p := metas[m].path
 			if len(p) <= depth+1 || p[depth+1] != nextEntry {
 				break
 			}
 			m++
 		}
-		nestedDef, err := buildNestedContainer(subPath, tools[k:m], depth+1)
+		nextPrefix := prefix + nextEntry.Name + "."
+		nestedDef, err := buildNestedContainer(subPath, nextPrefix, tools[k:m], metas[k:m], depth+1)
 		if err != nil {
 			return ToolDef{}, err
 		}
@@ -329,6 +328,7 @@ func encodeGroupedTools(tools []ir.Tool) ([]ToolDef, []ir.Loss, error) {
 
 	var out []ToolDef
 	var losses []ir.Loss
+	metas := prepareToolContainerMeta(tools)
 
 	i := 0
 	for i < len(tools) {
@@ -352,7 +352,7 @@ func encodeGroupedTools(tools []ir.Tool) ([]ToolDef, []ir.Loss, error) {
 			continue
 		}
 
-		cPath := parseContainerPath(tool)
+		cPath := metas[i].path
 		if len(cPath) > 0 {
 			root := cPath[0]
 			j := i
@@ -361,13 +361,13 @@ func encodeGroupedTools(tools []ir.Tool) ([]ToolDef, []ir.Loss, error) {
 				if subTool.Type == ir.ToolTypeNative || subTool.Type == ir.ToolTypeApplyPatch {
 					break
 				}
-				p := parseContainerPath(subTool)
+				p := metas[j].path
 				if len(p) == 0 || p[0] != root {
 					break
 				}
 				j++
 			}
-			cDef, err := buildNestedContainer(rootAndDesc(root, cPath), tools[i:j], 0)
+			cDef, err := buildNestedContainer(rootAndDesc(root, cPath), root.Name+".", tools[i:j], metas[i:j], 0)
 			if err != nil {
 				return nil, nil, err
 			}

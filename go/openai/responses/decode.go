@@ -82,7 +82,7 @@ func DecodeRequest(wire *Request, opts ...Option) (*ir.Request, []ir.Loss, error
 				return nil, nil, err
 			}
 		}
-		decodedTools, toolLosses, err := decodeToolItem(raw, nil, fmt.Sprintf("tools[%d]", i), seenNames)
+		decodedTools, toolLosses, err := decodeToolItem(raw, nil, "", fmt.Sprintf("tools[%d]", i), seenNames)
 		if err != nil {
 			return nil, nil, err
 		}
