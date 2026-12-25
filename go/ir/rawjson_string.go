@@ -119,6 +119,35 @@ func scanPlainJSONString(s []byte) int {
 	return len(s)
 }
 
+// JSONStringEnd returns the index just past the string token that starts at
+// raw[pos], which must be its opening quote. A backslash always skips the byte
+// after it, so an escaped quote does not end the token; any other quote does.
+// ok is false when raw[pos] is not a quote or the token never closes.
+func JSONStringEnd(raw []byte, pos int) (int, bool) {
+	if pos < 0 || pos >= len(raw) || raw[pos] != '"' {
+		return 0, false
+	}
+	for index := pos + 1; index < len(raw); {
+		switch raw[index] {
+		case '"':
+			return index + 1, true
+		case '\\':
+			index += 2
+		default:
+			// Skip a run of bytes that neither ends the token nor escapes.
+			// scanPlainJSONString also stops at control and non-ASCII bytes,
+			// which are ordinary bytes here; step over such a byte by hand so
+			// the loop always advances.
+			if next := scanPlainJSONString(raw[index:]); next > 0 {
+				index += next
+			} else {
+				index++
+			}
+		}
+	}
+	return 0, false
+}
+
 // jsonUnicodeEscape reads the \uXXXX escape at the start of s.
 func jsonUnicodeEscape(s []byte) (rune, bool) {
 	if len(s) < 6 || s[0] != '\\' || s[1] != 'u' {
