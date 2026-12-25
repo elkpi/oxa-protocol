@@ -18,7 +18,7 @@ func decodeAdditionalTools(item InputItem, index, messageIndex, contentIndex int
 	seen := make(map[string]bool)
 	var losses []ir.Loss
 	for i, raw := range item.Tools {
-		tools, toolLosses, err := decodeToolItem(raw, nil, fmt.Sprintf("input[%d].tools[%d]", index, i), seen)
+		tools, toolLosses, err := decodeToolItem(raw, nil, "", fmt.Sprintf("input[%d].tools[%d]", index, i), seen)
 		if err != nil {
 			return group, nil, err
 		}
