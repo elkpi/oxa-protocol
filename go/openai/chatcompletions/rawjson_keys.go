@@ -174,13 +174,6 @@ var rawJSONInternedKeys = map[string]string{
 	"verbosity":                      "verbosity",
 }
 
-func internRawJSONKey(raw []byte) string {
-	if key, ok := rawJSONInternedKeys[string(raw)]; ok {
-		return key
-	}
-	return string(raw)
-}
-
 func simpleRawJSONKey(raw []byte) (string, bool) {
 	if len(raw) < 2 || raw[0] != '"' || raw[len(raw)-1] != '"' {
 		return "", false
