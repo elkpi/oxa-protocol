@@ -1,5 +1,7 @@
 package gemini
 
+import "fmt"
+
 type geminiFastCursor struct {
 	raw []byte
 	pos int
@@ -83,46 +85,62 @@ func (c *geminiFastCursor) int64Value() (int64, bool) {
 	return int64(magnitude), true
 }
 
-func decodeSimpleGeminiResponse(raw []byte) (Response, bool) {
+func decodeSimpleGeminiResponse(raw []byte) (Response, bool, error) {
 	c := geminiFastCursor{raw: raw}
 	if !c.take('{') {
-		return Response{}, false
+		return Response{}, false, nil
 	}
 	var response Response
+	var seen uint8
 	c.pos = geminiJSONSpace(raw, c.pos)
 	if c.pos < len(raw) && raw[c.pos] == '}' {
-		return Response{}, false
+		return Response{}, false, nil
 	}
 	for {
 		key, ok := c.stringValue()
 		if !ok || !c.take(':') {
-			return Response{}, false
+			return Response{}, false, nil
 		}
 		switch key {
 		case "responseId":
+			if seen&1 != 0 {
+				return Response{}, false, fmt.Errorf("duplicate object key %q", key)
+			}
+			seen |= 1
 			value, ok := c.stringValue()
 			if !ok {
-				return Response{}, false
+				return Response{}, false, nil
 			}
 			response.ResponseID = value
 		case "modelVersion":
+			if seen&2 != 0 {
+				return Response{}, false, fmt.Errorf("duplicate object key %q", key)
+			}
+			seen |= 2
 			value, ok := c.stringValue()
 			if !ok {
-				return Response{}, false
+				return Response{}, false, nil
 			}
 			response.ModelVersion = value
 		case "candidates":
-			candidates, ok := decodeSimpleGeminiCandidates(&c)
+			if seen&4 != 0 {
+				return Response{}, false, fmt.Errorf("duplicate object key %q", key)
+			}
+			seen |= 4
+			candidates, ok, err := decodeSimpleGeminiCandidates(&c)
+			if err != nil {
+				return Response{}, false, err
+			}
 			if !ok {
-				return Response{}, false
+				return Response{}, false, nil
 			}
 			response.Candidates = candidates
 		default:
-			return Response{}, false
+			return Response{}, false, nil
 		}
 		c.pos = geminiJSONSpace(raw, c.pos)
 		if c.pos >= len(raw) {
-			return Response{}, false
+			return Response{}, false, nil
 		}
 		switch raw[c.pos] {
 		case ',':
@@ -131,72 +149,91 @@ func decodeSimpleGeminiResponse(raw []byte) (Response, bool) {
 		case '}':
 			c.pos++
 		default:
-			return Response{}, false
+			return Response{}, false, nil
 		}
 		break
 	}
 	if geminiJSONSpace(raw, c.pos) != len(raw) {
-		return Response{}, false
+		return Response{}, false, nil
 	}
-	return response, true
+	return response, true, nil
 }
 
-func decodeSimpleGeminiCandidates(c *geminiFastCursor) ([]Candidate, bool) {
+func decodeSimpleGeminiCandidates(c *geminiFastCursor) ([]Candidate, bool, error) {
 	if !c.take('[') {
-		return nil, false
+		return nil, false, nil
 	}
 	c.pos = geminiJSONSpace(c.raw, c.pos)
 	if c.pos < len(c.raw) && c.raw[c.pos] == ']' {
 		c.pos++
-		return []Candidate{}, true
+		return []Candidate{}, true, nil
 	}
-	candidate, ok := decodeSimpleGeminiCandidate(c)
+	candidate, ok, err := decodeSimpleGeminiCandidate(c)
+	if err != nil {
+		return nil, false, err
+	}
 	if !ok {
-		return nil, false
+		return nil, false, nil
 	}
 	c.pos = geminiJSONSpace(c.raw, c.pos)
 	if c.pos >= len(c.raw) || c.raw[c.pos] != ']' {
-		return nil, false
+		return nil, false, nil
 	}
 	c.pos++
-	return []Candidate{candidate}, true
+	return []Candidate{candidate}, true, nil
 }
 
-func decodeSimpleGeminiCandidate(c *geminiFastCursor) (Candidate, bool) {
+func decodeSimpleGeminiCandidate(c *geminiFastCursor) (Candidate, bool, error) {
 	if !c.take('{') {
-		return Candidate{}, false
+		return Candidate{}, false, nil
 	}
 	var candidate Candidate
+	var seen uint8
 	for {
 		key, ok := c.stringValue()
 		if !ok || !c.take(':') {
-			return Candidate{}, false
+			return Candidate{}, false, nil
 		}
 		switch key {
 		case "index":
+			if seen&1 != 0 {
+				return Candidate{}, false, fmt.Errorf("duplicate object key %q", key)
+			}
+			seen |= 1
 			value, ok := c.int64Value()
 			if !ok {
-				return Candidate{}, false
+				return Candidate{}, false, nil
 			}
 			candidate.Index = value
 		case "content":
-			content, ok := decodeSimpleGeminiContent(c)
+			if seen&2 != 0 {
+				return Candidate{}, false, fmt.Errorf("duplicate object key %q", key)
+			}
+			seen |= 2
+			content, ok, err := decodeSimpleGeminiContent(c)
+			if err != nil {
+				return Candidate{}, false, err
+			}
 			if !ok {
-				return Candidate{}, false
+				return Candidate{}, false, nil
 			}
 			candidate.Content = &content
 		case "finishReason":
+			if seen&4 != 0 {
+				return Candidate{}, false, fmt.Errorf("duplicate object key %q", key)
+			}
+			seen |= 4
 			value, ok := c.stringValue()
 			if !ok {
-				return Candidate{}, false
+				return Candidate{}, false, nil
 			}
 			candidate.FinishReason = value
 		default:
-			return Candidate{}, false
+			return Candidate{}, false, nil
 		}
 		c.pos = geminiJSONSpace(c.raw, c.pos)
 		if c.pos >= len(c.raw) {
-			return Candidate{}, false
+			return Candidate{}, false, nil
 		}
 		switch c.raw[c.pos] {
 		case ',':
@@ -204,42 +241,54 @@ func decodeSimpleGeminiCandidate(c *geminiFastCursor) (Candidate, bool) {
 			continue
 		case '}':
 			c.pos++
-			return candidate, true
+			return candidate, true, nil
 		default:
-			return Candidate{}, false
+			return Candidate{}, false, nil
 		}
 	}
 }
 
-func decodeSimpleGeminiContent(c *geminiFastCursor) (Content, bool) {
+func decodeSimpleGeminiContent(c *geminiFastCursor) (Content, bool, error) {
 	if !c.take('{') {
-		return Content{}, false
+		return Content{}, false, nil
 	}
 	var content Content
+	var seen uint8
 	for {
 		key, ok := c.stringValue()
 		if !ok || !c.take(':') {
-			return Content{}, false
+			return Content{}, false, nil
 		}
 		switch key {
 		case "role":
+			if seen&1 != 0 {
+				return Content{}, false, fmt.Errorf("duplicate object key %q", key)
+			}
+			seen |= 1
 			value, ok := c.stringValue()
 			if !ok {
-				return Content{}, false
+				return Content{}, false, nil
 			}
 			content.Role = value
 		case "parts":
-			parts, ok := decodeSimpleGeminiParts(c)
+			if seen&2 != 0 {
+				return Content{}, false, fmt.Errorf("duplicate object key %q", key)
+			}
+			seen |= 2
+			parts, ok, err := decodeSimpleGeminiParts(c)
+			if err != nil {
+				return Content{}, false, err
+			}
 			if !ok {
-				return Content{}, false
+				return Content{}, false, nil
 			}
 			content.Parts = parts
 		default:
-			return Content{}, false
+			return Content{}, false, nil
 		}
 		c.pos = geminiJSONSpace(c.raw, c.pos)
 		if c.pos >= len(c.raw) {
-			return Content{}, false
+			return Content{}, false, nil
 		}
 		switch c.raw[c.pos] {
 		case ',':
@@ -247,32 +296,35 @@ func decodeSimpleGeminiContent(c *geminiFastCursor) (Content, bool) {
 			continue
 		case '}':
 			c.pos++
-			return content, true
+			return content, true, nil
 		default:
-			return Content{}, false
+			return Content{}, false, nil
 		}
 	}
 }
 
-func decodeSimpleGeminiParts(c *geminiFastCursor) ([]Part, bool) {
+func decodeSimpleGeminiParts(c *geminiFastCursor) ([]Part, bool, error) {
 	if !c.take('[') {
-		return nil, false
+		return nil, false, nil
 	}
 	c.pos = geminiJSONSpace(c.raw, c.pos)
 	if c.pos < len(c.raw) && c.raw[c.pos] == ']' {
 		c.pos++
-		return []Part{}, true
+		return []Part{}, true, nil
 	}
 	var parts []Part
 	for {
-		part, ok := decodeSimpleGeminiPart(c)
+		part, ok, err := decodeSimpleGeminiPart(c)
+		if err != nil {
+			return nil, false, err
+		}
 		if !ok {
-			return nil, false
+			return nil, false, nil
 		}
 		parts = append(parts, part)
 		c.pos = geminiJSONSpace(c.raw, c.pos)
 		if c.pos >= len(c.raw) {
-			return nil, false
+			return nil, false, nil
 		}
 		switch c.raw[c.pos] {
 		case ',':
@@ -280,36 +332,39 @@ func decodeSimpleGeminiParts(c *geminiFastCursor) ([]Part, bool) {
 			continue
 		case ']':
 			c.pos++
-			return parts, true
+			return parts, true, nil
 		default:
-			return nil, false
+			return nil, false, nil
 		}
 	}
 }
 
-func decodeSimpleGeminiPart(c *geminiFastCursor) (Part, bool) {
+func decodeSimpleGeminiPart(c *geminiFastCursor) (Part, bool, error) {
 	if !c.take('{') {
-		return Part{}, false
+		return Part{}, false, nil
 	}
 	var part Part
 	for {
 		key, ok := c.stringValue()
 		if !ok || !c.take(':') {
-			return Part{}, false
+			return Part{}, false, nil
 		}
 		switch key {
 		case "text":
+			if part.Text != nil {
+				return Part{}, false, fmt.Errorf("duplicate object key %q", key)
+			}
 			value, ok := c.stringValue()
 			if !ok {
-				return Part{}, false
+				return Part{}, false, nil
 			}
 			part.Text = &value
 		default:
-			return Part{}, false
+			return Part{}, false, nil
 		}
 		c.pos = geminiJSONSpace(c.raw, c.pos)
 		if c.pos >= len(c.raw) {
-			return Part{}, false
+			return Part{}, false, nil
 		}
 		switch c.raw[c.pos] {
 		case ',':
@@ -317,9 +372,9 @@ func decodeSimpleGeminiPart(c *geminiFastCursor) (Part, bool) {
 			continue
 		case '}':
 			c.pos++
-			return part, true
+			return part, true, nil
 		default:
-			return Part{}, false
+			return Part{}, false, nil
 		}
 	}
 }

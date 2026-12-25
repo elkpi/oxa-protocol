@@ -210,11 +210,14 @@ func (d *StreamDecoder) transactionCopy() *StreamDecoder {
 
 // FeedJSON parses a chunk and pushes it.
 func (d *StreamDecoder) FeedJSON(raw []byte) ([]ir.Event, error) {
-	if err := ir.RejectDuplicateObjectKeys(raw); err != nil {
+	chunk, simple, err := decodeSimpleGeminiResponse(raw)
+	if err != nil {
 		return nil, err
 	}
-	chunk, simple := decodeSimpleGeminiResponse(raw)
 	if !simple {
+		if err := ir.RejectDuplicateObjectKeys(raw); err != nil {
+			return nil, err
+		}
 		masked, err := maskExtraCandidates(raw)
 		if err != nil {
 			return nil, fmt.Errorf("gemini: chunk: %w", err)
