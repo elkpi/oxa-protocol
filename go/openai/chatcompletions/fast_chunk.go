@@ -1,6 +1,9 @@
 package chatcompletions
 
-import "fmt"
+import (
+	"bytes"
+	"fmt"
+)
 
 type chatFastCursor struct {
 	raw []byte
@@ -95,6 +98,9 @@ func (c *chatFastCursor) int64Value() (int64, bool) {
 }
 
 func decodeSimpleTextChunkRaw(raw []byte) (Chunk, bool, error) {
+	if bytes.Contains(raw, []byte(`"tool_calls"`)) {
+		return Chunk{}, false, nil
+	}
 	c := chatFastCursor{raw: raw}
 	if !c.take('{') {
 		return Chunk{}, false, nil
