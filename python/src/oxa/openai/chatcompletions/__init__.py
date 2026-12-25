@@ -31,6 +31,7 @@ from oxa.openai.chatcompletions.encode import (
     encode_request_json_strict_schema,
     encode_request_strict_schema,
     encode_response,
+    encode_response_with_citations,
     encode_response_with_terminal,
 )
 from oxa.openai.chatcompletions.streamin import StreamDecoder
@@ -65,6 +66,7 @@ __all__ = [
     "encode_request_json_strict_schema",
     "encode_request_strict_schema",
     "encode_response",
+    "encode_response_with_citations",
     "encode_response_with_terminal",
     # Streaming Classes
     "StreamDecoder",

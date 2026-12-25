@@ -9,6 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Chat Completions explicit web citation encoding (spec/10 N-CC-19).
+  `EncodeResponseWithCitations` / `encodeResponseWithCitations` /
+  `encode_response_with_citations` renders the non-document `WebCitation`
+  companion as nested `choices[0].message.annotations[].url_citation` objects
+  with UTF-16 code-unit offsets into the concatenated assistant `content`.
+  Default response encoding still writes no `annotations` and keeps the
+  existing `TextBlock.Citations` losses. Official Chat Completions streaming
+  has no `delta.annotations`, so no streaming entry is added.
+
 - Anthropic plain-text and content document sources (spec/12 N-AN-16).
   `source.type` `text` maps to `DocumentBlock.text` with `media_type`
   `text/plain` and is not stored as base64 `data`. `source.type` `content`

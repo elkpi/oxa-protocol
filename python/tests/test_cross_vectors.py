@@ -47,6 +47,9 @@ from oxa.openai.chatcompletions import (
 from oxa.openai.chatcompletions import (
     encode_response as cc_encode_response,
 )
+from oxa.openai.chatcompletions import (
+    encode_response_with_citations as cc_encode_response_with_citations,
+)
 from oxa.openai.responses import (
     decode_request as resp_decode_request,
 )
@@ -140,10 +143,18 @@ class CrossVectorsTest(unittest.TestCase):
                     gm_decode_response_with_citations if src_proto == "gemini" else None
                 )
                 target_citations = (
-                    lambda resp, citations, table: resp_encode_response_with_citations(
-                        resp, citations, table
+                    (
+                        lambda resp, citations, table: resp_encode_response_with_citations(
+                            resp, citations, table
+                        )
                     )
                     if tgt_proto == "responses"
+                    else (
+                        lambda resp, citations, table: cc_encode_response_with_citations(
+                            resp, citations, table
+                        )
+                    )
+                    if tgt_proto == "chatcompletions"
                     else None
                 )
                 run_cross_vector(

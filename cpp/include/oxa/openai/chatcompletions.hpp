@@ -83,6 +83,11 @@ StatusOr<ir::SignatureConversion<ir::Response>> decode_response_with_signature_b
 
 StatusOr<Conversion<json::Value>> encode_response(const ir::Response& resp,
                                                   const Options& opts = {});
+// Explicit encode entry accepting the non-document WebCitation companion
+// (spec/10 N-CC-19). Default encode reads no companion.
+StatusOr<Conversion<json::Value>> encode_response_with_citations(
+    const ir::Response& resp, const std::vector<ir::WebCitation>& citations,
+    const Options& opts = {});
 
 // Explicit encode entry with a non-document terminal companion; a category
 // Chat Completions cannot represent returns std::nullopt plus one

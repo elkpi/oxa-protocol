@@ -31,11 +31,15 @@ from oxa.ir import (
     SignatureBinding,
     SignatureGate,
     SignatureOrigin,
+    TextBlock,
     ToolResultBlock,
     Terminal,
+    WebCitation,
     classify_tool_calls,
     terminal_not_encodable_loss,
     validate_terminal,
+    validate_web_citation,
+    validate_web_citations,
     derived_usage_total,
 )
 from oxa.ir.native import omitted_native_request_losses, openai_breakpoint
@@ -526,6 +530,69 @@ def encode_response(
     gemini_compat_output: bool = False,
 ) -> tuple[dict[str, Any], list[Loss]]:
     """Converts an IR response to a Chat Completions wire response (IR → face)."""
+    return _encode_response(resp, (), table, gemini_compat_output)
+
+
+def encode_response_with_citations(
+    resp: Response,
+    citations: Sequence[WebCitation],
+    table: Table | None = None,
+    gemini_compat_output: bool = False,
+) -> tuple[dict[str, Any], list[Loss]]:
+    """``encode_response`` plus the non-document WebCitation companion (spec/10 N-CC-19)."""
+    validate_web_citations(resp.content, citations)
+    return _encode_response(resp, citations, table, gemini_compat_output)
+
+
+def _utf16_offset(text: str, scalar_offset: int) -> int:
+    index = 0
+    units = 0
+    for character in text:
+        if index == scalar_offset:
+            return units
+        units += 2 if ord(character) > 0xFFFF else 1
+        index += 1
+    return units
+
+
+def _web_citation_annotations(
+    blocks: Sequence[Block], citations: Sequence[WebCitation]
+) -> list[dict[str, Any]]:
+    if not citations:
+        return []
+    prefixes: list[int] = []
+    chunks: list[str] = []
+    scalars = 0
+    for block in blocks:
+        prefixes.append(scalars)
+        if isinstance(block, TextBlock):
+            chunks.append(block.text)
+            scalars += len(block.text)
+    content = "".join(chunks)
+    annotations: list[dict[str, Any]] = []
+    for citation in citations:
+        validate_web_citation(citation)
+        base = prefixes[citation.block_index]
+        annotations.append(
+            {
+                "type": "url_citation",
+                "url_citation": {
+                    "start_index": _utf16_offset(content, base + citation.start_index),
+                    "end_index": _utf16_offset(content, base + citation.end_index),
+                    "title": citation.title,
+                    "url": citation.url,
+                },
+            }
+        )
+    return annotations
+
+
+def _encode_response(
+    resp: Response,
+    citations: Sequence[WebCitation],
+    table: Table | None,
+    gemini_compat_output: bool,
+) -> tuple[dict[str, Any], list[Loss]]:
     finish_reason, finish_loss = encode_finish_reason(resp.stop_reason)
     losses: list[Loss] = []
     if finish_loss is not None:
@@ -533,6 +600,8 @@ def encode_response(
 
     msg, msg_losses = encode_assistant_message(resp.content, "content", gemini_compat_output=gemini_compat_output)
     losses.extend(msg_losses)
+    if citations:
+        msg["annotations"] = _web_citation_annotations(resp.content, citations)
     if resp.stop_reason == STOP_TOOL_USE and not msg.get("tool_calls"):
         finish_reason, finish_loss = encode_finish_reason(STOP_END_TURN)
         losses.append(loss("stop_reason", "stop_reason", LOSS_DEGRADED, "tool_use was degraded because the target cannot retain custom tool calls"))

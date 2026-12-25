@@ -100,15 +100,19 @@ test("runs all nonstream Gemini cross-face shared vectors", () => {
         "gemini",
         vector.name,
       );
-      assert.equal(
-        (vector.document.target as JsonObject).protocol,
-        "responses",
+      const targetProtocol = (vector.document.target as JsonObject).protocol;
+      assert.ok(
+        targetProtocol === "responses" || targetProtocol === "chatcompletions",
         vector.name,
       );
       const decodedCitations = decodeResponseWithCitations(
         vector.document.input as JsonObject,
       );
-      const encodedCitations = responses.encodeResponseWithCitations(
+      const encodeWithCitations =
+        targetProtocol === "chatcompletions"
+          ? chatcompletions.encodeResponseWithCitations
+          : responses.encodeResponseWithCitations;
+      const encodedCitations = encodeWithCitations(
         decodedCitations.value,
         decodedCitations.citations,
       );

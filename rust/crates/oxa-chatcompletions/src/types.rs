@@ -201,6 +201,8 @@ pub struct Message {
     pub tool_call_id: String,
     #[serde(rename = "function_call", skip_serializing_if = "Option::is_none")]
     pub function_call: Option<Value>,
+    #[serde(rename = "annotations", skip_serializing_if = "Option::is_none")]
+    pub annotations: Option<Vec<Value>>,
 }
 
 /// An assistant function invocation. `arguments` is opaque raw JSON text

@@ -409,6 +409,10 @@ func encodeResponseFormat(rf *ir.ResponseFormat) *ResponseFormatWire {
 // index 0, message role assistant) and record no loss. usage.total_tokens is
 // derived and recomputed.
 func EncodeResponse(resp *ir.Response, opts ...Option) (*Response, []ir.Loss, error) {
+	return encodeResponse(resp, nil, opts...)
+}
+
+func encodeResponse(resp *ir.Response, citations []ir.WebCitation, opts ...Option) (*Response, []ir.Loss, error) {
 	if resp == nil {
 		return nil, nil, fmt.Errorf("chatcompletions: nil response")
 	}
@@ -416,6 +420,13 @@ func EncodeResponse(resp *ir.Response, opts ...Option) (*Response, []ir.Loss, er
 	message, losses, err := encodeAssistantMessage(resp.Content, -1, o.geminiCompatOutput, nil)
 	if err != nil {
 		return nil, nil, err
+	}
+	if len(citations) > 0 {
+		annotations, err := encodeWebCitationAnnotations(resp.Content, citations)
+		if err != nil {
+			return nil, nil, err
+		}
+		message.Annotations = annotations
 	}
 	finish := ""
 	switch resp.StopReason {
