@@ -75,8 +75,8 @@ func (r *Request) UnmarshalJSON(data []byte) error {
 		Verbosity           *string         `json:"verbosity,omitempty"`
 		Tools               []ToolWire      `json:"tools,omitempty"`
 		ToolChoice          any             `json:"tool_choice,omitempty"`
-		ParallelToolCalls   *bool           `json:"parallel_tool_calls,omitempty"`
-		PromptCacheKey      *string         `json:"prompt_cache_key,omitempty"`
+		ParallelToolCalls   json.RawMessage `json:"parallel_tool_calls,omitempty"`
+		PromptCacheKey      json.RawMessage `json:"prompt_cache_key,omitempty"`
 		PromptCacheOptions  json.RawMessage `json:"prompt_cache_options,omitempty"`
 		Functions           any             `json:"functions,omitempty"`
 		FunctionCall        any             `json:"function_call,omitempty"`
@@ -89,15 +89,27 @@ func (r *Request) UnmarshalJSON(data []byte) error {
 	if err := json.Unmarshal(data, &s); err != nil {
 		return err
 	}
-	var rawFields map[string]json.RawMessage
-	if err := json.Unmarshal(data, &rawFields); err != nil {
-		return err
+	var parallelToolCalls *bool
+	if len(s.ParallelToolCalls) > 0 {
+		if strings.TrimSpace(string(s.ParallelToolCalls)) == "null" {
+			return fmt.Errorf("chatcompletions: parallel_tool_calls must be a boolean")
+		}
+		var value bool
+		if err := json.Unmarshal(s.ParallelToolCalls, &value); err != nil {
+			return err
+		}
+		parallelToolCalls = &value
 	}
-	if rawPTC, ok := rawFields["parallel_tool_calls"]; ok && strings.TrimSpace(string(rawPTC)) == "null" {
-		return fmt.Errorf("chatcompletions: parallel_tool_calls must be a boolean")
-	}
-	if rawPCK, ok := rawFields["prompt_cache_key"]; ok && strings.TrimSpace(string(rawPCK)) == "null" {
-		return fmt.Errorf("chatcompletions: prompt_cache_key must be a string")
+	var promptCacheKey *string
+	if len(s.PromptCacheKey) > 0 {
+		if strings.TrimSpace(string(s.PromptCacheKey)) == "null" {
+			return fmt.Errorf("chatcompletions: prompt_cache_key must be a string")
+		}
+		var value string
+		if err := json.Unmarshal(s.PromptCacheKey, &value); err != nil {
+			return err
+		}
+		promptCacheKey = &value
 	}
 	r.Model = s.Model
 	r.Messages = s.Messages
@@ -110,8 +122,8 @@ func (r *Request) UnmarshalJSON(data []byte) error {
 	r.Verbosity = s.Verbosity
 	r.Tools = s.Tools
 	r.ToolChoice = s.ToolChoice
-	r.ParallelToolCalls = s.ParallelToolCalls
-	r.PromptCacheKey = s.PromptCacheKey
+	r.ParallelToolCalls = parallelToolCalls
+	r.PromptCacheKey = promptCacheKey
 	r.Functions = s.Functions
 	r.FunctionCall = s.FunctionCall
 	r.ResponseFormat = s.ResponseFormat

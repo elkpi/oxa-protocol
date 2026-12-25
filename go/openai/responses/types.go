@@ -127,29 +127,85 @@ type Request struct {
 }
 
 func (r *Request) UnmarshalJSON(data []byte) error {
-	type shadow Request
+	type shadow struct {
+		Model              string                   `json:"model"`
+		Input              Input                    `json:"input"`
+		Instructions       *string                  `json:"instructions,omitempty"`
+		Temperature        *float64                 `json:"temperature,omitempty"`
+		TopP               *float64                 `json:"top_p,omitempty"`
+		MaxOutputTokens    *int64                   `json:"max_output_tokens,omitempty"`
+		Tools              []ToolDef                `json:"tools,omitempty"`
+		ToolChoice         any                      `json:"tool_choice,omitempty"`
+		Metadata           any                      `json:"metadata,omitempty"`
+		Text               *TextParams              `json:"text,omitempty"`
+		Reasoning          any                      `json:"reasoning,omitempty"`
+		ParallelToolCalls  json.RawMessage          `json:"parallel_tool_calls,omitempty"`
+		Store              *bool                    `json:"store,omitempty"`
+		PromptCacheKey     json.RawMessage          `json:"prompt_cache_key,omitempty"`
+		PromptCacheOptions json.RawMessage          `json:"prompt_cache_options,omitempty"`
+		ContextManagement  []ContextManagementEntry `json:"context_management,omitempty"`
+		TopLogprobs        *int                     `json:"top_logprobs,omitempty"`
+	}
 	var s shadow
 	if err := json.Unmarshal(data, &s); err != nil {
 		return err
 	}
-	var rawFields map[string]json.RawMessage
-	if err := json.Unmarshal(data, &rawFields); err != nil {
-		return err
+	var parallelToolCalls *bool
+	if len(s.ParallelToolCalls) > 0 {
+		if strings.TrimSpace(string(s.ParallelToolCalls)) == "null" {
+			return fmt.Errorf("responses: parallel_tool_calls must be a boolean")
+		}
+		var value bool
+		if err := json.Unmarshal(s.ParallelToolCalls, &value); err != nil {
+			return err
+		}
+		parallelToolCalls = &value
 	}
-	if rawPTC, ok := rawFields["parallel_tool_calls"]; ok && strings.TrimSpace(string(rawPTC)) == "null" {
-		return fmt.Errorf("responses: parallel_tool_calls must be a boolean")
+	var promptCacheKey *string
+	if len(s.PromptCacheKey) > 0 {
+		if strings.TrimSpace(string(s.PromptCacheKey)) == "null" {
+			return fmt.Errorf("responses: prompt_cache_key must be a string")
+		}
+		var value string
+		if err := json.Unmarshal(s.PromptCacheKey, &value); err != nil {
+			return err
+		}
+		promptCacheKey = &value
 	}
-	if rawPCK, ok := rawFields["prompt_cache_key"]; ok && strings.TrimSpace(string(rawPCK)) == "null" {
-		return fmt.Errorf("responses: prompt_cache_key must be a string")
-	}
-	if rawPCO, ok := rawFields["prompt_cache_options"]; ok {
-		trimmed := strings.TrimSpace(string(rawPCO))
+	var promptCacheOptions any
+	var rawPromptCacheOptions json.RawMessage
+	if len(s.PromptCacheOptions) > 0 {
+		trimmed := strings.TrimSpace(string(s.PromptCacheOptions))
 		if trimmed != "null" && (len(trimmed) == 0 || trimmed[0] != '{') {
 			return fmt.Errorf("responses: prompt_cache_options must be an object or null")
 		}
-		s.rawPromptCacheOptions = rawPCO
+		rawPromptCacheOptions = s.PromptCacheOptions
+		if trimmed != "null" {
+			if err := json.Unmarshal(s.PromptCacheOptions, &promptCacheOptions); err != nil {
+				return err
+			}
+		}
 	}
-	*r = Request(s)
+	*r = Request{
+		Model:                 s.Model,
+		Input:                 s.Input,
+		Instructions:          s.Instructions,
+		Temperature:           s.Temperature,
+		TopP:                  s.TopP,
+		MaxOutputTokens:       s.MaxOutputTokens,
+		Tools:                 s.Tools,
+		ToolChoice:            s.ToolChoice,
+		Metadata:              s.Metadata,
+		Text:                  s.Text,
+		Reasoning:             s.Reasoning,
+		ParallelToolCalls:     parallelToolCalls,
+		Store:                 s.Store,
+		PromptCacheKey:        promptCacheKey,
+		PromptCacheOptions:    promptCacheOptions,
+		ContextManagement:     s.ContextManagement,
+		TopLogprobs:           s.TopLogprobs,
+		rawPromptCacheOptions: rawPromptCacheOptions,
+	}
 	return nil
 }
 
