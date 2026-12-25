@@ -500,8 +500,28 @@ type toolContainerMeta struct {
 // encode pass so recursive grouping never re-decodes the same annotation.
 func prepareToolContainerMeta(tools []ir.Tool) []toolContainerMeta {
 	metas := make([]toolContainerMeta, len(tools))
+	var cache map[string][]ContainerEntry
 	for i := range tools {
-		metas[i].path = parseContainerPath(tools[i])
+		for _, ann := range tools[i].Native {
+			if ann.Source != ir.NativeSourceOpenAI || ann.Kind != ir.NativeKindContainer {
+				continue
+			}
+			trimmed := strings.TrimSpace(ann.Value)
+			if len(trimmed) > 0 && trimmed[0] == '{' {
+				if cache == nil {
+					cache = make(map[string][]ContainerEntry)
+				}
+				if cached, ok := cache[ann.Value]; ok {
+					metas[i].path = cached
+				} else {
+					metas[i].path = parseContainerPath(tools[i])
+					cache[ann.Value] = metas[i].path
+				}
+			} else {
+				metas[i].path = parseContainerPath(tools[i])
+			}
+			break
+		}
 	}
 	return metas
 }
@@ -543,9 +563,52 @@ func containerChild(subTool ir.Tool, prefix string) (json.RawMessage, error) {
 // it, and tools sharing the next entry recurse into a nested container built
 // from their full path. Every tool renders exactly once, in encounter order
 // (N-R-15).
-func buildNestedContainer(pathStack []ContainerEntry, prefix string, tools []ir.Tool, metas []toolContainerMeta, depth int) (ToolDef, error) {
+func appendJSONSafeString(dst []byte, value string) []byte {
+	safe := true
+	for index := 0; index < len(value); index++ {
+		b := value[index]
+		if b < 0x20 || b >= 0x80 || b == '"' || b == '\\' || b == '<' || b == '>' || b == '&' {
+			safe = false
+			break
+		}
+	}
+	if safe {
+		dst = append(dst, '"')
+		dst = append(dst, value...)
+		return append(dst, '"')
+	}
+	encoded, _ := json.Marshal(value)
+	return append(dst, encoded...)
+}
+
+func appendContainerJSON(def ToolDef) []byte {
+	buf := make([]byte, 0, len(def.Type)+len(def.Name)+len(def.Description)+32)
+	buf = append(buf, `{"type":`...)
+	buf = appendJSONSafeString(buf, def.Type)
+	if def.Name != "" {
+		buf = append(buf, `,"name":`...)
+		buf = appendJSONSafeString(buf, def.Name)
+	}
+	if def.Description != "" {
+		buf = append(buf, `,"description":`...)
+		buf = appendJSONSafeString(buf, def.Description)
+	}
+	if len(def.Tools) > 0 {
+		buf = append(buf, `,"tools":[`...)
+		for index, raw := range def.Tools {
+			if index > 0 {
+				buf = append(buf, ',')
+			}
+			buf = append(buf, raw...)
+		}
+		buf = append(buf, ']')
+	}
+	return append(buf, '}')
+}
+
+func buildNestedContainer(pathStack []ContainerEntry, prefix string, tools []ir.Tool, metas []toolContainerMeta, depth int) (ToolDef, []byte, error) {
 	if depth >= len(pathStack) {
-		return ToolDef{}, fmt.Errorf("empty pathStack")
+		return ToolDef{}, nil, fmt.Errorf("empty pathStack")
 	}
 	curr := pathStack[depth]
 	var childRaw []json.RawMessage
@@ -555,7 +618,7 @@ func buildNestedContainer(pathStack []ContainerEntry, prefix string, tools []ir.
 		if len(subPath) <= depth+1 {
 			b, err := containerChild(tools[k], prefix)
 			if err != nil {
-				return ToolDef{}, err
+				return ToolDef{}, nil, err
 			}
 			childRaw = append(childRaw, b)
 			k++
@@ -571,24 +634,21 @@ func buildNestedContainer(pathStack []ContainerEntry, prefix string, tools []ir.
 			m++
 		}
 		nextPrefix := prefix + nextEntry.Name + "."
-		nestedDef, err := buildNestedContainer(subPath, nextPrefix, tools[k:m], metas[k:m], depth+1)
+		_, nestedJSON, err := buildNestedContainer(subPath, nextPrefix, tools[k:m], metas[k:m], depth+1)
 		if err != nil {
-			return ToolDef{}, err
+			return ToolDef{}, nil, err
 		}
-		b, err := json.Marshal(nestedDef)
-		if err != nil {
-			return ToolDef{}, err
-		}
-		childRaw = append(childRaw, b)
+		childRaw = append(childRaw, json.RawMessage(nestedJSON))
 		k = m
 	}
 
-	return ToolDef{
+	def := ToolDef{
 		Type:        curr.Type,
 		Name:        curr.Name,
 		Description: curr.Description,
 		Tools:       childRaw,
-	}, nil
+	}
+	return def, appendContainerJSON(def), nil
 }
 
 // encodeGroupedTools groups flat IR tools back into wire ToolDef structures.
@@ -638,7 +698,7 @@ func encodeGroupedTools(tools []ir.Tool) ([]ToolDef, []ir.Loss, error) {
 				}
 				j++
 			}
-			cDef, err := buildNestedContainer(rootAndDesc(root, cPath), root.Name+".", tools[i:j], metas[i:j], 0)
+			cDef, _, err := buildNestedContainer(rootAndDesc(root, cPath), root.Name+".", tools[i:j], metas[i:j], 0)
 			if err != nil {
 				return nil, nil, err
 			}
