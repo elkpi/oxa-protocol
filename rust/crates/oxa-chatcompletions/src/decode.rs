@@ -192,6 +192,14 @@ pub fn decode_request(wire: &Request, config: &Config) -> Result<(IrRequest, Vec
             index = next;
             continue;
         }
+        if message.annotations.is_some() {
+            losses.push(loss(
+                format!("messages[{index}].annotations"),
+                "annotations",
+                LossReason::UnmappedField,
+                "",
+            ));
+        }
 
         let is_user = message.role == ROLE_USER;
         let content_path = format!("messages[{index}].content");

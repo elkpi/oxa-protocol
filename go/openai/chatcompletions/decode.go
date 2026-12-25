@@ -122,6 +122,11 @@ func DecodeRequest(wire *Request, opts ...Option) (*ir.Request, []ir.Loss, error
 			i = next
 			continue
 		}
+		if message.Annotations != nil {
+			losses = append(losses, loss(
+				fmt.Sprintf("messages[%d].annotations", i), "annotations", ir.LossUnmappedField, "",
+			))
+		}
 
 		content, contentLosses, err := decodeContent(message.Content, fmt.Sprintf("messages[%d].content", i), message.Role == RoleUser)
 		if err != nil {

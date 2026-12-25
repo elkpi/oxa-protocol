@@ -548,6 +548,14 @@ pub(crate) fn decode_tool_result_run(
                 "legacy Chat Completions function_call has no IR equivalent",
             ));
         }
+        if messages[index].annotations.is_some() {
+            losses.push(loss(
+                format!("messages[{index}].annotations"),
+                "annotations",
+                LossReason::UnmappedField,
+                "",
+            ));
+        }
         index += 1;
     }
     Ok((
