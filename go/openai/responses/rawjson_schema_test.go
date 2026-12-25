@@ -119,6 +119,9 @@ func TestDecodeSimpleTextStreamEventRawMatchesJSON(t *testing.T) {
 		`{"delta":"","content_index":2,"output_index":1,"item_id":"m1","type":"response.output_text.delta","sequence_number":7}`,
 		`{"type":"response.output_text.done","item_id":"m1","output_index":0,"content_index":0,"text":"done"}`,
 		`{"text":"done","type":"response.output_text.done","sequence_number":3}`,
+		`{"type":"response.output_text.delta","delta":"a\u0062"}`,
+		`{"type":"response.output_text.delta","delta":"é"}`,
+		`{"type":"response.output_text.done","item_id":"m\u0031","output_index":0,"content_index":0,"text":"line1\n\"q\"\t😀 你好"}`,
 	}
 	for _, raw := range events {
 		got, ok, err := decodeSimpleTextStreamEventRaw([]byte(raw))
@@ -137,8 +140,6 @@ func TestDecodeSimpleTextStreamEventRawMatchesJSON(t *testing.T) {
 		`{"type":"response.content_part.done","item_id":"m1","part":{"type":"output_text","text":"x"}}`,
 		`{"type":"response.output_text.delta","delta":"a","item_id":"m1","extra":1}`,
 		`{"type":"response.output_text.delta","delta":"a","text":"x"}`,
-		`{"type":"response.output_text.delta","delta":"a\u0062"}`,
-		`{"type":"response.output_text.delta","delta":"é"}`,
 		`{"type":"response.output_text.delta","output_index":1.0,"delta":"x"}`,
 		`{"type":"response.output_text.delta","delta":"x",}`,
 	}
@@ -146,6 +147,10 @@ func TestDecodeSimpleTextStreamEventRawMatchesJSON(t *testing.T) {
 		if _, ok, err := decodeSimpleTextStreamEventRaw([]byte(raw)); ok || err != nil {
 			t.Fatalf("decodeSimpleTextStreamEventRaw(%s) = ok=%v err=%v, want fallback", raw, ok, err)
 		}
+	}
+	got, _, _ := decodeSimpleTextStreamEventRaw([]byte(`{"type":"response.output_text.done","item_id":"m1","output_index":0,"content_index":0,"text":"line1\n\"q\"\t😀 你好"}`))
+	if got.Text != "line1\n\"q\"\t😀 你好" {
+		t.Fatalf("escaped text = %q", got.Text)
 	}
 	if _, _, err := decodeSimpleTextStreamEventRaw([]byte(`{"type":"response.output_text.delta","delta":"a","delta":"b"}`)); err == nil || !strings.Contains(err.Error(), "duplicate object key") {
 		t.Fatalf("duplicate key error = %v", err)
