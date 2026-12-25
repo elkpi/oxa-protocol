@@ -24,12 +24,14 @@ type StreamDecoder struct {
 	openKind  string // text | thinking | none
 	sawDelta  bool
 
-	bufferedCalls   []bufferedCall
-	skippedCalls    map[string]bool
-	usedCallIDs     map[string]bool
-	usage           ir.Usage
-	losses          []ir.Loss
-	lossSeen        map[string]bool
+	bufferedCalls []bufferedCall
+	skippedCalls  map[string]bool
+	usedCallIDs   map[string]bool
+	usage         ir.Usage
+	losses        []ir.Loss
+	lossSeen      map[string]bool
+	// setAdds journals each member added to the sets above, oldest first.
+	setAdds         []stringSetAdd
 	pendingMetadata []pendingCitationMetadata
 	textBlockSeen   bool
 	streamText      []byte
@@ -59,6 +61,38 @@ func (d *StreamDecoder) Feed(chunk *Response) ([]ir.Event, error) {
 	return events, err
 }
 
+// geminiSet names one of the decoder's string sets.
+type geminiSet uint8
+
+const (
+	setSkippedCalls geminiSet = iota
+	setUsedCallIDs
+	setLossSeen
+)
+
+// stringSetAdd is one member added to one of the decoder's sets.
+type stringSetAdd struct {
+	set geminiSet
+	key string
+}
+
+// addToSet adds key to set and journals it so a later restore can undo it.
+func (d *StreamDecoder) addToSet(set geminiSet, key string) {
+	d.setFor(set)[key] = true
+	d.setAdds = append(d.setAdds, stringSetAdd{set: set, key: key})
+}
+
+func (d *StreamDecoder) setFor(set geminiSet) map[string]bool {
+	switch set {
+	case setSkippedCalls:
+		return d.skippedCalls
+	case setUsedCallIDs:
+		return d.usedCallIDs
+	default:
+		return d.lossSeen
+	}
+}
+
 // geminiSnapshot holds the mutable decoder state one chunk may change
 // (spec/20 §2.6: a failed feed commits nothing).
 type geminiSnapshot struct {
@@ -68,14 +102,15 @@ type geminiSnapshot struct {
 	openKind             string
 	sawDelta             bool
 	bufferedCalls        []bufferedCall
-	skippedCalls         map[string]bool
-	usedCallIDs          map[string]bool
-	usage                ir.Usage
-	lossesLen            int
-	lossSeen             map[string]bool
-	pendingMetadataLen   int
-	textBlockSeen        bool
-	streamTextLen        int
+	// The decoder's sets only ever gain members, so the snapshot does not
+	// copy them: it records how much of the decoder's journal of additions
+	// already existed, and restore undoes the additions after that point.
+	setAddsLen         int
+	usage              ir.Usage
+	lossesLen          int
+	pendingMetadataLen int
+	textBlockSeen      bool
+	streamTextLen      int
 }
 
 func (d *StreamDecoder) snapshot() geminiSnapshot {
@@ -87,11 +122,9 @@ func (d *StreamDecoder) snapshot() geminiSnapshot {
 		nextIndex: d.nextIndex, openIndex: d.openIndex,
 		openKind: d.openKind, sawDelta: d.sawDelta,
 		bufferedCalls:      buffered,
-		skippedCalls:       cloneStringSet(d.skippedCalls),
-		usedCallIDs:        cloneStringSet(d.usedCallIDs),
+		setAddsLen:         len(d.setAdds),
 		usage:              d.usage,
 		lossesLen:          len(d.losses),
-		lossSeen:           cloneStringSet(d.lossSeen),
 		pendingMetadataLen: len(d.pendingMetadata),
 		textBlockSeen:      d.textBlockSeen,
 		streamTextLen:      len(d.streamText),
@@ -112,11 +145,15 @@ func (d *StreamDecoder) restore(s geminiSnapshot) {
 	d.nextIndex, d.openIndex = s.nextIndex, s.openIndex
 	d.openKind, d.sawDelta = s.openKind, s.sawDelta
 	d.bufferedCalls = s.bufferedCalls
-	d.skippedCalls = s.skippedCalls
-	d.usedCallIDs = s.usedCallIDs
+	for _, add := range d.setAdds[s.setAddsLen:] {
+		delete(d.setFor(add.set), add.key)
+	}
+	for i := s.setAddsLen; i < len(d.setAdds); i++ {
+		d.setAdds[i] = stringSetAdd{}
+	}
+	d.setAdds = d.setAdds[:s.setAddsLen]
 	d.usage = s.usage
 	d.losses = d.losses[:s.lossesLen]
-	d.lossSeen = s.lossSeen
 	d.pendingMetadata = d.pendingMetadata[:s.pendingMetadataLen]
 	d.textBlockSeen = s.textBlockSeen
 	d.streamText = d.streamText[:s.streamTextLen]
@@ -204,6 +241,9 @@ func (d *StreamDecoder) transactionCopy() *StreamDecoder {
 	next.usedCallIDs = cloneBoolMap(d.usedCallIDs)
 	next.losses = append([]ir.Loss(nil), d.losses...)
 	next.lossSeen = cloneBoolMap(d.lossSeen)
+	// The copy has its own sets, so it must not share the journal that undoes
+	// additions to the original's sets.
+	next.setAdds = append([]stringSetAdd(nil), d.setAdds...)
 	next.streamText = append([]byte(nil), d.streamText...)
 	return &next
 }
@@ -351,7 +391,7 @@ func (d *StreamDecoder) part(part *Part, partIndex int) ([]ir.Event, error) {
 		_, continued := call.Extra["willContinue"]
 		if d.skippedCalls[key] || partial || continued {
 			if !d.skippedCalls[key] {
-				d.skippedCalls[key] = true
+				d.addToSet(setSkippedCalls, key)
 				d.losses = append(d.losses, loss(path, "functionCall", ir.LossUnsupportedSemantic,
 					"streamed function call arguments are not supported"))
 			}
@@ -382,7 +422,7 @@ func (d *StreamDecoder) part(part *Part, partIndex int) ([]ir.Event, error) {
 		} else if d.usedCallIDs[id] {
 			return nil, fmt.Errorf("gemini: duplicate function call id %q", id)
 		}
-		d.usedCallIDs[id] = true
+		d.addToSet(setUsedCallIDs, id)
 		inputToken, err := json.Marshal(input)
 		if err != nil {
 			return nil, fmt.Errorf("gemini: %s functionCall args: %w", path, err)
@@ -507,7 +547,7 @@ func (d *StreamDecoder) add(l ir.Loss) {
 	if d.lossSeen[key] {
 		return
 	}
-	d.lossSeen[key] = true
+	d.addToSet(setLossSeen, key)
 	d.losses = append(d.losses, l)
 }
 
