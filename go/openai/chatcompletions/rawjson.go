@@ -777,6 +777,14 @@ func cachedToolCallDeltaRawSchema(custom bool) *rawJSONSchema {
 // from the parsed raw JSON tree. Anything outside that canonical shape returns
 // ok=false so the caller keeps the general canonicalize+Unmarshal path.
 func decodeSimpleChunkFromRaw(root *rawJSONNode, raw []byte) (Chunk, bool) {
+	return decodeSimpleChunkMode(root, raw, false)
+}
+
+func decodeSimpleToolChunkFromRaw(root *rawJSONNode, raw []byte) (Chunk, bool) {
+	return decodeSimpleChunkMode(root, raw, true)
+}
+
+func decodeSimpleChunkMode(root *rawJSONNode, raw []byte, allowTools bool) (Chunk, bool) {
 	if root == nil || root.kind != '{' {
 		return Chunk{}, false
 	}
@@ -809,7 +817,7 @@ func decodeSimpleChunkFromRaw(root *rawJSONNode, raw []byte) (Chunk, bool) {
 			}
 			chunk.Model = value.text
 		case "choices":
-			choice, ok := decodeSimpleChoiceDelta(value, raw)
+			choice, ok := decodeSimpleChoiceDelta(value, raw, allowTools)
 			if !ok {
 				return Chunk{}, false
 			}
@@ -821,7 +829,7 @@ func decodeSimpleChunkFromRaw(root *rawJSONNode, raw []byte) (Chunk, bool) {
 	return chunk, true
 }
 
-func decodeSimpleChoiceDelta(node *rawJSONNode, raw []byte) (ChoiceDelta, bool) {
+func decodeSimpleChoiceDelta(node *rawJSONNode, raw []byte, allowTools bool) (ChoiceDelta, bool) {
 	if node == nil || node.kind != '[' || len(node.items) != 1 {
 		return ChoiceDelta{}, false
 	}
@@ -843,7 +851,7 @@ func decodeSimpleChoiceDelta(node *rawJSONNode, raw []byte) (ChoiceDelta, bool) 
 			}
 			choice.Index = int(n)
 		case "delta":
-			delta, ok := decodeSimpleDeltaPayload(value, raw)
+			delta, ok := decodeSimpleDeltaPayload(value, raw, allowTools)
 			if !ok {
 				return ChoiceDelta{}, false
 			}
@@ -864,7 +872,7 @@ func decodeSimpleChoiceDelta(node *rawJSONNode, raw []byte) (ChoiceDelta, bool) 
 	return choice, true
 }
 
-func decodeSimpleDeltaPayload(node *rawJSONNode, raw []byte) (DeltaPayload, bool) {
+func decodeSimpleDeltaPayload(node *rawJSONNode, raw []byte, allowTools bool) (DeltaPayload, bool) {
 	if node == nil || node.kind != '{' {
 		return DeltaPayload{}, false
 	}
@@ -898,11 +906,114 @@ func decodeSimpleDeltaPayload(node *rawJSONNode, raw []byte) (DeltaPayload, bool
 			default:
 				return DeltaPayload{}, false
 			}
+		case "tool_calls":
+			if !allowTools {
+				return DeltaPayload{}, false
+			}
+			calls, ok := decodeSimpleToolCalls(value, raw)
+			if !ok {
+				return DeltaPayload{}, false
+			}
+			delta.ToolCalls = calls
 		default:
 			return DeltaPayload{}, false
 		}
 	}
 	return delta, true
+}
+
+func rawJSONNullableStringPointer(node *rawJSONNode) (*string, bool) {
+	if node == nil {
+		return nil, false
+	}
+	switch node.kind {
+	case 'n':
+		return nil, true
+	case '"':
+		return &node.text, true
+	default:
+		return nil, false
+	}
+}
+
+func decodeSimpleToolCalls(node *rawJSONNode, raw []byte) ([]ToolCallDelta, bool) {
+	if node == nil || node.kind != '[' {
+		return nil, false
+	}
+	calls := make([]ToolCallDelta, len(node.items))
+	for index, item := range node.items {
+		call, ok := decodeSimpleToolCallDeltaNode(item, raw)
+		if !ok {
+			return nil, false
+		}
+		calls[index] = call
+	}
+	return calls, true
+}
+
+func decodeSimpleToolCallDeltaNode(node *rawJSONNode, raw []byte) (ToolCallDelta, bool) {
+	if node == nil || node.kind != '{' {
+		return ToolCallDelta{}, false
+	}
+	var call ToolCallDelta
+	for _, field := range node.fields {
+		value := field.value
+		if value == nil {
+			return ToolCallDelta{}, false
+		}
+		switch field.name {
+		case "index":
+			n, ok := rawJSONInt64Value(raw, value)
+			if !ok || int64(int(n)) != n {
+				return ToolCallDelta{}, false
+			}
+			call.Index = int(n)
+		case "id":
+			pointer, ok := rawJSONNullableStringPointer(value)
+			if !ok {
+				return ToolCallDelta{}, false
+			}
+			call.ID = pointer
+		case "type":
+			pointer, ok := rawJSONNullableStringPointer(value)
+			if !ok {
+				return ToolCallDelta{}, false
+			}
+			call.Type = pointer
+		case "function":
+			if value.kind == 'n' {
+				call.Function = nil
+				continue
+			}
+			if value.kind != '{' {
+				return ToolCallDelta{}, false
+			}
+			function := FunctionDelta{}
+			for _, functionField := range value.fields {
+				functionValue := functionField.value
+				switch functionField.name {
+				case "name":
+					pointer, ok := rawJSONNullableStringPointer(functionValue)
+					if !ok {
+						return ToolCallDelta{}, false
+					}
+					function.Name = pointer
+				case "arguments":
+					pointer, ok := rawJSONNullableStringPointer(functionValue)
+					if !ok {
+						return ToolCallDelta{}, false
+					}
+					function.Arguments = pointer
+				default:
+					return ToolCallDelta{}, false
+				}
+			}
+			call.Function = &function
+		default:
+			return ToolCallDelta{}, false
+		}
+	}
+	return call, true
 }
 
 func rawJSONInt64Value(raw []byte, node *rawJSONNode) (int64, bool) {
@@ -959,6 +1070,23 @@ func (d *StreamDecoder) FeedJSON(raw []byte) ([]ir.Event, error) {
 			return nil, fmt.Errorf("chatcompletions: chunk JSON: %w", err)
 		}
 		chunk, simpleChunk = decodeSimpleChunkFromRaw(root, raw)
+		if !simpleChunk {
+			if choices := rawNodeLastChildren(root, "choices"); len(choices) > 0 && len(streamToolCalls(choices[0])) > 0 {
+				reduced := canonicalizeChoicesRaw(root, raw)
+				if len(reduced) == len(raw) && len(raw) > 0 && &reduced[0] == &raw[0] {
+					cleaned, scrubErr := d.scrubStreamTypes(root, raw)
+					if scrubErr != nil {
+						return nil, fmt.Errorf("chatcompletions: chunk JSON: %w", scrubErr)
+					}
+					if len(cleaned) == len(raw) && &cleaned[0] == &raw[0] {
+						if toolChunk, ok := decodeSimpleToolChunkFromRaw(root, raw); ok {
+							chunk = toolChunk
+							simpleChunk = true
+						}
+					}
+				}
+			}
+		}
 		if !simpleChunk {
 			// Typed decoding sees only exact-name envelope members of choices[0]; a
 			// case-variant member stays unknown and is reported by the raw audit
