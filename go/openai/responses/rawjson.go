@@ -913,8 +913,16 @@ func parseRawJSONNode(raw []byte, position *int, duplicate *rawJSONDuplicate, ar
 }
 
 func scanRawJSONString(raw []byte, start int) int {
-	if end, ok := ir.JSONStringEnd(raw, start); ok {
-		return end
+	if start >= len(raw) || raw[start] != '"' {
+		return -1
+	}
+	for index := start + 1; index < len(raw); index++ {
+		switch raw[index] {
+		case '\\':
+			index++
+		case '"':
+			return index + 1
+		}
 	}
 	return -1
 }
