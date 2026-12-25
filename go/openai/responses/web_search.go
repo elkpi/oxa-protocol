@@ -137,7 +137,144 @@ func (item InputItem) MarshalJSON() ([]byte, error) {
 	return mergeWebSearchExtra(encoded, item.Extra)
 }
 
+func outputItemJSONType(data []byte) (string, bool) {
+	pos := 0
+	skipRawJSONSpace(data, &pos)
+	if pos >= len(data) || data[pos] != '{' {
+		return "", false
+	}
+	pos++
+	itemType := ""
+	found := false
+	for {
+		skipRawJSONSpace(data, &pos)
+		if pos >= len(data) {
+			return "", false
+		}
+		if data[pos] == '}' {
+			return itemType, true
+		}
+		if data[pos] != '"' {
+			return "", false
+		}
+		keyStart := pos
+		keyEnd := scanRawJSONString(data, pos)
+		if keyEnd < 0 {
+			return "", false
+		}
+		key := data[keyStart+1 : keyEnd-1]
+		for _, b := range key {
+			if (b >= 'A' && b <= 'Z') || b == '\\' || b < 0x20 || b >= 0x80 {
+				return "", false
+			}
+		}
+		pos = keyEnd
+		skipRawJSONSpace(data, &pos)
+		if pos >= len(data) || data[pos] != ':' {
+			return "", false
+		}
+		valueStart := pos + 1
+		skipRawJSONSpace(data, &valueStart)
+		valueEnd, ok := scanRawJSONValueEnd(data, valueStart)
+		if !ok {
+			return "", false
+		}
+		if len(key) == 4 && key[0] == 't' && key[1] == 'y' && key[2] == 'p' && key[3] == 'e' {
+			if found || valueStart >= len(data) || data[valueStart] != '"' {
+				return "", false
+			}
+			body := data[valueStart+1 : valueEnd-1]
+			for _, b := range body {
+				if b == '\\' || b < 0x20 || b >= 0x80 {
+					return "", false
+				}
+			}
+			itemType = string(body)
+			found = true
+		}
+		pos = valueEnd
+		skipRawJSONSpace(data, &pos)
+		if pos >= len(data) {
+			return "", false
+		}
+		switch data[pos] {
+		case ',':
+			pos++
+			skipRawJSONSpace(data, &pos)
+			if pos < len(data) && data[pos] == '}' {
+				return "", false
+			}
+		case '}':
+			return itemType, true
+		default:
+			return "", false
+		}
+	}
+}
+
+func scanRawJSONValueEnd(data []byte, start int) (int, bool) {
+	if start >= len(data) {
+		return 0, false
+	}
+	switch data[start] {
+	case '"':
+		end := scanRawJSONString(data, start)
+		if end < 0 {
+			return 0, false
+		}
+		return end, true
+	case '{', '[':
+		depth := 0
+		for index := start; index < len(data); index++ {
+			switch data[index] {
+			case '"':
+				end := scanRawJSONString(data, index)
+				if end < 0 {
+					return 0, false
+				}
+				index = end - 1
+			case '{', '[':
+				depth++
+			case '}', ']':
+				depth--
+				if depth == 0 {
+					return index + 1, true
+				}
+				if depth < 0 {
+					return 0, false
+				}
+			}
+		}
+		return 0, false
+	default:
+		index := start
+		for index < len(data) {
+			switch data[index] {
+			case ',', ']', '}', ' ', '\t', '\r', '\n':
+				if index == start {
+					return 0, false
+				}
+				return index, true
+			}
+			index++
+		}
+		if index == start {
+			return 0, false
+		}
+		return index, true
+	}
+}
+
 func (item *OutputItem) UnmarshalJSON(data []byte) error {
+	if itemType, ok := outputItemJSONType(data); ok && itemType != ItemTypeWebSearchCall {
+		type alias OutputItem
+		var decoded alias
+		if err := json.Unmarshal(data, &decoded); err != nil {
+			return err
+		}
+		*item = OutputItem(decoded)
+		return nil
+	}
 	var header struct {
 		Type   string          `json:"type"`
 		ID     string          `json:"id"`
