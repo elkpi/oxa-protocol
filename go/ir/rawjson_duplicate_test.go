@@ -9,6 +9,8 @@ func TestRejectDuplicateObjectKeys(t *testing.T) {
 		`{"arguments":"{\"a\":1,\"b\":2}","arguments":"{\"a\":2}"}`,
 		`{"a":1,"\u0061":2}`,
 		`{"é":1,"\u00e9":2}`,
+		`{"":1,"":2}`,
+		`{"a":1,"b":2,"c":3,"d":4,"e":5,"f":6,"g":7,"h":8,"i":9,"a":2}`,
 	} {
 		if err := RejectDuplicateObjectKeys([]byte(raw)); err == nil {
 			t.Fatalf("%s: want duplicate key error", raw)
@@ -20,6 +22,7 @@ func TestRejectDuplicateObjectKeys(t *testing.T) {
 		`[{"a":1},{"a":2}]`,
 		`{"outer":{"a":1},"other":{"a":2}}`,
 		`[{},{}]`,
+		`{"a":1,"b":2,"c":3,"d":4,"e":5,"f":6,"g":7,"h":8,"i":9}`,
 	} {
 		if err := RejectDuplicateObjectKeys([]byte(raw)); err != nil {
 			t.Fatalf("%s: unexpected error %v", raw, err)
