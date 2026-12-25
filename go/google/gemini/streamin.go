@@ -218,7 +218,7 @@ func (d *StreamDecoder) FeedJSON(raw []byte) ([]ir.Event, error) {
 		return nil, fmt.Errorf("gemini: chunk: %w", err)
 	}
 	var chunk Response
-	if err := json.Unmarshal(masked, &chunk); err != nil {
+	if err := chunk.UnmarshalJSON(masked); err != nil {
 		return nil, fmt.Errorf("gemini: chunk: %w", err)
 	}
 	before := len(d.losses)
