@@ -20,7 +20,288 @@ type containerAnnotationPayload struct {
 }
 
 // decodeToolItem recursively flattens a tool declaration or container.
+type toolItemChild struct {
+	raw  json.RawMessage
+	node *rawJSONNode
+}
+
+type toolItemProbe struct {
+	Type         string
+	Name         string
+	ServerLabel  string
+	Description  string
+	Parameters   json.RawMessage
+	Strict       *bool
+	Format       *CustomToolFormatWire
+	DeferLoading *bool
+	children     []toolItemChild
+}
+
+func rawJSONOptionalBoolNode(node *rawJSONNode) (*bool, bool) {
+	if node == nil {
+		return nil, false
+	}
+	switch node.kind {
+	case 'n':
+		return nil, true
+	case 't':
+		value := true
+		return &value, true
+	case 'f':
+		value := false
+		return &value, true
+	}
+	return nil, false
+}
+
+func toolItemFieldCaseVariant(name string) bool {
+	switch name {
+	case "type", "name", "server_label", "description", "parameters", "strict", "format", "defer_loading", "tools":
+		return false
+	}
+	switch strings.ToLower(name) {
+	case "type", "name", "server_label", "description", "parameters", "strict", "format", "defer_loading", "tools":
+		return true
+	}
+	return false
+}
+
+func probeToolItemNode(raw []byte, node *rawJSONNode) (toolItemProbe, bool) {
+	if node == nil || node.kind != '{' {
+		return toolItemProbe{}, false
+	}
+	var probe toolItemProbe
+	for _, field := range node.fields {
+		value := field.value
+		if value == nil {
+			return toolItemProbe{}, false
+		}
+		switch field.name {
+		case "type":
+			if value.kind != '"' {
+				return toolItemProbe{}, false
+			}
+			probe.Type = value.text
+		case "name":
+			if value.kind != '"' {
+				return toolItemProbe{}, false
+			}
+			probe.Name = value.text
+		case "server_label":
+			if value.kind != '"' {
+				return toolItemProbe{}, false
+			}
+			probe.ServerLabel = value.text
+		case "description":
+			if value.kind != '"' {
+				return toolItemProbe{}, false
+			}
+			probe.Description = value.text
+		case "parameters":
+			probe.Parameters = append(json.RawMessage(nil), raw[value.start:value.end]...)
+		case "strict":
+			strict, ok := rawJSONOptionalBoolNode(value)
+			if !ok {
+				return toolItemProbe{}, false
+			}
+			probe.Strict = strict
+		case "format":
+			if value.kind == 'n' {
+				continue
+			}
+			if value.kind != '{' {
+				return toolItemProbe{}, false
+			}
+			var format CustomToolFormatWire
+			if err := json.Unmarshal(raw[value.start:value.end], &format); err != nil {
+				return toolItemProbe{}, false
+			}
+			probe.Format = &format
+		case "defer_loading":
+			deferLoading, ok := rawJSONOptionalBoolNode(value)
+			if !ok {
+				return toolItemProbe{}, false
+			}
+			probe.DeferLoading = deferLoading
+		case "tools":
+			if value.kind == 'n' {
+				continue
+			}
+			if value.kind != '[' {
+				return toolItemProbe{}, false
+			}
+			children := make([]toolItemChild, len(value.items))
+			for index, child := range value.items {
+				if child == nil {
+					return toolItemProbe{}, false
+				}
+				children[index] = toolItemChild{raw: raw[child.start:child.end], node: child}
+			}
+			probe.children = children
+		default:
+			if toolItemFieldCaseVariant(field.name) {
+				return toolItemProbe{}, false
+			}
+		}
+	}
+	return probe, true
+}
+
 func decodeToolItem(raw json.RawMessage, pathStack []ContainerEntry, prefix, path string, seenNames map[string]bool) ([]ir.Tool, []ir.Loss, error) {
+	root, err := parseRawJSON(raw)
+	if err != nil || root == nil || root.kind != '{' {
+		return decodeToolItemLegacy(raw, pathStack, prefix, path, seenNames)
+	}
+	return decodeToolItemNode(raw, raw, root, pathStack, prefix, path, seenNames)
+}
+
+func decodeToolItemNode(rootRaw []byte, raw json.RawMessage, node *rawJSONNode, pathStack []ContainerEntry, prefix, path string, seenNames map[string]bool) ([]ir.Tool, []ir.Loss, error) {
+	probe, ok := probeToolItemNode(rootRaw, node)
+	if !ok {
+		return decodeToolItemLegacy(raw, pathStack, prefix, path, seenNames)
+	}
+	if probe.Type == ToolTypeNamespace || probe.Type == ToolTypeToolbox {
+		if probe.Name == "" || strings.HasPrefix(probe.Name, ".") || strings.HasSuffix(probe.Name, ".") || strings.Contains(probe.Name, "..") {
+			return nil, nil, fmt.Errorf("responses: %s: invalid %s name %q", path, probe.Type, probe.Name)
+		}
+		if len(probe.children) == 0 {
+			return nil, nil, fmt.Errorf("responses: %s: %s requires non-empty tools array", path, probe.Type)
+		}
+		entry := ContainerEntry{Type: probe.Type, Name: probe.Name, Description: probe.Description}
+		childPrefix := entry.Name
+		if prefix != "" {
+			childPrefix = prefix + "." + entry.Name
+		}
+		stack := append(pathStack, entry)
+		var tools []ir.Tool
+		var losses []ir.Loss
+		for idx, child := range probe.children {
+			childPath := fmt.Sprintf("%s.tools[%d]", path, idx)
+			childTools, childLosses, err := decodeToolItemNode(rootRaw, child.raw, child.node, stack, childPrefix, childPath, seenNames)
+			if err != nil {
+				return nil, nil, err
+			}
+			tools = append(tools, childTools...)
+			losses = append(losses, childLosses...)
+		}
+		return tools, losses, nil
+	}
+
+	hasDeferLoading := probe.DeferLoading != nil && *probe.DeferLoading
+	var child ir.Tool
+	var losses []ir.Loss
+	switch probe.Type {
+	case ToolTypeApplyPatch:
+		child = ir.Tool{Type: ir.ToolTypeApplyPatch}
+	case ToolTypeCustom:
+		if probe.Name == "" {
+			return nil, nil, fmt.Errorf("responses: %s: custom tool name is required", path)
+		}
+		finalName := probe.Name
+		if prefix != "" && !strings.HasPrefix(finalName, prefix+".") {
+			finalName = prefix + "." + finalName
+		}
+		if seenNames[finalName] {
+			return nil, nil, fmt.Errorf("responses: duplicate tool name %q", finalName)
+		}
+		seenNames[finalName] = true
+		format, formatLosses, err := decodeCustomFormat(probe.Format, path+".format")
+		if err != nil {
+			return nil, nil, err
+		}
+		losses = append(losses, formatLosses...)
+		if len(formatLosses) > 0 {
+			return nil, losses, nil
+		}
+		child = ir.Tool{
+			Type:        ir.ToolTypeCustom,
+			Name:        finalName,
+			Description: probe.Description,
+			Format:      format,
+		}
+	case ToolTypeFunction, "":
+		if probe.Name == "" {
+			return nil, nil, fmt.Errorf("responses: %s: function tool name is required", path)
+		}
+		finalName := probe.Name
+		if prefix != "" && !strings.HasPrefix(finalName, prefix+".") {
+			finalName = prefix + "." + finalName
+		}
+		if seenNames[finalName] {
+			return nil, nil, fmt.Errorf("responses: duplicate tool name %q", finalName)
+		}
+		seenNames[finalName] = true
+		child = ir.Tool{
+			Type:        ir.ToolTypeFunction,
+			Name:        finalName,
+			Description: probe.Description,
+			InputSchema: probe.Parameters,
+			Strict:      probe.Strict,
+		}
+	default:
+		isNative := probe.Name != "" || probe.ServerLabel != "" || isKnownOpenAINativeType(probe.Type)
+		if !isNative {
+			losses = append(losses, loss(
+				path, "type", ir.LossUnsupportedSemantic,
+				fmt.Sprintf("Responses tool type %q has no IR equivalent", probe.Type),
+			))
+			return nil, losses, nil
+		}
+		toolName := probe.Name
+		if toolName == "" {
+			toolName = probe.ServerLabel
+		}
+		if toolName == "" {
+			toolName = probe.Type
+		}
+		if seenNames[toolName] {
+			return nil, nil, fmt.Errorf("responses: duplicate tool name %q", toolName)
+		}
+		seenNames[toolName] = true
+		defStr := string(raw)
+		var compacted bytes.Buffer
+		if err := json.Compact(&compacted, raw); err == nil {
+			defStr = compacted.String()
+		}
+		child = ir.Tool{
+			Type:       ir.ToolTypeNative,
+			Name:       toolName,
+			Source:     ir.NativeSourceOpenAI,
+			Definition: defStr,
+		}
+	}
+	if child.Type != ir.ToolTypeNative && child.Type != ir.ToolTypeApplyPatch {
+		if len(pathStack) > 0 {
+			valObj := containerAnnotationPayload{Path: pathStack}
+			valBytes, _ := json.Marshal(valObj)
+			child.Native = append(child.Native, ir.NativeAnnotation{
+				Source: ir.NativeSourceOpenAI,
+				Kind:   ir.NativeKindContainer,
+				Value:  string(valBytes),
+				Omission: &ir.NativeOmission{
+					Field:  "type",
+					Reason: ir.LossDegraded,
+					Detail: "tool container grouping was flattened into dotted tool names",
+				},
+			})
+		}
+		if hasDeferLoading {
+			child.Native = append(child.Native, ir.NativeAnnotation{
+				Source: ir.NativeSourceOpenAI,
+				Kind:   ir.NativeKindDeferLoading,
+				Value:  "true",
+				Omission: &ir.NativeOmission{
+					Field:  "defer_loading",
+					Reason: ir.LossDegraded,
+					Detail: ir.DeferLoadingLossDetail,
+				},
+			})
+		}
+	}
+	return []ir.Tool{child}, losses, nil
+}
+
+func decodeToolItemLegacy(raw json.RawMessage, pathStack []ContainerEntry, prefix, path string, seenNames map[string]bool) ([]ir.Tool, []ir.Loss, error) {
 	var probe struct {
 		Type         string                `json:"type"`
 		Name         string                `json:"name"`
@@ -54,7 +335,7 @@ func decodeToolItem(raw json.RawMessage, pathStack []ContainerEntry, prefix, pat
 		var losses []ir.Loss
 		for idx, childRaw := range probe.Tools {
 			childPath := fmt.Sprintf("%s.tools[%d]", path, idx)
-			childTools, childLosses, err := decodeToolItem(childRaw, stack, childPrefix, childPath, seenNames)
+			childTools, childLosses, err := decodeToolItemLegacy(childRaw, stack, childPrefix, childPath, seenNames)
 			if err != nil {
 				return nil, nil, err
 			}
