@@ -947,32 +947,40 @@ func rawJSONInt64Value(raw []byte, node *rawJSONNode) (int64, bool) {
 }
 
 func (d *StreamDecoder) FeedJSON(raw []byte) ([]ir.Event, error) {
-	root, err := parseRawJSON(raw)
-	if err != nil {
-		return nil, fmt.Errorf("chatcompletions: chunk JSON: %w", err)
+	chunk, simpleChunk, fastErr := decodeSimpleTextChunkRaw(raw)
+	if fastErr != nil {
+		return nil, fmt.Errorf("chatcompletions: chunk JSON: %w", fastErr)
 	}
-	chunk, simpleChunk := decodeSimpleChunkFromRaw(root, raw)
+	var root *rawJSONNode
 	if !simpleChunk {
-		// Typed decoding sees only exact-name envelope members of choices[0]; a
-		// case-variant member stays unknown and is reported by the raw audit
-		// against the original document (spec/20 N-S-5).
-		reduced := canonicalizeChoicesRaw(root, raw)
-		cleaned := reduced
-		if choices := rawNodeLastChildren(root, "choices"); len(choices) > 0 && len(streamToolCalls(choices[0])) > 0 {
-			reducedRoot := root
-			if len(reduced) != len(raw) || len(raw) == 0 || &reduced[0] != &raw[0] {
-				reducedRoot, err = parseRawJSON(reduced)
+		var err error
+		root, err = parseRawJSON(raw)
+		if err != nil {
+			return nil, fmt.Errorf("chatcompletions: chunk JSON: %w", err)
+		}
+		chunk, simpleChunk = decodeSimpleChunkFromRaw(root, raw)
+		if !simpleChunk {
+			// Typed decoding sees only exact-name envelope members of choices[0]; a
+			// case-variant member stays unknown and is reported by the raw audit
+			// against the original document (spec/20 N-S-5).
+			reduced := canonicalizeChoicesRaw(root, raw)
+			cleaned := reduced
+			if choices := rawNodeLastChildren(root, "choices"); len(choices) > 0 && len(streamToolCalls(choices[0])) > 0 {
+				reducedRoot := root
+				if len(reduced) != len(raw) || len(raw) == 0 || &reduced[0] != &raw[0] {
+					reducedRoot, err = parseRawJSON(reduced)
+					if err != nil {
+						return nil, fmt.Errorf("chatcompletions: chunk JSON: %w", err)
+					}
+				}
+				cleaned, err = d.scrubStreamTypes(reducedRoot, reduced)
 				if err != nil {
 					return nil, fmt.Errorf("chatcompletions: chunk JSON: %w", err)
 				}
 			}
-			cleaned, err = d.scrubStreamTypes(reducedRoot, reduced)
-			if err != nil {
+			if err := json.Unmarshal(cleaned, &chunk); err != nil {
 				return nil, fmt.Errorf("chatcompletions: chunk JSON: %w", err)
 			}
-		}
-		if err := json.Unmarshal(cleaned, &chunk); err != nil {
-			return nil, fmt.Errorf("chatcompletions: chunk JSON: %w", err)
 		}
 	}
 	before := len(d.losses)
@@ -985,6 +993,12 @@ func (d *StreamDecoder) FeedJSON(raw []byte) ([]ir.Event, error) {
 	defer d.finishToolExtensions(before)
 	if simpleChunk && len(d.losses) == before {
 		return events, nil
+	}
+	if root == nil {
+		root, err = parseRawJSON(raw)
+		if err != nil {
+			return nil, fmt.Errorf("chatcompletions: chunk JSON: %w", err)
+		}
 	}
 	dropped, overrides := d.streamToolAudit(d.losses[before:], &chunk)
 	audited, locations := inspectRawJSON(root, schemaForRawType(reflect.TypeOf(Chunk{})), "", dropped, overrides, len(d.losses[before:]) > 0)
