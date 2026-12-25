@@ -164,7 +164,7 @@ Interactions 的请求音频仅在调用方启用 `input_audio` 选项时映射�
 | 停止原因 | D¹ | D¹ | D¹ | P | P | P | P |
 | usage | P² | P² | P² | P² | P² | P² | P |
 | 响应关联标识 | R | R | R | R | R | R | R |
-| grounding 网页引用（显式引用入口） | P⁶ | — | — | — | — | — | — |
+| grounding 网页引用（显式引用入口） | P⁶ | — | P⁶ | — | — | — | — |
 | part 级推理签名 | D³ | D³ | D³/P³ | — | — | P | P |
 | 额外候选 | U⁴ | U⁴ | U⁴ | — | — | — | — |
 | 被拦提示（无候选） | D⁵ | D⁵ | D⁵ | — | — | — | P |
@@ -174,7 +174,7 @@ Interactions 的请求音频仅在调用方启用 `input_audio` 选项时映射�
 - **³ 签名**：响应块上的签名默认在非 G 目标面省略，`unmapped-field`（L3 同源规则）；G→C 例外：`tool_use` 块签名在启用 Gemini 兼容输出（`gemini_compat_output`）时经 `extra_content.google.thought_signature` 保留（P，N-CC-18），`text` 块签名仍省略；C→G：Chat 工具调用的签名写回 Part 的 `thoughtSignature`（与 `functionCall` 同级，P，N-CC-18）。
 - **⁴ 额外候选**：解码即省略，`unsupported-semantic | candidates[i] | type`（L7）。
 - **⁵ 被拦提示**：`refusal` + `degraded | promptFeedback.blockReason | blockReason`（L9）。反向 R/A/C→G 的 `RefusalBlock` 渲染为文本并 `degraded`（L22）。
-- **⁶ grounding 网页引用**：仅显式引用入口提供。默认 Gemini 响应解码对 `citationMetadata`/`groundingMetadata` 保持 N-GM-17 的整项 `unmapped-field`；显式解码返回带可验证文本范围的 `WebCitation` 非文档伴随数据，显式 Responses 编码把它渲染为 output_text 的 `url_citation` 注释（N-GM-63–65、N-R-25、N-S-13）。其他目标面没有显式投影入口。
+- **⁶ grounding 网页引用**：仅显式引用入口提供。默认 Gemini 响应解码对 `citationMetadata`/`groundingMetadata` 保持 N-GM-17 的整项 `unmapped-field`；显式解码返回带可验证文本范围的 `WebCitation` 非文档伴随数据，显式 Responses 编码把它渲染为 output_text 的扁平 `url_citation` 注释，显式 Chat Completions 编码把它渲染为 `message.annotations[].url_citation` 嵌套注释（N-GM-63–65、N-R-25、N-CC-19、N-S-13）。其他目标面没有显式投影入口。
 
 ## 6. 流生命周期契约
 
@@ -240,7 +240,7 @@ spec/19 N-AUD-5 落地的 Interactions 输入音频锁定集合（五语言已�
 
 Interactions 面的 `image`/`document` 成员语义由 `interactions.nonstream.image-document-null-uri-request-to-ir`（spec/22 N-IX-4：`uri` 为显式 `null` 视为存在，五语言一致丢弃并报损）与 `interactions.nonstream.media-invalid-fields-request-to-ir`（空或非字符串 `uri` 报损、`document` 空或非字符串字段报损）锁定；`image` 的空或非字符串 `data`/`mime_type` 为结构错误，由各语言单测锁定。
 
-Gemini grounding 网页引用是显式入口的非文档 `WebCitation` 伴随数据（spec/01 §4.3），不进入 IR 文档；非流式显式转换由 `grounding-citations` tag 的 Gemini→Responses golden vectors 锁定，流式伴随数据由 `gemini.stream.grounding-web-citations-to-ir` 与 `gemini.stream.grounding-web-citation-losses-to-ir` 的 `expected_citations`/`expected_losses` 字段锁定（IR 事件 JSON 仍不含该字段），共享夹具 `testdata/grounding-citations/cases.json` 在五语言覆盖更多正反例（N-GM-63–66、N-R-25、N-S-13）。
+Gemini grounding 网页引用是显式入口的非文档 `WebCitation` 伴随数据（spec/01 §4.3），不进入 IR 文档；非流式显式转换由 `grounding-citations` tag 的 Gemini→Responses 与 Gemini→ChatCompletions golden vectors 锁定，流式伴随数据由 `gemini.stream.grounding-web-citations-to-ir` 与 `gemini.stream.grounding-web-citation-losses-to-ir` 的 `expected_citations`/`expected_losses` 字段锁定（IR 事件 JSON 仍不含该字段），共享夹具 `testdata/grounding-citations/cases.json` 在五语言覆盖更多正反例（N-GM-63–66、N-R-25、N-CC-19、N-S-13）。
 
 ## 10. 参考
 

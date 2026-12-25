@@ -500,6 +500,8 @@ an inverted or out-of-range range — is a structural error for an explicit
 entry. A source decoder that cannot verify a native citation reports the
 mapping loss defined by its face document instead of emitting an entry.
 
+An explicit Chat Completions response encode entry consumes the same companion
+([spec/10 N-CC-19](10-mapping-openai-chat-completions.md)); it adds no IR field.
 An explicit streaming entry MAY attach a `WebCitation` list to the final
 `MessageDelta` as non-document companion data; it adds no event and is never
 serialized. An implementation whose `MessageDelta` cannot carry a non-document
