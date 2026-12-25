@@ -405,6 +405,64 @@ value unbound. For checked requests, `gemini_compat_output` must still be
 enabled and the origin must be `generate_content` (spec/01 §3.10, spec/02
 §4.3). Response and stream encoding retain the existing opt-in behavior.
 
+- **N-CC-19 (web citation companion, explicit entries).** The default response
+  encode entry (`EncodeResponse` in Go, `encodeResponse` in TypeScript and
+  Python, `encode_response` in Rust and C++) is unchanged: it reads no citation
+  companion and writes no `annotations` member. The explicit Chat Completions
+  response encode entry (`EncodeResponseWithCitations` in Go,
+  `encodeResponseWithCitations` in TypeScript, `encode_response_with_citations`
+  in Python, Rust, and C++) accepts a `WebCitation` companion
+  ([01 §4.3](01-intermediate-representation.md#43-web-citation-companion-explicit-entries-only)),
+  validates it against the IR response, and renders each citation on
+  `choices[0].message.annotations` in companion order. Each annotation is a
+  JSON object with `type: "url_citation"` and a nested `url_citation` payload
+  carrying `start_index`, `end_index`, `title`, and `url`:
+
+  ```json
+  {
+    "type": "url_citation",
+    "url_citation": {
+      "start_index": 0,
+      "end_index": 4,
+      "title": "Example",
+      "url": "https://example.test/a"
+    }
+  }
+  ```
+
+  The wire shape was verified against the OpenAI API reference on 2026-12-25.
+  `title` is the citation title, and the empty string is written when the
+  native source provided no title. `url` is carried verbatim. Companion offsets
+  are Unicode scalar-value offsets in the bound `TextBlock.Text`. Chat
+  Completions renders all assistant `TextBlock`s concatenated, in content
+  order, into the single `message.content` string (N-CC-8); the encoder
+  therefore adds the scalar-value count of every earlier `TextBlock` in
+  `Response.Content` to both offsets before conversion, so a citation bound to
+  block `i` addresses its position in the concatenated `message.content`.
+  Non-text blocks contribute no characters. The written offset unit is the
+  UTF-16 code unit: `start_index` is the code-unit index of the first cited
+  scalar value (inclusive), and `end_index` is the code-unit index immediately
+  after the last cited scalar value (exclusive), never splitting a surrogate
+  pair. The OpenAI reference describes these offsets only as character indices
+  for both Chat Completions and Responses; this specification pins UTF-16 code
+  units for Chat Completions for the same reason as N-R-25: OpenAI's
+  JavaScript/TypeScript APIs represent message text as UTF-16 strings and
+  Responses already uses this unit. `choices[0].message.annotations` is one
+  message-level array, so annotations for every bound block are emitted on that
+  array in companion order; each citation keeps its own verified range. A valid
+  companion produces no additional loss; existing IR losses are unchanged,
+  including `content[i].citations` for `TextBlock.Citations`, which this entry
+  never renders. A malformed companion — an out-of-range or non-`TextBlock`
+  `BlockIndex`, an empty `url`, or an inverted or out-of-range range per
+  [01 §4.3](01-intermediate-representation.md#43-web-citation-companion-explicit-entries-only)
+  — is a structural error. The `annotations` member is omitted when the
+  companion is empty; no empty `annotations` array is written. This rule
+  defines encoding only: default response decoding of
+  `choices[0].message.annotations` is unchanged. The official Chat Completions
+  streaming `delta` carries no `annotations` member, so this version defines no
+  streaming explicit entry; streaming behavior remains
+  [spec/20](20-streaming-semantics.md).
+
 ## 8. Loss Catalog
 
 | `tool_change_groups[i].parts[j]` (text part) | unsupported-semantic | IR → request | positional system text has no equivalent on the target face |

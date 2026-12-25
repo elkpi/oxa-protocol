@@ -7,6 +7,16 @@ precedence between spec, vectors, and schemas is defined in
 
 ## Unreleased
 
+- Chat Completions gains an explicit response encode entry consuming the
+  non-document `WebCitation` companion (spec/01 §4.3, spec/10 N-CC-19). It
+  renders `choices[0].message.annotations[]` with outer `type: "url_citation"`
+  and a nested `url_citation` object (`start_index`, `end_index`, `title`,
+  `url`). Companion Unicode scalar offsets are shifted into the concatenated
+  assistant `message.content` and written as UTF-16 code-unit offsets. Default
+  response encode is unchanged, writes no `annotations`, and keeps the existing
+  `TextBlock.Citations` losses. Official Chat Completions streaming carries no
+  `annotations` delta field, so no streaming explicit entry is defined.
+
 - N-AN-15 recognizes an assistant turn that ends in a server tool result as a
   valid predecessor of a text-only mid-conversation system run. The discriminator
   is a final block type with suffix `_tool_result` other than client `tool_result`.
