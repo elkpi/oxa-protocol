@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+
+	"github.com/elkpi/oxa-protocol/go/v4/ir"
 )
 
 func geminiJSONSpace(data []byte, pos int) int {
@@ -19,21 +21,7 @@ func geminiJSONSpace(data []byte, pos int) int {
 }
 
 func geminiJSONStringEnd(data []byte, pos int) (int, bool) {
-	if pos >= len(data) || data[pos] != '"' {
-		return 0, false
-	}
-	for index := pos + 1; index < len(data); index++ {
-		switch data[index] {
-		case '\\':
-			index++
-			if index >= len(data) {
-				return 0, false
-			}
-		case '"':
-			return index + 1, true
-		}
-	}
-	return 0, false
+	return ir.JSONStringEnd(data, pos)
 }
 
 func geminiJSONValueEnd(data []byte, pos int) (int, bool) {
