@@ -136,19 +136,170 @@ func (s *rawJSONSchema) selectVariant(node *rawJSONNode) *rawJSONSchema {
 	return resolved
 }
 
+// decodeSimpleRequestFromRaw decodes the strict {model, messages:[{role,
+// content:string}]} request shape directly from the parsed raw tree. Any other
+// shape returns ok=false so the general filter+Unmarshal path remains
+// authoritative.
+func decodeSimpleRequestFromRaw(root *rawJSONNode, raw []byte) (Request, bool) {
+	if root == nil || root.kind != '{' {
+		return Request{}, false
+	}
+	var req Request
+	hasModel, hasMessages := false, false
+	for _, field := range root.fields {
+		value := field.value
+		if value == nil {
+			return Request{}, false
+		}
+		switch field.name {
+		case "model":
+			if value.kind != '"' {
+				return Request{}, false
+			}
+			req.Model = value.text
+			hasModel = true
+		case "messages":
+			if value.kind != '[' {
+				return Request{}, false
+			}
+			messages := make([]Message, len(value.items))
+			for index, item := range value.items {
+				if item == nil || item.kind != '{' {
+					return Request{}, false
+				}
+				var role, content string
+				hasRole, hasContent := false, false
+				for _, messageField := range item.fields {
+					messageValue := messageField.value
+					if messageValue == nil {
+						return Request{}, false
+					}
+					switch messageField.name {
+					case "role":
+						if messageValue.kind != '"' {
+							return Request{}, false
+						}
+						role = messageValue.text
+						hasRole = true
+					case "content":
+						if messageValue.kind != '"' {
+							return Request{}, false
+						}
+						content = messageValue.text
+						hasContent = true
+					default:
+						return Request{}, false
+					}
+				}
+				if !hasRole || !hasContent {
+					return Request{}, false
+				}
+				messages[index] = Message{Role: role, Content: content}
+			}
+			req.Messages = messages
+			hasMessages = true
+		case "tools":
+			tools, ok := decodeSimpleToolsFromRaw(value, raw)
+			if !ok {
+				return Request{}, false
+			}
+			req.Tools = tools
+		default:
+			return Request{}, false
+		}
+	}
+	if !hasModel || !hasMessages {
+		return Request{}, false
+	}
+	return req, true
+}
+
+func decodeSimpleToolsFromRaw(node *rawJSONNode, raw []byte) ([]ToolWire, bool) {
+	if node == nil || node.kind != '[' {
+		return nil, false
+	}
+	tools := make([]ToolWire, len(node.items))
+	for index, item := range node.items {
+		if item == nil || item.kind != '{' {
+			return nil, false
+		}
+		var toolType, name, description string
+		var parameters json.RawMessage
+		var function *rawJSONNode
+		for _, field := range item.fields {
+			value := field.value
+			if value == nil {
+				return nil, false
+			}
+			switch field.name {
+			case "type":
+				if value.kind != '"' {
+					return nil, false
+				}
+				toolType = value.text
+			case "function":
+				if value.kind != '{' {
+					return nil, false
+				}
+				function = value
+			default:
+				return nil, false
+			}
+		}
+		if toolType != ir.ToolTypeFunction || function == nil {
+			return nil, false
+		}
+		hasName, hasDescription, hasParameters := false, false, false
+		for _, field := range function.fields {
+			value := field.value
+			if value == nil {
+				return nil, false
+			}
+			switch field.name {
+			case "name":
+				if value.kind != '"' {
+					return nil, false
+				}
+				name = value.text
+				hasName = true
+			case "description":
+				if value.kind != '"' {
+					return nil, false
+				}
+				description = value.text
+				hasDescription = true
+			case "parameters":
+				parameters = append(json.RawMessage(nil), raw[value.start:value.end]...)
+				hasParameters = true
+			default:
+				return nil, false
+			}
+		}
+		if !hasName || !hasDescription || !hasParameters {
+			return nil, false
+		}
+		tools[index] = ToolWire{Type: toolType, Function: FunctionWire{Name: name, Description: description, Parameters: parameters}}
+	}
+	return tools, true
+}
+
 func DecodeRequestJSON(raw []byte, opts ...Option) (*ir.Request, []ir.Loss, error) {
 	root, err := parseRawJSON(raw)
 	if err != nil {
 		return nil, nil, fmt.Errorf("chatcompletions: request JSON: %w", err)
 	}
 	schema := schemaForRawType(reflect.TypeOf(Request{}))
-	cleanJSON, format := filterKnownJSONForFormat(raw, root, schema, []string{"response_format"})
 	var wire Request
-	if err := wire.UnmarshalJSON(cleanJSON); err != nil {
-		return nil, nil, fmt.Errorf("chatcompletions: request JSON: %w", err)
-	}
-	if len(format) > 0 && string(format) != "null" {
-		wire.ResponseFormat = format
+	if simple, ok := decodeSimpleRequestFromRaw(root, raw); ok {
+		wire = simple
+	} else {
+		cleanJSON, format := filterKnownJSONForFormat(raw, root, schema, []string{"response_format"})
+		if err := wire.UnmarshalJSON(cleanJSON); err != nil {
+			return nil, nil, fmt.Errorf("chatcompletions: request JSON: %w", err)
+		}
+		if len(format) > 0 && string(format) != "null" {
+			wire.ResponseFormat = format
+		}
 	}
 	req, losses, err := DecodeRequest(&wire, opts...)
 	if err != nil {
