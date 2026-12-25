@@ -614,9 +614,12 @@ func (d *StreamDecoder) FeedJSON(raw []byte) ([]ir.Event, error) {
 	reduced := canonicalizeChoicesRaw(root, raw)
 	cleaned := reduced
 	if choices := rawNodeLastChildren(root, "choices"); len(choices) > 0 && len(streamToolCalls(choices[0])) > 0 {
-		reducedRoot, err := parseRawJSON(reduced)
-		if err != nil {
-			return nil, fmt.Errorf("chatcompletions: chunk JSON: %w", err)
+		reducedRoot := root
+		if len(reduced) != len(raw) || len(raw) == 0 || &reduced[0] != &raw[0] {
+			reducedRoot, err = parseRawJSON(reduced)
+			if err != nil {
+				return nil, fmt.Errorf("chatcompletions: chunk JSON: %w", err)
+			}
 		}
 		cleaned, err = d.scrubStreamTypes(reducedRoot, reduced)
 		if err != nil {
