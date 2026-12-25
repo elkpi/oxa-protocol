@@ -105,3 +105,42 @@ func BenchmarkJSONStringEnd(b *testing.B) {
 		})
 	}
 }
+
+// TestJSONStringEndFindsHitAtEveryOffset places a quote and a backslash on
+// every byte offset of strings up to several words long. A word-at-a-time
+// scan can miss a byte at the top of a word, where its carry leaves the word.
+func TestJSONStringEndFindsHitAtEveryOffset(t *testing.T) {
+	const Q, B = "\"", "\\"
+	for _, tc := range []struct {
+		name string
+		hit  string
+		want func(offset, body int) (int, bool)
+	}{
+		{"quote", Q, func(offset, body int) (int, bool) { return offset + 2, true }},
+		// A lone backslash escapes the byte after it. That is a plain byte
+		// unless the backslash is last, in which case it escapes the closing
+		// quote and nothing closes the token.
+		{"backslash", B, func(offset, body int) (int, bool) {
+			if offset == body-1 {
+				return 0, false
+			}
+			return body + 2, true
+		}},
+	} {
+		for body := 1; body <= 72; body++ {
+			for offset := 1; offset < body; offset++ {
+				text := make([]byte, body)
+				for i := range text {
+					text[i] = 'a'
+				}
+				text[offset] = tc.hit[0]
+				raw := append([]byte("\""), text...)
+				raw = append(raw, '"', 'x')
+				want, ok := tc.want(offset, body)
+				if got, gotOK := ir.JSONStringEnd(raw, 0); gotOK != ok || got != want {
+					t.Fatalf("%s at offset %d of %d: JSONStringEnd = (%d, %v), want (%d, %v)", tc.name, offset, body, got, gotOK, want, ok)
+				}
+			}
+		}
+	}
+}
