@@ -596,7 +596,7 @@ func parseRawJSON(raw []byte) (*rawJSONNode, error) {
 	position := 0
 	var duplicate rawJSONDuplicate
 	var arena rawJSONArena
-	node, err := parseRawJSONNode(raw, &position, &duplicate, &arena)
+	node, err := parseRawJSONNode(raw, &position, &duplicate, &arena, 0)
 	if err != nil {
 		return nil, fmt.Errorf("malformed JSON")
 	}
@@ -610,10 +610,14 @@ func parseRawJSON(raw []byte) (*rawJSONNode, error) {
 	return node, nil
 }
 
-func parseRawJSONNode(raw []byte, position *int, duplicate *rawJSONDuplicate, arena *rawJSONArena) (*rawJSONNode, error) {
+func parseRawJSONNode(raw []byte, position *int, duplicate *rawJSONDuplicate, arena *rawJSONArena, depth int) (*rawJSONNode, error) {
 	skipRawJSONSpace(raw, position)
 	if *position >= len(raw) {
 		return nil, fmt.Errorf("unexpected end of JSON")
+	}
+	// 与原 json.Valid 一致，只计入尚未闭合的对象和数组，叶子标量不增加深度。
+	if depth >= 10000 && (raw[*position] == '{' || raw[*position] == '[') {
+		return nil, fmt.Errorf("exceeded max JSON depth")
 	}
 	node := arena.newNode(raw[*position], *position)
 	switch node.kind {
@@ -675,7 +679,7 @@ func parseRawJSONNode(raw []byte, position *int, duplicate *rawJSONDuplicate, ar
 				duplicate.found = true
 				duplicate.key = key
 			}
-			value, err := parseRawJSONNode(raw, position, duplicate, arena)
+			value, err := parseRawJSONNode(raw, position, duplicate, arena, depth+1)
 			if err != nil {
 				return nil, err
 			}
@@ -704,7 +708,7 @@ func parseRawJSONNode(raw []byte, position *int, duplicate *rawJSONDuplicate, ar
 		var itemBuf [8]*rawJSONNode
 		items := itemBuf[:0]
 		for {
-			item, err := parseRawJSONNode(raw, position, duplicate, arena)
+			item, err := parseRawJSONNode(raw, position, duplicate, arena, depth+1)
 			if err != nil {
 				return nil, err
 			}
