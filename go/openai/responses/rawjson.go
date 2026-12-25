@@ -344,7 +344,8 @@ func decodeSimpleOutputContentNode(node *rawJSONNode) (OutputContent, bool) {
 			return OutputContent{}, false
 		}
 	}
-	if content.Type == "refusal" {
+	// 只有 output_text 接受这里直解的全部字段。其他类型交给各自的 schema 审计。
+	if content.Type != PartTypeOutputText {
 		return OutputContent{}, false
 	}
 	return content, true
@@ -442,7 +443,7 @@ func decodeSimpleOutputItemNode(node *rawJSONNode) (OutputItem, bool) {
 			return OutputItem{}, false
 		}
 	}
-	if item.Type == ItemTypeWebSearchCall {
+	if item.Type != ItemTypeMessage {
 		return OutputItem{}, false
 	}
 	return item, true

@@ -70,6 +70,26 @@ func TestDecodeSimpleStreamEventFromRawMatchesJSON(t *testing.T) {
 	}
 }
 
+func TestTerminalSnapshotAuditsFieldsByVariant(t *testing.T) {
+	for _, tc := range []struct{ item, path string }{
+		{`{"type":"function_call","id":"f","role":"assistant"}`, "response.output[0].role"},
+		{`{"type":"message","id":"m","content":[{"type":"reasoning_text","text":"x","annotations":[]}]}`, "response.output[0].content[0].annotations"},
+	} {
+		d := NewStreamDecoder()
+		if _, err := d.FeedJSON([]byte(`{"type":"response.created","response":{"id":"r","model":"m","status":"in_progress","output":[]}}`)); err != nil {
+			t.Fatal(err)
+		}
+		raw := `{"type":"response.completed","response":{"id":"r","model":"m","status":"completed","output":[` + tc.item + `]}}`
+		if _, err := d.FeedJSON([]byte(raw)); err != nil {
+			t.Fatal(err)
+		}
+		losses := d.Losses()
+		if len(losses) != 1 || losses[0].Path != tc.path || losses[0].Reason != "unmapped-field" {
+			t.Errorf("%s: want unmapped-field at %s, got %+v", tc.item, tc.path, losses)
+		}
+	}
+}
+
 func TestOutputItemJSONType(t *testing.T) {
 	cases := []struct {
 		raw  string
