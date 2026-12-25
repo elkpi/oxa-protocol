@@ -8,6 +8,7 @@ package chatcompletions
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -97,7 +98,7 @@ func (r *Request) UnmarshalJSON(data []byte) error {
 		}
 		var value bool
 		if err := json.Unmarshal(s.ParallelToolCalls, &value); err != nil {
-			return err
+			return namedRequestMemberError(err, "parallel_tool_calls")
 		}
 		parallelToolCalls = &value
 	}
@@ -108,7 +109,7 @@ func (r *Request) UnmarshalJSON(data []byte) error {
 		}
 		var value string
 		if err := json.Unmarshal(s.PromptCacheKey, &value); err != nil {
-			return err
+			return namedRequestMemberError(err, "prompt_cache_key")
 		}
 		promptCacheKey = &value
 	}
@@ -204,6 +205,18 @@ func (r *Request) UnmarshalJSON(data []byte) error {
 		}
 	}
 	return nil
+}
+
+// namedRequestMemberError gives a type error for a member decoded through an
+// intermediate value the same text it would have had when decoded directly
+// into the request struct, which names the offending member.
+func namedRequestMemberError(err error, member string) error {
+	var typeErr *json.UnmarshalTypeError
+	if errors.As(err, &typeErr) && typeErr.Field == "" {
+		typeErr.Struct = "shadow"
+		typeErr.Field = member
+	}
+	return err
 }
 
 func (r Request) MarshalJSON() ([]byte, error) {
