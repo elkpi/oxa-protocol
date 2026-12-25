@@ -100,6 +100,7 @@
     "clean": "node scripts/clean-dist.mjs",
     "build": "npm run clean && tsc -p tsconfig.json",
     "build:test": "tsc -p tsconfig.test.json",
+    "bench:build": "tsc -p tsconfig.bench.json",
     "generate": "node scripts/generate-schema-types.mjs",
     "generate:check": "node scripts/generate-schema-types.mjs --check",
     "prepack": "npm run generate:check && npm run build",

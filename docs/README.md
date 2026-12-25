@@ -43,6 +43,7 @@
 | Codex Metadata | `spec/23` | `docs/decisions/codex-metadata.md` | `docs/research/codex-metadata.md` |
 | Capability Matrix | `spec/21` | — | `docs/research/capability-matrix.md` |
 | 协议缺口盘点 | — | — | `docs/research/protocol-gaps.md` |
+| 性能基线 | — | — | `docs/research/performance-baseline.md` |
 | 工程与发布 | — | `docs/decisions/engineering.md` | `docs/research/engineering-roadmap.md` |
 
 ## 命名与维护规则
