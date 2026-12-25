@@ -323,17 +323,14 @@ func rawJSONFieldValue(node *rawJSONNode, name string) *rawJSONNode {
 }
 
 func parseRawJSON(raw []byte) (*rawJSONNode, error) {
-	if !json.Valid(raw) {
-		return nil, fmt.Errorf("malformed JSON")
-	}
 	position := 0
 	node, err := parseRawJSONNode(raw, &position)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("malformed JSON")
 	}
 	skipRawJSONSpace(raw, &position)
 	if position != len(raw) {
-		return nil, fmt.Errorf("trailing JSON data")
+		return nil, fmt.Errorf("malformed JSON")
 	}
 	return node, nil
 }
@@ -432,7 +429,7 @@ func parseRawJSONNode(raw []byte, position *int) (*rawJSONNode, error) {
 			}
 			(*position)++
 		}
-		if *position == node.start {
+		if *position == node.start || !validRawJSONToken(raw[node.start:*position]) {
 			return nil, fmt.Errorf("invalid JSON value")
 		}
 		node.end = *position
@@ -453,6 +450,56 @@ func scanRawJSONString(raw []byte, start int) int {
 		}
 	}
 	return -1
+}
+
+func validRawJSONToken(token []byte) bool {
+	switch string(token) {
+	case "true", "false", "null":
+		return true
+	}
+	return validRawJSONNumber(token)
+}
+
+func validRawJSONNumber(token []byte) bool {
+	i := 0
+	if i < len(token) && token[i] == '-' {
+		i++
+	}
+	if i >= len(token) {
+		return false
+	}
+	if token[i] == '0' {
+		i++
+	} else if token[i] >= '1' && token[i] <= '9' {
+		i++
+		for i < len(token) && token[i] >= '0' && token[i] <= '9' {
+			i++
+		}
+	} else {
+		return false
+	}
+	if i < len(token) && token[i] == '.' {
+		i++
+		if i >= len(token) || token[i] < '0' || token[i] > '9' {
+			return false
+		}
+		for i < len(token) && token[i] >= '0' && token[i] <= '9' {
+			i++
+		}
+	}
+	if i < len(token) && (token[i] == 'e' || token[i] == 'E') {
+		i++
+		if i < len(token) && (token[i] == '+' || token[i] == '-') {
+			i++
+		}
+		if i >= len(token) || token[i] < '0' || token[i] > '9' {
+			return false
+		}
+		for i < len(token) && token[i] >= '0' && token[i] <= '9' {
+			i++
+		}
+	}
+	return i == len(token)
 }
 
 func skipRawJSONSpace(raw []byte, position *int) {
