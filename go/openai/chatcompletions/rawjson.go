@@ -1126,11 +1126,13 @@ func inspectRawJSON(node *rawJSONNode, schema *rawJSONSchema, path string, dropp
 				return
 			}
 			for index, item := range current.items {
-				suffix := fmt.Sprintf("[%d]", index)
 				if recordLocations {
+					suffix := rawJSONArrayPath("", index)
 					locations.values[rawJSONKey{currentPath, suffix}] = item.start
+					visit(item, shape.items, currentPath+suffix)
+					continue
 				}
-				visit(item, shape.items, currentPath+suffix)
+				visit(item, shape.items, rawJSONArrayPath(currentPath, index))
 			}
 			return
 		}
@@ -1263,6 +1265,22 @@ func splitRawJSONValuePath(path string) (parent, last string, ok bool) {
 		return path[:i], path[i+1:], true
 	}
 	return "", path, true
+}
+
+func rawJSONArrayPath(base string, index int) string {
+	size := len(base) + 22
+	var stack [64]byte
+	var b []byte
+	if size <= len(stack) {
+		b = stack[:0]
+	} else {
+		b = make([]byte, 0, size)
+	}
+	b = append(b, base...)
+	b = append(b, '[')
+	b = strconv.AppendInt(b, int64(index), 10)
+	b = append(b, ']')
+	return string(b)
 }
 
 func joinRawJSONPath(base, key string) string {

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"reflect"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 
@@ -994,7 +995,7 @@ func inspectRawJSON(node *rawJSONNode, schema *rawJSONSchema, path string, recor
 				return
 			}
 			for index, item := range current.items {
-				visit(item, shape.items, currentPath+fmt.Sprintf("[%d]", index))
+				visit(item, shape.items, rawJSONArrayPath(currentPath, index))
 			}
 			return
 		}
@@ -1085,6 +1086,22 @@ func orderRawLosses(existing []ir.Loss, audited []rawJSONLoss, locations rawJSON
 		result[index] = item.loss
 	}
 	return result
+}
+
+func rawJSONArrayPath(base string, index int) string {
+	size := len(base) + 22
+	var stack [64]byte
+	var b []byte
+	if size <= len(stack) {
+		b = stack[:0]
+	} else {
+		b = make([]byte, 0, size)
+	}
+	b = append(b, base...)
+	b = append(b, '[')
+	b = strconv.AppendInt(b, int64(index), 10)
+	b = append(b, ']')
+	return string(b)
 }
 
 func joinRawJSONPath(base, key string) string {
