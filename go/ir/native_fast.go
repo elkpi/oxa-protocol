@@ -1,5 +1,9 @@
 package ir
 
+func isHexDigit(b byte) bool {
+	return (b >= '0' && b <= '9') || (b >= 'a' && b <= 'f') || (b >= 'A' && b <= 'F')
+}
+
 func skipJSONTextSpace(text string, pos int) int {
 	for pos < len(text) {
 		switch text[pos] {
@@ -30,8 +34,7 @@ func scanJSONTextString(text string, pos int) (int, bool) {
 					return 0, false
 				}
 				for offset := 1; offset <= 4; offset++ {
-					digit := text[pos+offset]
-					if !((digit >= '0' && digit <= '9') || (digit >= 'a' && digit <= 'f') || (digit >= 'A' && digit <= 'F')) {
+					if !isHexDigit(text[pos+offset]) {
 						return 0, false
 					}
 				}
@@ -232,9 +235,10 @@ func validContainerAnnotationString(text string) bool {
 			if pos >= len(text) {
 				return false
 			}
-			if text[pos] == 'n' {
+			switch text[pos] {
+			case 'n':
 				pos = skipJSONTextSpace(text, pos+4)
-			} else if text[pos] == '[' {
+			case '[':
 				pos = skipJSONTextSpace(text, pos+1)
 				if pos < len(text) && text[pos] == ']' {
 					pos++
@@ -243,9 +247,10 @@ func validContainerAnnotationString(text string) bool {
 						if pos >= len(text) {
 							return false
 						}
-						if text[pos] == 'n' {
+						switch text[pos] {
+						case 'n':
 							pos = skipJSONTextSpace(text, pos+4)
-						} else if text[pos] == '{' {
+						case '{':
 							pos = skipJSONTextSpace(text, pos+1)
 							if pos < len(text) && text[pos] == '}' {
 								pos++
@@ -300,7 +305,7 @@ func validContainerAnnotationString(text string) bool {
 								}
 							fieldDone:
 							}
-						} else {
+						default:
 							return false
 						}
 						pos = skipJSONTextSpace(text, pos)
@@ -319,7 +324,7 @@ func validContainerAnnotationString(text string) bool {
 					}
 				pathDone:
 				}
-			} else {
+			default:
 				return false
 			}
 		} else {
