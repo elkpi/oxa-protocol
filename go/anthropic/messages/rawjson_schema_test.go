@@ -2,6 +2,7 @@ package messages
 
 import (
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -23,5 +24,56 @@ func TestRawJSONSchemaSelectVariantMemoizesByType(t *testing.T) {
 	second := schema.selectVariant(node)
 	if first == nil || first != second {
 		t.Fatalf("selectVariant rebuilt branch schema: %p vs %p", first, second)
+	}
+}
+
+func TestBlockFromRawMatchesLegacyDecode(t *testing.T) {
+	valid := []string{
+		`{"type":"text","text":"hello","citations":[{"type":"char_location","cited_text":"h","document_index":0,"start_char_index":0,"end_char_index":1}]}`,
+		`{"type":"thinking","thinking":"hmm","signature":"sig"}`,
+		`{"type":"redacted_thinking","data":"opaque"}`,
+		`{"type":"tool_use","id":"t","name":"f","input":{"a":[1,2,3]}}`,
+		`{"type":"tool_result","tool_use_id":"t","content":"ok","is_error":true}`,
+		`{"type":"tool_result","tool_use_id":"t","content":[{"type":"text","text":"a"},{"type":"tool_result","tool_use_id":"u","content":[{"type":"text","text":"b"}]}]}`,
+		`{"type":"image","source":{"type":"base64","media_type":"image/png","data":"YQ=="}}`,
+		`{"type":"document","source":{"type":"text","media_type":"text/plain","data":"hi"},"title":"T","context":"C"}`,
+		`{"type":"server_tool_use","id":"s","name":"web_search","input":{"query":"q"}}`,
+		`{"type":"web_search_tool_result","tool_use_id":"s","content":[{"type":"web_search_result","url":"https://e","title":"t","page_age":9007199254740993}]}`,
+		`{"type":"text","text":"x","vendor_extra":{"a":1}}`,
+		`{"type":"text","Text":"case"}`,
+		`{"type":"text","text":"escaped \u0061\n"}`,
+		`{"type":"tool_addition","tool":{"type":"tool_definition"}}`,
+	}
+	for _, rawBlock := range valid {
+		raw := []byte("[" + rawBlock + "]")
+		root, err := parseRawJSON(raw)
+		if err != nil {
+			t.Fatalf("parse %s: %v", rawBlock, err)
+		}
+		got, gotErr := blockFromRaw(raw, root.items[0])
+		want, wantErr := blockFromRawLegacy(raw, root.items[0])
+		if (gotErr == nil) != (wantErr == nil) {
+			t.Fatalf("%s: fast err=%v legacy err=%v", rawBlock, gotErr, wantErr)
+		}
+		if gotErr != nil {
+			continue
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Fatalf("%s: fast=%#v legacy=%#v", rawBlock, got, want)
+		}
+	}
+	for _, tc := range []struct{ raw, want string }{
+		{`{"type":"document","title":null,"source":{"type":"text","media_type":"text/plain","data":"x"}}`, "document title must be a string"},
+		{`{"type":"document","context":null,"source":{"type":"text","media_type":"text/plain","data":"x"}}`, "document context must be a string"},
+		{`{"type":"redacted_thinking","data":null}`, "redacted_thinking data must be a string"},
+	} {
+		raw := []byte("[" + tc.raw + "]")
+		root, err := parseRawJSON(raw)
+		if err != nil {
+			t.Fatalf("parse %s: %v", tc.raw, err)
+		}
+		if _, err := blockFromRaw(raw, root.items[0]); err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Fatalf("%s: error = %v, want %q", tc.raw, err, tc.want)
+		}
 	}
 }

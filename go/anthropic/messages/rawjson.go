@@ -280,6 +280,184 @@ func contentFromRaw(raw json.RawMessage) (any, error) {
 // blockFromRaw decodes one block from the already filtered request content
 // tree. raw is the content-array source that node's offsets refer to.
 func blockFromRaw(raw []byte, node *rawJSONNode) (BlockWire, error) {
+	if node == nil {
+		return BlockWire{}, fmt.Errorf("anthropic: malformed content block")
+	}
+	if node.kind != '{' {
+		return blockFromRawLegacy(raw, node)
+	}
+	for _, field := range node.fields {
+		if rawJSONBlockFieldCaseVariant(field.name) {
+			return blockFromRawLegacy(raw, node)
+		}
+	}
+	var block BlockWire
+	var inputNode, contentNode, dataNode, titleNode, contextNode *rawJSONNode
+	for _, field := range node.fields {
+		value := field.value
+		switch field.name {
+		case "type":
+			text, err := rawJSONStringNode(raw, value)
+			if err != nil {
+				return BlockWire{}, err
+			}
+			block.Type = text
+		case "text":
+			text, err := rawJSONStringNode(raw, value)
+			if err != nil {
+				return BlockWire{}, err
+			}
+			block.Text = text
+		case "cache_control":
+			block.CacheControl = rawJSONCopyMessage(raw, value)
+		case "tool":
+			block.Tool = rawJSONCopyMessage(raw, value)
+		case "thinking":
+			text, err := rawJSONStringNode(raw, value)
+			if err != nil {
+				return BlockWire{}, err
+			}
+			block.Thinking = text
+		case "signature":
+			text, err := rawJSONStringNode(raw, value)
+			if err != nil {
+				return BlockWire{}, err
+			}
+			block.Signature = text
+		case "data":
+			block.hasData = true
+			dataNode = value
+			text, err := rawJSONStringNode(raw, value)
+			if err != nil {
+				return BlockWire{}, err
+			}
+			block.Data = text
+		case "id":
+			text, err := rawJSONStringNode(raw, value)
+			if err != nil {
+				return BlockWire{}, err
+			}
+			block.ID = text
+		case "name":
+			text, err := rawJSONStringNode(raw, value)
+			if err != nil {
+				return BlockWire{}, err
+			}
+			block.Name = text
+		case "input":
+			inputNode = value
+		case "tool_use_id":
+			text, err := rawJSONStringNode(raw, value)
+			if err != nil {
+				return BlockWire{}, err
+			}
+			block.ToolUseID = text
+		case "content":
+			contentNode = value
+		case "is_error":
+			value, err := rawJSONBoolNode(raw, value)
+			if err != nil {
+				return BlockWire{}, err
+			}
+			block.IsError = value
+		case "tool_name":
+			block.hasToolName = true
+			text, err := rawJSONStringNode(raw, value)
+			if err != nil {
+				return BlockWire{}, err
+			}
+			block.ToolName = text
+		case "caller":
+			block.Caller = rawJSONCopyMessage(raw, value)
+		case "source":
+			if value.kind == 'n' {
+				block.Source = nil
+				continue
+			}
+			var source SourceWire
+			if err := json.Unmarshal(raw[value.start:value.end], &source); err != nil {
+				return BlockWire{}, err
+			}
+			block.Source = &source
+		case "title":
+			block.hasTitle = true
+			titleNode = value
+			text, err := rawJSONStringNode(raw, value)
+			if err != nil {
+				return BlockWire{}, err
+			}
+			block.Title = text
+		case "context":
+			block.hasContext = true
+			contextNode = value
+			text, err := rawJSONStringNode(raw, value)
+			if err != nil {
+				return BlockWire{}, err
+			}
+			block.Context = text
+		case "citations":
+			block.hasCitations = true
+			block.Citations = rawJSONCopyMessage(raw, value)
+		}
+	}
+	if inputNode != nil {
+		if block.Type == BlockTypeToolUse {
+			block.Input = raw[inputNode.start:inputNode.end]
+		} else {
+			block.Input = rawJSONCopyMessage(raw, inputNode)
+		}
+	}
+	if contentNode != nil {
+		switch {
+		case block.Type == BlockTypeToolResult && contentNode.kind == '[':
+			nested := make([]BlockWire, 0, len(contentNode.items))
+			for _, childNode := range contentNode.items {
+				child, err := blockFromRaw(raw, childNode)
+				if err != nil {
+					return BlockWire{}, err
+				}
+				nested = append(nested, child)
+			}
+			block.Content = nested
+		case block.Type == BlockTypeWebSearchToolResult:
+			value, err := decodeCanonicalJSON(raw[contentNode.start:contentNode.end])
+			if err != nil {
+				return BlockWire{}, fmt.Errorf("anthropic: web_search_tool_result content must be valid JSON")
+			}
+			block.Content = value
+		case contentNode.kind == '"':
+			block.Content = contentNode.text
+		case contentNode.kind == 'n':
+			block.Content = nil
+		default:
+			var value any
+			if err := json.Unmarshal(raw[contentNode.start:contentNode.end], &value); err != nil {
+				return BlockWire{}, err
+			}
+			block.Content = value
+		}
+	}
+	if block.Type == BlockTypeDocument {
+		for _, key := range []string{"title", "context"} {
+			node := titleNode
+			if key == "context" {
+				node = contextNode
+			}
+			if node != nil && node.kind == 'n' {
+				return BlockWire{}, fmt.Errorf("anthropic: document %s must be a string", key)
+			}
+		}
+	}
+	if block.Type == BlockTypeRedactedThinking && dataNode != nil && dataNode.kind == 'n' {
+		return BlockWire{}, fmt.Errorf("anthropic: redacted_thinking data must be a string")
+	}
+	if block.Type == "tool_addition" || block.Type == "tool_removal" || block.Type == "compaction" {
+		block.rawChange = append(json.RawMessage(nil), raw[node.start:node.end]...)
+	}
+	return block, nil
+}
+
+func blockFromRawLegacy(raw []byte, node *rawJSONNode) (BlockWire, error) {
 	blockRaw := raw[node.start:node.end]
 	var block BlockWire
 	if err := json.Unmarshal(blockRaw, &block); err != nil {
@@ -303,6 +481,59 @@ func blockFromRaw(raw []byte, node *rawJSONNode) (BlockWire, error) {
 		}
 	}
 	return block, nil
+}
+
+func rawJSONBlockFieldCaseVariant(name string) bool {
+	switch name {
+	case "type", "text", "cache_control", "tool", "thinking", "signature",
+		"data", "id", "name", "input", "tool_use_id", "content", "is_error",
+		"tool_name", "caller", "source", "title", "context", "citations":
+		return false
+	}
+	switch strings.ToLower(name) {
+	case "type", "text", "cache_control", "tool", "thinking", "signature",
+		"data", "id", "name", "input", "tool_use_id", "content", "is_error",
+		"tool_name", "caller", "source", "title", "context", "citations":
+		return true
+	}
+	return false
+}
+
+func rawJSONStringNode(raw []byte, node *rawJSONNode) (string, error) {
+	if node == nil {
+		return "", nil
+	}
+	switch node.kind {
+	case '"':
+		return node.text, nil
+	case 'n':
+		return "", nil
+	}
+	var value string
+	err := json.Unmarshal(raw[node.start:node.end], &value)
+	return value, err
+}
+
+func rawJSONBoolNode(raw []byte, node *rawJSONNode) (bool, error) {
+	if node == nil {
+		return false, nil
+	}
+	switch node.kind {
+	case 't':
+		return true, nil
+	case 'f', 'n':
+		return false, nil
+	}
+	var value bool
+	err := json.Unmarshal(raw[node.start:node.end], &value)
+	return value, err
+}
+
+func rawJSONCopyMessage(raw []byte, node *rawJSONNode) json.RawMessage {
+	if node == nil {
+		return nil
+	}
+	return append(json.RawMessage(nil), raw[node.start:node.end]...)
 }
 
 func rawJSONFieldValue(node *rawJSONNode, name string) *rawJSONNode {
