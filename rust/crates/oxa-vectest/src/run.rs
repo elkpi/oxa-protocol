@@ -34,7 +34,8 @@ pub trait Converter {
         Ok((response, Vec::new(), losses))
     }
     /// Explicit response encode entry consuming the non-document WebCitation
-    /// companion (spec/11 N-R-25); the default ignores the companion.
+    /// companion (spec/11 N-R-25, spec/10 N-CC-19); the default ignores the
+    /// companion.
     fn encode_response_ir_with_citations(
         &self,
         resp: &Response,

@@ -149,7 +149,8 @@ func runCrossStreamVector(t *testing.T, source, target StreamConverter, v Vector
 // citationResponseDecoder and citationResponseEncoder are optional adapter
 // capabilities used by vectors tagged "grounding-citations": the source
 // explicit decode returns the non-document WebCitation companion and the
-// target explicit encode consumes it (spec/18 N-GM-63–65, spec/11 N-R-25).
+// target explicit encode consumes it (spec/18 N-GM-63–65, spec/11 N-R-25,
+// spec/10 N-CC-19).
 type citationResponseDecoder interface {
 	DecodeResponseWireWithCitations(json.RawMessage) (*ir.Response, []ir.WebCitation, []ir.Loss, error)
 }

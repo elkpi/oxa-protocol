@@ -185,8 +185,9 @@ def run_cross_vector(
 ) -> None:
     """Executes a cross-protocol vector: source decode -> IR -> target encode.
 
-    Vectors tagged ``grounding-citations`` use the explicit Gemini/Responses
-    citation companion callbacks (spec/18 N-GM-63–65, spec/11 N-R-25).
+    Vectors tagged ``grounding-citations`` use the explicit Gemini/Responses/Chat
+    Completions citation companion callbacks (spec/18 N-GM-63–65, spec/11
+    N-R-25, spec/10 N-CC-19).
     """
     # A vector's tags carry the target encoder's encode options.
     target_kwargs = _tagged_encode_options(
