@@ -164,3 +164,44 @@ func TestDecodeSimpleTextChunkRawMatchesJSON(t *testing.T) {
 		t.Fatalf("duplicate key error = %v", err)
 	}
 }
+
+func TestDecodeSimpleToolChunkFromRawMatchesJSON(t *testing.T) {
+	chunks := []string{
+		`{"id":"c","object":"chat.completion.chunk","created":0,"model":"m","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"call_0","type":"function","function":{"name":"tool_0","arguments":""}}]},"finish_reason":null}]}`,
+		`{"id":"c","object":"chat.completion.chunk","created":0,"model":"m","choices":[{"index":0,"delta":{"tool_calls":[{"index":1,"function":{"arguments":"{\"i\":0"}}]},"finish_reason":null}]}`,
+		`{"id":"c","object":"chat.completion.chunk","created":0,"model":"m","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"a","function":{"name":"f","arguments":"x"}},{"index":1,"id":"b","function":{"name":"g"}}]},"finish_reason":"tool_calls"}]}`,
+	}
+	for _, raw := range chunks {
+		root, err := parseRawJSON([]byte(raw))
+		if err != nil {
+			t.Fatalf("parse %s: %v", raw, err)
+		}
+		got, ok := decodeSimpleToolChunkFromRaw(root, []byte(raw))
+		if !ok {
+			t.Fatalf("decodeSimpleToolChunkFromRaw(%s) fell back", raw)
+		}
+		var want Chunk
+		if err := json.Unmarshal([]byte(raw), &want); err != nil {
+			t.Fatalf("json.Unmarshal(%s): %v", raw, err)
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Fatalf("%s: fast=%#v want=%#v", raw, got, want)
+		}
+	}
+	fallback := []string{
+		`{"id":"c","object":"chat.completion.chunk","created":0,"model":"m","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"type":"custom","custom":{"name":"f"}}]},"finish_reason":null}]}`,
+		`{"id":"c","object":"chat.completion.chunk","created":0,"model":"m","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"extra_content":{}}]},"finish_reason":null}]}`,
+		`{"id":"c","object":"chat.completion.chunk","created":0,"model":"m","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"name":"f","arguments":"x","extra":1}}]},"finish_reason":null}]}`,
+		`{"id":"c","object":"chat.completion.chunk","created":0,"model":"m","choices":[{"index":0,"delta":{"tool_calls":[{"index":0}],"other":1},"finish_reason":null}]}`,
+		`{"id":"c","object":"chat.completion.chunk","created":0,"model":"m","choices":[{"index":0,"delta":{"tool_calls":null},"finish_reason":null}]}`,
+	}
+	for _, raw := range fallback {
+		root, err := parseRawJSON([]byte(raw))
+		if err != nil {
+			t.Fatalf("parse %s: %v", raw, err)
+		}
+		if _, ok := decodeSimpleToolChunkFromRaw(root, []byte(raw)); ok {
+			t.Fatalf("decodeSimpleToolChunkFromRaw(%s) unexpectedly took fast path", raw)
+		}
+	}
+}
