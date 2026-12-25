@@ -22,3 +22,15 @@ func TestRawJSONSchemaCachesAndMemoizesVariants(t *testing.T) {
 		t.Fatalf("selectVariant rebuilt branch schema: %p vs %p", a, b)
 	}
 }
+
+func TestCanonicalizeChoicesRawReusesCanonicalChunk(t *testing.T) {
+	raw := []byte(`{"id":"c","object":"chat.completion.chunk","created":1,"model":"m","choices":[{"index":0,"delta":{"role":"assistant","content":"hi"},"finish_reason":null}]}`)
+	root, err := parseRawJSON(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := canonicalizeChoicesRaw(root, raw)
+	if len(out) != len(raw) || &out[0] != &raw[0] {
+		t.Fatalf("canonicalizeChoicesRaw rebuilt canonical input")
+	}
+}
