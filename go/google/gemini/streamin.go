@@ -32,7 +32,7 @@ type StreamDecoder struct {
 	lossSeen        map[string]bool
 	pendingMetadata []pendingCitationMetadata
 	textBlockSeen   bool
-	streamText      string
+	streamText      []byte
 }
 
 type bufferedCall struct {
@@ -75,7 +75,7 @@ type geminiSnapshot struct {
 	lossSeen             map[string]bool
 	pendingMetadataLen   int
 	textBlockSeen        bool
-	streamText           string
+	streamTextLen        int
 }
 
 func (d *StreamDecoder) snapshot() geminiSnapshot {
@@ -94,7 +94,7 @@ func (d *StreamDecoder) snapshot() geminiSnapshot {
 		lossSeen:           cloneStringSet(d.lossSeen),
 		pendingMetadataLen: len(d.pendingMetadata),
 		textBlockSeen:      d.textBlockSeen,
-		streamText:         d.streamText,
+		streamTextLen:      len(d.streamText),
 	}
 }
 
@@ -119,7 +119,7 @@ func (d *StreamDecoder) restore(s geminiSnapshot) {
 	d.lossSeen = s.lossSeen
 	d.pendingMetadata = d.pendingMetadata[:s.pendingMetadataLen]
 	d.textBlockSeen = s.textBlockSeen
-	d.streamText = s.streamText
+	d.streamText = d.streamText[:s.streamTextLen]
 }
 
 // feed pushes one chunk. A chunk whose processing fails commits nothing:
@@ -204,6 +204,7 @@ func (d *StreamDecoder) transactionCopy() *StreamDecoder {
 	next.usedCallIDs = cloneBoolMap(d.usedCallIDs)
 	next.losses = append([]ir.Loss(nil), d.losses...)
 	next.lossSeen = cloneBoolMap(d.lossSeen)
+	next.streamText = append([]byte(nil), d.streamText...)
 	return &next
 }
 
@@ -299,7 +300,7 @@ func (d *StreamDecoder) process(chunk *Response, usageUpdate *ir.Usage, usageLos
 		if d.o.citations {
 			var parts []citationPart
 			if d.textBlockSeen && d.nextIndex == 1 && len(d.bufferedCalls) == 0 {
-				parts = []citationPart{{blockIndex: 0, text: d.streamText, isText: true}}
+				parts = []citationPart{{blockIndex: 0, text: string(d.streamText), isText: true}}
 			}
 			metadataCitations, metadataLosses, err := extractWebCitations(d.pendingMetadata, parts)
 			if err != nil {
@@ -433,7 +434,7 @@ func (d *StreamDecoder) part(part *Part, partIndex int) ([]ir.Event, error) {
 			} else {
 				events = append(events, ir.ContentBlockDelta{Index: d.openIndex, Delta: ir.TextDelta{Text: text}})
 				if d.o.citations {
-					d.streamText += text
+					d.streamText = append(d.streamText, text...)
 				}
 			}
 		}
