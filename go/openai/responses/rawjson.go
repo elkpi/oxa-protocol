@@ -4,9 +4,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"reflect"
-	"slices"
 	"sort"
 	"strings"
+	"sync"
 
 	"github.com/elkpi/oxa-protocol/go/v4/ir"
 )
@@ -38,6 +38,8 @@ type rawJSONSchema struct {
 	// skipped unit's lifecycle identity against them (spec/20 N-S-3).
 	isIdentityVariant bool
 	variant           func(*rawJSONNode) *rawJSONSchema
+	variants          sync.Map
+	variantKey        func(*rawJSONNode) rawJSONVariantKey
 	opaque            bool
 	// retainExtra keeps unknown fields on this object verbatim in the
 	// cleaned JSON and loss-free: their values are replayed through an
@@ -75,6 +77,51 @@ type rawJSONLocations struct {
 
 var rawMessageType = reflect.TypeOf(json.RawMessage{})
 
+type rawJSONVariantKey struct {
+	kind        byte
+	typeName    string
+	typePresent bool
+	extra       uint8
+}
+
+func defaultRawJSONVariantKey(node *rawJSONNode) rawJSONVariantKey {
+	typeName, present := rawJSONStringField(node, "type")
+	return rawJSONVariantKey{kind: node.kind, typeName: typeName, typePresent: present}
+}
+
+var (
+	rawSchemaCache   sync.Map
+	rawSchemaBuildMu sync.Mutex
+)
+
+// selectVariant resolves a node-dependent schema once per node shape so
+// repeated blocks do not rebuild reflection-based field maps.
+func (s *rawJSONSchema) selectVariant(node *rawJSONNode) *rawJSONSchema {
+	if s.variant == nil {
+		return s
+	}
+	if node == nil {
+		return s.variant(node)
+	}
+	var key rawJSONVariantKey
+	if s.variantKey != nil {
+		key = s.variantKey(node)
+	} else {
+		key = defaultRawJSONVariantKey(node)
+	}
+	if cached, ok := s.variants.Load(key); ok {
+		return cached.(*rawJSONSchema)
+	}
+	rawSchemaBuildMu.Lock()
+	defer rawSchemaBuildMu.Unlock()
+	if cached, ok := s.variants.Load(key); ok {
+		return cached.(*rawJSONSchema)
+	}
+	resolved := s.variant(node)
+	s.variants.Store(key, resolved)
+	return resolved
+}
+
 func DecodeRequestJSON(raw []byte, opts ...Option) (*ir.Request, []ir.Loss, error) {
 	if err := ir.RejectDuplicateObjectKeys(raw); err != nil {
 		return nil, nil, err
@@ -84,14 +131,9 @@ func DecodeRequestJSON(raw []byte, opts ...Option) (*ir.Request, []ir.Loss, erro
 		return nil, nil, fmt.Errorf("responses: request JSON: %w", err)
 	}
 	schema := schemaForRawType(reflect.TypeOf(Request{}))
-	cleanJSON := filterKnownJSON(raw, root, schema)
-	cleanRoot, err := parseRawJSON(cleanJSON)
-	if err != nil {
-		return nil, nil, fmt.Errorf("responses: request JSON: %w", err)
-	}
-	masked, format := maskRawFormat(cleanJSON, cleanRoot, []string{"text", "format"})
+	cleanJSON, format := filterKnownJSONForFormat(raw, root, schema, []string{"text", "format"})
 	var wire Request
-	if err := json.Unmarshal(masked, &wire); err != nil {
+	if err := json.Unmarshal(cleanJSON, &wire); err != nil {
 		return nil, nil, fmt.Errorf("responses: request JSON: %w", err)
 	}
 	if wire.Text != nil && len(format) > 0 && string(format) != "null" {
@@ -150,7 +192,7 @@ func (d *StreamDecoder) FeedJSON(raw []byte) ([]ir.Event, error) {
 	// auditing (spec/02 §4).
 	streamSchema := schemaForRawType(reflect.TypeOf(StreamEvent{}))
 	var cleanJSON []byte
-	if streamSchema.variant != nil && streamSchema.variant(root) != nil {
+	if streamSchema.variant != nil && streamSchema.selectVariant(root) != nil {
 		cleanJSON = filterKnownJSON(raw, root, streamSchema)
 	} else {
 		cleanJSON = exactEventEnvelope(raw, root)
@@ -339,7 +381,12 @@ func skipRawJSONSpace(raw []byte, position *int) {
 }
 
 func schemaForRawType(t reflect.Type) *rawJSONSchema {
-	return schemaForRawTypeSeen(t, make(map[reflect.Type]*rawJSONSchema))
+	if cached, ok := rawSchemaCache.Load(t); ok {
+		return cached.(*rawJSONSchema)
+	}
+	schema := schemaForRawTypeSeen(t, make(map[reflect.Type]*rawJSONSchema))
+	actual, _ := rawSchemaCache.LoadOrStore(t, schema)
+	return actual.(*rawJSONSchema)
 }
 
 func schemaForRawTypeSeen(t reflect.Type, seen map[reflect.Type]*rawJSONSchema) *rawJSONSchema {
@@ -447,7 +494,13 @@ func schemaForRawTypeSeen(t reflect.Type, seen map[reflect.Type]*rawJSONSchema) 
 		}
 		return schema
 	case reflect.TypeOf(ToolDef{}):
-		schema := &rawJSONSchema{}
+		schema := &rawJSONSchema{variantKey: func(node *rawJSONNode) rawJSONVariantKey {
+			key := defaultRawJSONVariantKey(node)
+			if isResponsesNativeTool(key.typeName, node) {
+				key.extra = 1
+			}
+			return key
+		}}
 		seen[t] = schema
 		schema.variant = func(node *rawJSONNode) *rawJSONSchema {
 			kind, _ := rawJSONStringField(node, "type")
@@ -775,7 +828,7 @@ func inspectRawJSON(node *rawJSONNode, schema *rawJSONSchema, path string, dropp
 				locations.keys[rawJSONKey{currentPath, field.name}] = field.keyOffset
 				locations.values[rawJSONKey{currentPath, field.name}] = field.value.start
 			}
-			shape = shape.variant(current)
+			shape = shape.selectVariant(current)
 			if shape == nil || shape.opaque {
 				return
 			}
@@ -1028,104 +1081,4 @@ func exactEventEnvelope(raw []byte, node *rawJSONNode) []byte {
 	}
 	buf = append(buf, '}')
 	return buf
-}
-
-func filterKnownJSON(raw []byte, node *rawJSONNode, schema *rawJSONSchema) []byte {
-	if node == nil || schema == nil {
-		return raw
-	}
-	if schema.opaque {
-		return raw[node.start:node.end]
-	}
-	if schema.variant != nil {
-		if kind, ok := rawJSONStringField(node, "type"); ok && kind == ItemTypeWebSearchCall {
-			return raw[node.start:node.end]
-		}
-		v := schema.variant(node)
-		if v == nil {
-			// A non-object at a variant position has no variant to select.
-			// Keep its shape verbatim so typed decoding rejects it as a
-			// structural error instead of turning it into an empty object
-			// that the lifecycle would treat as a real unit (spec/20 N-S-3).
-			if node.kind != '{' {
-				return raw[node.start:node.end]
-			}
-			// An unknown item falls to the decoder's skipped-unit path. Keep
-			// only its exact-name identity members so a malformed payload is
-			// absorbed by the unit's loss instead of failing typed decoding,
-			// and a case-variant key cannot override the identity the done
-			// event and descendants validate against (spec/20 N-S-3).
-			allowed := []string{"type"}
-			if schema.isIdentityVariant {
-				allowed = []string{"type", "id", "call_id"}
-			}
-			var buf []byte
-			buf = append(buf, '{')
-			first := true
-			for _, f := range node.fields {
-				if !slices.Contains(allowed, f.name) {
-					continue
-				}
-				if !first {
-					buf = append(buf, ',')
-				}
-				first = false
-				buf = append(buf, raw[f.keyOffset:f.value.end]...)
-			}
-			buf = append(buf, '}')
-			return buf
-		}
-		if v.opaque {
-			return raw[node.start:node.end]
-		}
-		schema = v
-	}
-	if node.kind == '{' && schema.fields != nil {
-		var buf []byte
-		buf = append(buf, '{')
-		first := true
-		for _, f := range node.fields {
-			childSchema, isKnown := schema.fields[f.name]
-			if !isKnown {
-				if schema.retainExtra {
-					if !first {
-						buf = append(buf, ',')
-					}
-					first = false
-					keyBytes := raw[f.keyOffset:scanRawJSONString(raw, f.keyOffset)]
-					buf = append(buf, keyBytes...)
-					buf = append(buf, ':')
-					buf = append(buf, raw[f.value.start:f.value.end]...)
-				}
-				continue
-			}
-			if !first {
-				buf = append(buf, ',')
-			}
-			first = false
-			keyBytes := raw[f.keyOffset:scanRawJSONString(raw, f.keyOffset)]
-			buf = append(buf, keyBytes...)
-			buf = append(buf, ':')
-			if childSchema != nil && (f.value.kind == '{' || f.value.kind == '[') {
-				buf = append(buf, filterKnownJSON(raw, f.value, childSchema)...)
-			} else {
-				buf = append(buf, raw[f.value.start:f.value.end]...)
-			}
-		}
-		buf = append(buf, '}')
-		return buf
-	}
-	if node.kind == '[' && schema.items != nil {
-		var buf []byte
-		buf = append(buf, '[')
-		for i, item := range node.items {
-			if i > 0 {
-				buf = append(buf, ',')
-			}
-			buf = append(buf, filterKnownJSON(raw, item, schema.items)...)
-		}
-		buf = append(buf, ']')
-		return buf
-	}
-	return raw[node.start:node.end]
 }

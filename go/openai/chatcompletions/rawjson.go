@@ -7,6 +7,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/elkpi/oxa-protocol/go/v4/ir"
 )
@@ -32,8 +33,10 @@ type rawJSONSchema struct {
 	// standard names the members that are standard for this position but that
 	// the IR does not model; they report unmapped-standard-field (spec/02
 	// s4.1).
-	standard map[string]bool
-	variant  func(*rawJSONNode) *rawJSONSchema
+	standard   map[string]bool
+	variant    func(*rawJSONNode) *rawJSONSchema
+	variants   sync.Map
+	variantKey func(*rawJSONNode) rawJSONVariantKey
 }
 
 // markStandardResponseMembers marks names as standard unmapped response
@@ -66,6 +69,51 @@ type rawJSONLocations struct {
 
 var rawMessageType = reflect.TypeOf(json.RawMessage{})
 
+type rawJSONVariantKey struct {
+	kind        byte
+	typeName    string
+	typePresent bool
+	extra       uint8
+}
+
+func defaultRawJSONVariantKey(node *rawJSONNode) rawJSONVariantKey {
+	typeName, present := rawJSONStringField(node, "type")
+	return rawJSONVariantKey{kind: node.kind, typeName: typeName, typePresent: present}
+}
+
+var (
+	rawSchemaCache   sync.Map
+	rawSchemaBuildMu sync.Mutex
+)
+
+// selectVariant resolves a node-dependent schema once per node shape so
+// repeated blocks do not rebuild reflection-based field maps.
+func (s *rawJSONSchema) selectVariant(node *rawJSONNode) *rawJSONSchema {
+	if s.variant == nil {
+		return s
+	}
+	if node == nil {
+		return s.variant(node)
+	}
+	var key rawJSONVariantKey
+	if s.variantKey != nil {
+		key = s.variantKey(node)
+	} else {
+		key = defaultRawJSONVariantKey(node)
+	}
+	if cached, ok := s.variants.Load(key); ok {
+		return cached.(*rawJSONSchema)
+	}
+	rawSchemaBuildMu.Lock()
+	defer rawSchemaBuildMu.Unlock()
+	if cached, ok := s.variants.Load(key); ok {
+		return cached.(*rawJSONSchema)
+	}
+	resolved := s.variant(node)
+	s.variants.Store(key, resolved)
+	return resolved
+}
+
 func DecodeRequestJSON(raw []byte, opts ...Option) (*ir.Request, []ir.Loss, error) {
 	root, err := parseRawJSON(raw)
 	if err != nil {
@@ -75,14 +123,9 @@ func DecodeRequestJSON(raw []byte, opts ...Option) (*ir.Request, []ir.Loss, erro
 		return nil, nil, fmt.Errorf("chatcompletions: request JSON: %w", err)
 	}
 	schema := schemaForRawType(reflect.TypeOf(Request{}))
-	cleanJSON := filterKnownJSON(raw, root, schema)
-	cleanRoot, err := parseRawJSON(cleanJSON)
-	if err != nil {
-		return nil, nil, fmt.Errorf("chatcompletions: request JSON: %w", err)
-	}
-	masked, format := maskRawFormat(cleanJSON, cleanRoot, []string{"response_format"})
+	cleanJSON, format := filterKnownJSONForFormat(raw, root, schema, []string{"response_format"})
 	var wire Request
-	if err := json.Unmarshal(masked, &wire); err != nil {
+	if err := json.Unmarshal(cleanJSON, &wire); err != nil {
 		return nil, nil, fmt.Errorf("chatcompletions: request JSON: %w", err)
 	}
 	if len(format) > 0 && string(format) != "null" {
@@ -491,13 +534,16 @@ func (d *StreamDecoder) FeedJSON(raw []byte) ([]ir.Event, error) {
 	// case-variant member stays unknown and is reported by the raw audit
 	// against the original document (spec/20 N-S-5).
 	reduced := canonicalizeChoicesRaw(root, raw)
-	reducedRoot, err := parseRawJSON(reduced)
-	if err != nil {
-		return nil, fmt.Errorf("chatcompletions: chunk JSON: %w", err)
-	}
-	cleaned, err := d.scrubStreamTypes(reducedRoot, reduced)
-	if err != nil {
-		return nil, fmt.Errorf("chatcompletions: chunk JSON: %w", err)
+	cleaned := reduced
+	if choices := rawNodeLastChildren(root, "choices"); len(choices) > 0 && len(streamToolCalls(choices[0])) > 0 {
+		reducedRoot, err := parseRawJSON(reduced)
+		if err != nil {
+			return nil, fmt.Errorf("chatcompletions: chunk JSON: %w", err)
+		}
+		cleaned, err = d.scrubStreamTypes(reducedRoot, reduced)
+		if err != nil {
+			return nil, fmt.Errorf("chatcompletions: chunk JSON: %w", err)
+		}
 	}
 	var chunk Chunk
 	if err := json.Unmarshal(cleaned, &chunk); err != nil {
@@ -673,7 +719,12 @@ func extraContentRawSchema() *rawJSONSchema {
 }
 
 func schemaForRawType(t reflect.Type) *rawJSONSchema {
-	return schemaForRawTypeSeen(t, make(map[reflect.Type]*rawJSONSchema))
+	if cached, ok := rawSchemaCache.Load(t); ok {
+		return cached.(*rawJSONSchema)
+	}
+	schema := schemaForRawTypeSeen(t, make(map[reflect.Type]*rawJSONSchema))
+	actual, _ := rawSchemaCache.LoadOrStore(t, schema)
+	return actual.(*rawJSONSchema)
 }
 
 func schemaForRawTypeSeen(t reflect.Type, seen map[reflect.Type]*rawJSONSchema) *rawJSONSchema {
@@ -745,7 +796,13 @@ func schemaForRawTypeSeen(t reflect.Type, seen map[reflect.Type]*rawJSONSchema) 
 		}
 		return schema
 	case reflect.TypeOf(ToolCall{}):
-		schema := &rawJSONSchema{}
+		schema := &rawJSONSchema{variantKey: func(node *rawJSONNode) rawJSONVariantKey {
+			key := defaultRawJSONVariantKey(node)
+			if toolCallVariant(node) {
+				key.extra = 1
+			}
+			return key
+		}}
 		seen[t] = schema
 		schema.variant = func(node *rawJSONNode) *rawJSONSchema {
 			if toolCallVariant(node) {
@@ -762,7 +819,13 @@ func schemaForRawTypeSeen(t reflect.Type, seen map[reflect.Type]*rawJSONSchema) 
 		}
 		return schema
 	case reflect.TypeOf(ToolCallDelta{}):
-		schema := &rawJSONSchema{}
+		schema := &rawJSONSchema{variantKey: func(node *rawJSONNode) rawJSONVariantKey {
+			key := defaultRawJSONVariantKey(node)
+			if toolCallVariant(node) {
+				key.extra = 1
+			}
+			return key
+		}}
 		seen[t] = schema
 		schema.variant = func(node *rawJSONNode) *rawJSONSchema {
 			return toolCallDeltaRawSchema(toolCallVariant(node), seen)
@@ -955,7 +1018,7 @@ func inspectRawJSON(node *rawJSONNode, schema *rawJSONSchema, path string, dropp
 				locations.keys[rawJSONKey{currentPath, field.name}] = field.keyOffset
 				locations.values[rawJSONKey{currentPath, field.name}] = field.value.start
 			}
-			shape = shape.variant(current)
+			shape = shape.selectVariant(current)
 			if shape == nil {
 				return
 			}
@@ -1117,68 +1180,4 @@ func rawJSONStringField(node *rawJSONNode, name string) (string, bool) {
 		}
 	}
 	return "", false
-}
-
-func filterKnownJSON(raw []byte, node *rawJSONNode, schema *rawJSONSchema) []byte {
-	if node == nil || schema == nil {
-		return raw
-	}
-	if schema.variant != nil {
-		v := schema.variant(node)
-		if v == nil {
-			var buf []byte
-			buf = append(buf, '{')
-			first := true
-			for _, f := range node.fields {
-				if f.name == "type" {
-					if !first {
-						buf = append(buf, ',')
-					}
-					first = false
-					buf = append(buf, raw[f.keyOffset:f.value.end]...)
-				}
-			}
-			buf = append(buf, '}')
-			return buf
-		}
-		schema = v
-	}
-	if node.kind == '{' && schema.fields != nil {
-		var buf []byte
-		buf = append(buf, '{')
-		first := true
-		for _, f := range node.fields {
-			childSchema, isKnown := schema.fields[f.name]
-			if !isKnown {
-				continue
-			}
-			if !first {
-				buf = append(buf, ',')
-			}
-			first = false
-			keyBytes := raw[f.keyOffset:scanRawJSONString(raw, f.keyOffset)]
-			buf = append(buf, keyBytes...)
-			buf = append(buf, ':')
-			if childSchema != nil && (f.value.kind == '{' || f.value.kind == '[') {
-				buf = append(buf, filterKnownJSON(raw, f.value, childSchema)...)
-			} else {
-				buf = append(buf, raw[f.value.start:f.value.end]...)
-			}
-		}
-		buf = append(buf, '}')
-		return buf
-	}
-	if node.kind == '[' && schema.items != nil {
-		var buf []byte
-		buf = append(buf, '[')
-		for i, item := range node.items {
-			if i > 0 {
-				buf = append(buf, ',')
-			}
-			buf = append(buf, filterKnownJSON(raw, item, schema.items)...)
-		}
-		buf = append(buf, ']')
-		return buf
-	}
-	return raw[node.start:node.end]
 }
