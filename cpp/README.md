@@ -102,4 +102,4 @@ auto encoded = oxa::google::gemini::encode_request(req, opts);
 
 ## Grounding 网页引用
 
-显式入口 `oxa::google::gemini::decode_response_with_citations`（`json::Value` 与 `std::string_view` 重载）返回 `ir::CitationConversion<ir::Response>{value, citations, losses}`；`oxa::openai::responses::encode_response_with_citations(resp, citations)` 将引用渲染为 `url_citation` 注释。流式解码设置 `gemini::Options::citations`，在最终 `MessageDelta::citations` 上交付；Responses 流式编码器设置 `responses::Options::citations` 并报告每条引用的编码缺口 loss。默认入口与 IR JSON 不变。
+显式入口 `oxa::google::gemini::decode_response_with_citations`（`json::Value` 与 `std::string_view` 重载）返回 `ir::CitationConversion<ir::Response>{value, citations, losses}`；`oxa::openai::responses::encode_response_with_citations(resp, citations)` 与 `oxa::openai::chatcompletions::encode_response_with_citations(resp, citations)` 分别将引用渲染为 `url_citation` 注释与 `message.annotations[].url_citation` 嵌套注释。流式解码设置 `gemini::Options::citations`，在最终 `MessageDelta::citations` 上交付；Responses 流式编码器设置 `responses::Options::citations` 并报告每条引用的编码缺口 loss。默认入口与 IR JSON 不变。

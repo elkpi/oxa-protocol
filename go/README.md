@@ -76,4 +76,4 @@ Chat 兼容流输出仍需 `chatcompletions.WithGeminiCompatOutput()`。返回�
 
 ## Grounding 网页引用
 
-显式入口 `gemini.DecodeResponseJSONWithCitations(raw)` / `DecodeResponseWithCitations` 在保留原 `Response` 的同时返回非文档 `[]ir.WebCitation`；`responses.EncodeResponseWithCitations(resp, citations)` 将其渲染为 `output_text` 的 `url_citation` 注释（UTF-16 code unit 偏移）。流式解码在 `NewStreamDecoder(gemini.WithCitations())` 上开启，于最终 `MessageDelta` 携带引用；Responses 流式编码器以 `responses.WithCitations()` 读取该伴随数据并报告编码缺口 loss。默认入口不变，失败范围/索引报 L31–L35。样例与边界见 `testdata/grounding-citations/cases.json`。
+显式入口 `gemini.DecodeResponseJSONWithCitations(raw)` / `DecodeResponseWithCitations` 在保留原 `Response` 的同时返回非文档 `[]ir.WebCitation`；`responses.EncodeResponseWithCitations(resp, citations)` 将其渲染为 `output_text` 的 `url_citation` 注释，`chatcompletions.EncodeResponseWithCitations(resp, citations)` 渲染为 `message.annotations[].url_citation` 嵌套注释（均使用 UTF-16 code unit 偏移）。流式解码在 `NewStreamDecoder(gemini.WithCitations())` 上开启，于最终 `MessageDelta` 携带引用；Responses 流式编码器以 `responses.WithCitations()` 读取该伴随数据并报告编码缺口 loss。默认入口不变，失败范围/索引报 L31–L35。样例与边界见 `testdata/grounding-citations/cases.json`。

@@ -406,8 +406,8 @@ enabled and the origin must be `generate_content` (spec/01 §3.10, spec/02
 §4.3). Response and stream encoding retain the existing opt-in behavior.
 
 - **N-CC-19 (web citation companion, explicit entries).** The default response
-  encode entry (`EncodeResponse` in Go, `encodeResponse` in TypeScript and
-  Python, `encode_response` in Rust and C++) is unchanged: it reads no citation
+  encode entry (`EncodeResponse` in Go, `encodeResponse` in TypeScript,
+  `encode_response` in Python, Rust, and C++) is unchanged: it reads no citation
   companion and writes no `annotations` member. The explicit Chat Completions
   response encode entry (`EncodeResponseWithCitations` in Go,
   `encodeResponseWithCitations` in TypeScript, `encode_response_with_citations`

@@ -38,7 +38,6 @@ from oxa.ir import (
     classify_tool_calls,
     terminal_not_encodable_loss,
     validate_terminal,
-    validate_web_citation,
     validate_web_citations,
     derived_usage_total,
 )
@@ -571,7 +570,6 @@ def _web_citation_annotations(
     content = "".join(chunks)
     annotations: list[dict[str, Any]] = []
     for citation in citations:
-        validate_web_citation(citation)
         base = prefixes[citation.block_index]
         annotations.append(
             {

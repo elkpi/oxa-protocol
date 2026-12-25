@@ -422,11 +422,7 @@ func encodeResponse(resp *ir.Response, citations []ir.WebCitation, opts ...Optio
 		return nil, nil, err
 	}
 	if len(citations) > 0 {
-		annotations, err := encodeWebCitationAnnotations(resp.Content, citations)
-		if err != nil {
-			return nil, nil, err
-		}
-		message.Annotations = annotations
+		message.Annotations = encodeWebCitationAnnotations(resp.Content, citations)
 	}
 	finish := ""
 	switch resp.StopReason {

@@ -23,10 +23,11 @@ func EncodeResponseWithCitations(resp *ir.Response, citations []ir.WebCitation, 
 
 // encodeWebCitationAnnotations shifts each companion citation from its bound
 // TextBlock into the concatenated assistant message.content (N-CC-8), then
-// writes the range in UTF-16 code units (N-CC-19).
-func encodeWebCitationAnnotations(blocks []ir.Block, citations []ir.WebCitation) ([]Annotation, error) {
+// writes the range in UTF-16 code units (N-CC-19). The caller validates the
+// companion with ir.ValidateWebCitations.
+func encodeWebCitationAnnotations(blocks []ir.Block, citations []ir.WebCitation) []Annotation {
 	if len(citations) == 0 {
-		return nil, nil
+		return nil
 	}
 	prefix := make([]int, len(blocks))
 	var content strings.Builder
@@ -41,9 +42,6 @@ func encodeWebCitationAnnotations(blocks []ir.Block, citations []ir.WebCitation)
 	fullText := content.String()
 	out := make([]Annotation, 0, len(citations))
 	for _, citation := range citations {
-		if err := ir.ValidateWebCitation(citation); err != nil {
-			return nil, fmt.Errorf("chatcompletions: content citations: %w", err)
-		}
 		base := prefix[citation.BlockIndex]
 		start := utf16Offset(fullText, base+citation.StartIndex)
 		end := utf16Offset(fullText, base+citation.EndIndex)
@@ -57,7 +55,7 @@ func encodeWebCitationAnnotations(blocks []ir.Block, citations []ir.WebCitation)
 			},
 		})
 	}
-	return out, nil
+	return out
 }
 
 func utf16Offset(text string, scalarOffset int) int {

@@ -109,4 +109,4 @@ stream decoder 支持 `feedJSON(raw)`。raw 入口使用 `parseJson` 保留原�
 
 ## Grounding 网页引用
 
-Gemini 显式引用入口为 `decodeResponseWithCitations` / `decodeResponseJSONWithCitations`（返回 `{ value, citations, losses }`），Responses 显式编码入口为 `encodeResponseWithCitations`；流式分别在 `GeminiStreamDecoder` 与 `ResponsesStreamEncoder` 的选项中传 `citations: true`。默认入口与 IR JSON 不变。
+Gemini 显式引用入口为 `decodeResponseWithCitations` / `decodeResponseJSONWithCitations`（返回 `{ value, citations, losses }`），Responses 与 Chat Completions 显式编码入口均为 `encodeResponseWithCitations`（分别渲染扁平 `output_text` 注释与嵌套 `message.annotations[].url_citation`）；流式分别在 `GeminiStreamDecoder` 与 `ResponsesStreamEncoder` 的选项中传 `citations: true`。默认入口与 IR JSON 不变。
