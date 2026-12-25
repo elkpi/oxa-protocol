@@ -1213,7 +1213,67 @@ func rawObjectSchema(t reflect.Type, allowed []string, overrides map[string]*raw
 	return schema
 }
 
+func inspectRawJSONFast(node *rawJSONNode, schema *rawJSONSchema, path string) []rawJSONLoss {
+	var losses []rawJSONLoss
+	var stack [128]byte
+	pathBuf := append(stack[:0], path...)
+	var visit func(*rawJSONNode, *rawJSONSchema)
+	visit = func(current *rawJSONNode, shape *rawJSONSchema) {
+		if current == nil || shape == nil {
+			return
+		}
+		if shape.variant != nil {
+			shape = shape.selectVariant(current)
+			if shape == nil {
+				return
+			}
+		}
+		if current.kind == '[' {
+			if shape.items == nil {
+				return
+			}
+			for index, item := range current.items {
+				mark := len(pathBuf)
+				pathBuf = append(pathBuf, '[')
+				pathBuf = strconv.AppendInt(pathBuf, int64(index), 10)
+				pathBuf = append(pathBuf, ']')
+				visit(item, shape.items)
+				pathBuf = pathBuf[:mark]
+			}
+			return
+		}
+		if current.kind != '{' || shape.fields == nil {
+			return
+		}
+		for _, field := range current.fields {
+			mark := len(pathBuf)
+			if mark > 0 {
+				pathBuf = append(pathBuf, '.')
+			}
+			pathBuf = append(pathBuf, field.name...)
+			child, known := shape.fields[field.name]
+			if !known {
+				losses = append(losses, rawJSONLoss{
+					loss:   ir.Loss{Path: string(pathBuf), Field: field.name, Reason: ir.LossUnmappedField},
+					offset: field.keyOffset,
+				})
+				pathBuf = pathBuf[:mark]
+				continue
+			}
+			if child != nil {
+				visit(field.value, child)
+			}
+			pathBuf = pathBuf[:mark]
+		}
+	}
+	visit(node, schema)
+	return losses
+}
+
 func inspectRawJSON(node *rawJSONNode, schema *rawJSONSchema, path string, recordLocations bool) ([]rawJSONLoss, rawJSONLocations) {
+	if !recordLocations {
+		return inspectRawJSONFast(node, schema, path), rawJSONLocations{}
+	}
 	var locations rawJSONLocations
 	if recordLocations {
 		locations = rawJSONLocations{keys: make(map[string]int), values: make(map[string]int)}
