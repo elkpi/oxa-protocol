@@ -263,9 +263,7 @@ func maskExtraCandidatesFast(raw []byte) ([]byte, bool) {
 			itemPos := geminiJSONSpace(raw, valueStart+1)
 			count := 0
 			firstStart, firstEnd := 0, 0
-			if itemPos < len(raw) && raw[itemPos] == ']' {
-				itemPos++
-			} else {
+			if itemPos >= len(raw) || raw[itemPos] != ']' {
 				for {
 					itemStart := geminiJSONSpace(raw, itemPos)
 					itemEnd, ok := geminiJSONValueEnd(raw, itemStart)
@@ -285,7 +283,6 @@ func maskExtraCandidatesFast(raw []byte) ([]byte, bool) {
 						continue
 					}
 					if raw[itemPos] == ']' {
-						itemPos++
 						break
 					}
 					return nil, false

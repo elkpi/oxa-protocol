@@ -225,16 +225,6 @@ func prepareToolContainerMeta(tools []ir.Tool) []toolContainerMeta {
 	return metas
 }
 
-// containerPrefix joins the container chain names up to depth into the dotted
-// prefix the chain removes from a child tool's name.
-func containerPrefix(pathStack []ContainerEntry, depth int) string {
-	var names []string
-	for _, entry := range pathStack[:depth+1] {
-		names = append(names, entry.Name)
-	}
-	return strings.Join(names, ".") + "."
-}
-
 // containerChild renders one tool as a flat child declaration inside a
 // container; the wire name keeps the segment the container chain removes,
 // falling back to the last dotted segment (N-R-15).
