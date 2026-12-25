@@ -14,10 +14,13 @@ define go_target
 	fi
 endef
 
-.PHONY: test vectors lint fmt check-modulepath check-constants check-codex-fields check-docs test-python test-ts test-ts-architecture test-ts-node test-ts-web test-ts-package test-ts-consumer release-ts lint-ts fmt-ts
+.PHONY: test vectors lint fmt check-modulepath check-constants check-codex-fields check-docs test-python test-ts test-ts-architecture test-ts-node test-ts-web test-ts-package test-ts-consumer release-ts lint-ts fmt-ts bench
 
 test:
 	$(call go_target,go test ./...,$@,M3)
+
+bench:
+	python3 -B benchmarks/run.py $(BENCH_ARGS)
 
 test-python:
 	@if [ -d python/src ]; then \

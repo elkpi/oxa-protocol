@@ -48,6 +48,9 @@ add_library(oxa_vectest src/vectest.cpp)
 target_include_directories(oxa_vectest PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_link_libraries(oxa_vectest PUBLIC oxa)
 
+add_executable(oxa_bench benchmarks/bench.cpp)
+target_link_libraries(oxa_bench PRIVATE oxa)
+
 include(GNUInstallDirs)
 include(CMakePackageConfigHelpers)
 
