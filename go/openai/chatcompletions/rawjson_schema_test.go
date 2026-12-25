@@ -79,3 +79,45 @@ func TestDecodeSimpleChunkFromRawMatchesJSON(t *testing.T) {
 		}
 	}
 }
+
+func TestDecodeSimpleRequestFromRawMatchesJSON(t *testing.T) {
+	requests := []string{
+		`{"model":"m","messages":[{"role":"user","content":"hi"}]}`,
+		`{"model":"m","messages":[]}`,
+		`{"model":"m","messages":[{"role":"user","content":"hi"}],"tools":[{"type":"function","function":{"name":"f","description":"d","parameters":{"type":"object"}}}]}`,
+		`{"messages":[{"role":"user","content":"a"},{"role":"assistant","content":"b"}],"model":"m"}`,
+	}
+	for _, raw := range requests {
+		root, err := parseRawJSON([]byte(raw))
+		if err != nil {
+			t.Fatalf("parse %s: %v", raw, err)
+		}
+		got, ok := decodeSimpleRequestFromRaw(root, []byte(raw))
+		if !ok {
+			t.Fatalf("decodeSimpleRequestFromRaw(%s) fell back", raw)
+		}
+		var want Request
+		if err := json.Unmarshal([]byte(raw), &want); err != nil {
+			t.Fatalf("json.Unmarshal(%s): %v", raw, err)
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Fatalf("%s: fast=%#v want=%#v", raw, got, want)
+		}
+	}
+	fallback := []string{
+		`{"model":"m","messages":[{"role":"user","content":[{"type":"text","text":"hi"}]}]}`,
+		`{"model":"m","messages":[{"role":"user","content":"hi","name":"n"}]}`,
+		`{"model":"m","messages":[{"role":"user","content":"hi"}],"temperature":1}`,
+		`{"model":1,"messages":[]}`,
+		`{"model":"m","messages":[{"role":"user"}]}`,
+	}
+	for _, raw := range fallback {
+		root, err := parseRawJSON([]byte(raw))
+		if err != nil {
+			t.Fatalf("parse %s: %v", raw, err)
+		}
+		if _, ok := decodeSimpleRequestFromRaw(root, []byte(raw)); ok {
+			t.Fatalf("decodeSimpleRequestFromRaw(%s) unexpectedly took fast path", raw)
+		}
+	}
+}
