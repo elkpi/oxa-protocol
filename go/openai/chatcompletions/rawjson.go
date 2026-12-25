@@ -180,24 +180,25 @@ func DecodeResponseJSON(raw []byte, opts ...Option) (*ir.Response, []ir.Loss, er
 // streamToolAudit maps native tool slots to positions in the current chunk.
 func (d *StreamDecoder) streamToolAudit(losses []ir.Loss, chunk *Chunk) (map[string]bool, map[string]*rawJSONSchema) {
 	dropped := droppedUnits(losses)
-	overrides := make(map[string]*rawJSONSchema)
 	if len(chunk.Choices) == 0 {
-		return dropped, overrides
+		return dropped, nil
 	}
-	seen := make(map[reflect.Type]*rawJSONSchema)
+	var overrides map[string]*rawJSONSchema
 	for position, call := range chunk.Choices[0].Delta.ToolCalls {
 		if call.Index < 0 || call.Index >= len(d.toolCalls) {
 			continue
 		}
 		record := d.toolCalls[call.Index]
-		path := fmt.Sprintf("choices[0].delta.tool_calls[%d]", position)
 		if record.skipped {
 			if dropped == nil {
 				dropped = make(map[string]bool)
 			}
-			dropped[path] = true
+			dropped["choices[0].delta.tool_calls"+rawJSONArrayPath("", position)] = true
 		} else if record.bound {
-			overrides[path] = toolCallDeltaRawSchema(record.isCustom, seen)
+			if overrides == nil {
+				overrides = make(map[string]*rawJSONSchema)
+			}
+			overrides["choices[0].delta.tool_calls"+rawJSONArrayPath("", position)] = cachedToolCallDeltaRawSchema(record.isCustom)
 		}
 	}
 	return dropped, overrides
@@ -601,6 +602,24 @@ func toolCallDeltaRawSchema(custom bool, seen map[reflect.Type]*rawJSONSchema) *
 	return rawObjectSchema(t, []string{"index", "id", "type", "function", "extra_content"}, map[string]*rawJSONSchema{
 		"extra_content": extraContentRawSchema(),
 	}, seen)
+}
+
+var toolCallDeltaSchemaCache struct {
+	once   sync.Once
+	plain  *rawJSONSchema
+	custom *rawJSONSchema
+}
+
+func cachedToolCallDeltaRawSchema(custom bool) *rawJSONSchema {
+	toolCallDeltaSchemaCache.once.Do(func() {
+		seen := make(map[reflect.Type]*rawJSONSchema)
+		toolCallDeltaSchemaCache.plain = toolCallDeltaRawSchema(false, seen)
+		toolCallDeltaSchemaCache.custom = toolCallDeltaRawSchema(true, seen)
+	})
+	if custom {
+		return toolCallDeltaSchemaCache.custom
+	}
+	return toolCallDeltaSchemaCache.plain
 }
 
 // decodeSimpleChunkFromRaw decodes the common text-only chunk shape directly
