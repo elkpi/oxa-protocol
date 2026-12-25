@@ -94,6 +94,7 @@ type StreamDecoder struct {
 	fresh            []freshLoss
 	freshSeen        map[int]bool
 	droppedCallPaths []string
+	snapshotRecords  []chatRecordSnapshot
 }
 
 // SignatureBindings returns a snapshot of bindings for closed IR blocks.
@@ -148,31 +149,51 @@ type chatSnapshot struct {
 }
 
 func (d *StreamDecoder) snapshot() chatSnapshot {
-	records := make([]chatRecordSnapshot, len(d.toolCalls))
-	for i, record := range d.toolCalls {
-		records[i] = chatRecordSnapshot{
-			record:       record,
-			id:           record.id,
-			name:         record.name,
-			fragmentsLen: len(record.fragments),
-			skipped:      record.skipped,
-			isCustom:     record.isCustom,
-			bound:        record.bound,
-			signature:    record.signature,
-			extensions:   record.extensions,
-			dirty:        record.dirty,
+	var records []chatRecordSnapshot
+	if count := len(d.toolCalls); count > 0 {
+		if cap(d.snapshotRecords) >= count {
+			records = d.snapshotRecords[:count]
+		} else {
+			records = make([]chatRecordSnapshot, count)
+		}
+		for i, record := range d.toolCalls {
+			records[i] = chatRecordSnapshot{
+				record:       record,
+				id:           record.id,
+				name:         record.name,
+				fragmentsLen: len(record.fragments),
+				skipped:      record.skipped,
+				isCustom:     record.isCustom,
+				bound:        record.bound,
+				signature:    record.signature,
+				extensions:   record.extensions,
+				dirty:        record.dirty,
+			}
+		}
+		d.snapshotRecords = records
+	}
+	var staged map[string]*streamToolCall
+	if len(d.stagedExtensions) > 0 {
+		staged = make(map[string]*streamToolCall, len(d.stagedExtensions))
+		for key, value := range d.stagedExtensions {
+			staged[key] = value
 		}
 	}
-	staged := make(map[string]*streamToolCall, len(d.stagedExtensions))
-	for key, value := range d.stagedExtensions {
-		staged[key] = value
+	var queue []*streamToolCall
+	if len(d.resolutionQueue) > 0 {
+		queue = make([]*streamToolCall, len(d.resolutionQueue))
+		copy(queue, d.resolutionQueue)
 	}
-	queue := make([]*streamToolCall, len(d.resolutionQueue))
-	copy(queue, d.resolutionQueue)
-	hidden := make([]bool, len(d.hidden))
-	copy(hidden, d.hidden)
-	paths := make([]string, len(d.droppedCallPaths))
-	copy(paths, d.droppedCallPaths)
+	var hidden []bool
+	if len(d.hidden) > 0 {
+		hidden = make([]bool, len(d.hidden))
+		copy(hidden, d.hidden)
+	}
+	var paths []string
+	if len(d.droppedCallPaths) > 0 {
+		paths = make([]string, len(d.droppedCallPaths))
+		copy(paths, d.droppedCallPaths)
+	}
 	return chatSnapshot{
 		lossesLen: len(d.losses), started: d.started, role: d.role,
 		thinkingOpen: d.thinkingOpen, thinkingIndex: d.thinkingIndex,
