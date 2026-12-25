@@ -43,14 +43,14 @@ func JSONStringValue(token []byte) (string, bool) {
 			if index >= len(body) {
 				return "", false
 			}
-			switch escaped := body[index]; {
-			case escaped == '"' || escaped == '\\' || escaped == '/':
+			switch escaped := body[index]; escaped {
+			case '"', '\\', '/':
 				out = append(out, escaped)
 				index++
-			case escaped == 'b' || escaped == 'f' || escaped == 'n' || escaped == 'r' || escaped == 't':
+			case 'b', 'f', 'n', 'r', 't':
 				out = append(out, jsonEscapedByte[escaped])
 				index++
-			case escaped == 'u':
+			case 'u':
 				r, ok := jsonUnicodeEscape(body[index-1:])
 				if !ok {
 					return "", false
