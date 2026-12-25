@@ -289,7 +289,8 @@ func maskExtraCandidatesFast(raw []byte) ([]byte, bool) {
 				}
 			}
 			if count > 1 {
-				if masked != nil {
+				// 边界扫描只定位候选。替换前必须验证原文，否则会掩盖被丢弃候选中的语法错误。
+				if masked != nil || !json.Valid(raw) {
 					return nil, false
 				}
 				buf := make([]byte, 0, len(raw))

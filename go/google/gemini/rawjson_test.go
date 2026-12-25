@@ -62,6 +62,26 @@ func TestCaptureExtraMatchesJSONMap(t *testing.T) {
 	}
 }
 
+func TestDiscardedCandidateStillRequiresValidJSON(t *testing.T) {
+	const prefix = `{"responseId":"r","modelVersion":"m","candidates":[{"index":0,"content":{"role":"model","parts":[{"text":"ok"}]},"finishReason":"STOP"},`
+	for _, discarded := range []string{`01`, `{"index":}`, `{"nested":[1,]}`, `"\q"`, `{"k":1,"\u006b":2}`} {
+		raw := []byte(prefix + discarded + `]}`)
+		if resp, losses, err := DecodeResponseJSON(raw); err == nil || resp != nil || len(losses) != 0 {
+			t.Errorf("response accepted invalid candidate %s: err=%v losses=%v", discarded, err, losses)
+		}
+		d := NewStreamDecoder()
+		if events, err := d.FeedJSON(raw); err == nil || len(events) != 0 || len(d.Losses()) != 0 {
+			t.Errorf("stream accepted invalid candidate %s: err=%v events=%d losses=%v", discarded, err, len(events), d.Losses())
+			continue
+		}
+		// 有效 JSON 中，被丢弃的候选无需满足 Candidate 的字段类型约束。
+		events, err := d.FeedJSON([]byte(prefix + `{"index":"ignored"}]}`))
+		if err != nil || len(events) == 0 || len(d.Losses()) != 1 || d.Losses()[0].Path != "candidates[1]" {
+			t.Fatalf("retry failed: err=%v events=%d losses=%v", err, len(events), d.Losses())
+		}
+	}
+}
+
 func TestMaskExtraCandidatesMatchesLegacy(t *testing.T) {
 	cases := []string{
 		`{"candidates":[{"index":0,"content":{"parts":[{"text":"hi"}]}}],"usageMetadata":{"totalTokenCount":1}}`,
