@@ -131,6 +131,9 @@ func TestDecodeSimpleTextChunkRawMatchesJSON(t *testing.T) {
 		`{"id":"c","object":"chat.completion.chunk","created":7,"model":"m","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}`,
 		`{"id":"c","object":"chat.completion.chunk","created":0,"model":"m","choices":[{"index":0,"delta":{"content":null,"reasoning_content":"think"}}]}`,
 		`{ "id" : "c" , "object" : "chat.completion.chunk" , "created" : 0 , "model" : "m" , "choices" : [ { "index" : 0 , "delta" : { "content" : "" } , "finish_reason" : null } ] }`,
+		`{"id":"c","object":"chat.completion.chunk","created":0,"model":"m","choices":[{"index":0,"delta":{"content":"a\u0062"},"finish_reason":null}]}`,
+		`{"id":"c","object":"chat.completion.chunk","created":0,"model":"m","choices":[{"index":0,"delta":{"content":"é"},"finish_reason":null}]}`,
+		`{"id":"id\n\"q\\","object":"chat.completion.chunk","created":0,"model":"m","choices":[{"index":0,"delta":{"content":"line1\nline2\t😀 你好 \/"},"finish_reason":"stop"}]}`,
 	}
 	for _, raw := range chunks {
 		got, ok, err := decodeSimpleTextChunkRaw([]byte(raw))
@@ -150,8 +153,6 @@ func TestDecodeSimpleTextChunkRawMatchesJSON(t *testing.T) {
 		`{"id":"c","object":"chat.completion.chunk","created":0,"model":"m","choices":[],"usage":{}}`,
 		`{"id":"c","object":"chat.completion.chunk","created":0,"model":"m","choices":[{"index":0,"delta":{"content":"a"},"finish_reason":null}],"extra":1}`,
 		`{"id":"c","object":"chat.completion.chunk","created":0,"model":"m","choices":[{"index":0,"delta":{"Content":"a"},"finish_reason":null}]}`,
-		`{"id":"c","object":"chat.completion.chunk","created":0,"model":"m","choices":[{"index":0,"delta":{"content":"a\u0062"},"finish_reason":null}]}`,
-		`{"id":"c","object":"chat.completion.chunk","created":0,"model":"m","choices":[{"index":0,"delta":{"content":"é"},"finish_reason":null}]}`,
 		`{"id":"c","object":"chat.completion.chunk","created":0,"model":"m","choices":[{"index":0,"delta":{},"finish_reason":null},{"index":1,"delta":{},"finish_reason":null}]}`,
 		`{"id":"c","object":"chat.completion.chunk","created":1.0,"model":"m","choices":[{"index":0,"delta":{},"finish_reason":null}]}`,
 		`{"id":"c","object":"chat.completion.chunk","created":0,"model":"m","choices":[{"index":0,"delta":{},"finish_reason":null},]}`,
@@ -160,6 +161,14 @@ func TestDecodeSimpleTextChunkRawMatchesJSON(t *testing.T) {
 		if _, ok, err := decodeSimpleTextChunkRaw([]byte(raw)); ok || err != nil {
 			t.Fatalf("decodeSimpleTextChunkRaw(%s) = ok=%v err=%v, want fallback", raw, ok, err)
 		}
+	}
+	got, _, _ := decodeSimpleTextChunkRaw([]byte(`{"id":"c","object":"o","created":0,"model":"m","choices":[{"index":0,"delta":{"content":"line1\nline2\t😀 你好 \/"},"finish_reason":"stop"}]}`))
+	content := ""
+	if got.Choices[0].Delta.Content != nil {
+		content = *got.Choices[0].Delta.Content
+	}
+	if content != "line1\nline2\t😀 你好 /" {
+		t.Fatalf("escaped content = %q", content)
 	}
 	if _, _, err := decodeSimpleTextChunkRaw([]byte(`{"id":"a","id":"b","object":"chat.completion.chunk","created":0,"model":"m","choices":[]}`)); err == nil || !strings.Contains(err.Error(), "duplicate object key") {
 		t.Fatalf("duplicate key error = %v", err)
