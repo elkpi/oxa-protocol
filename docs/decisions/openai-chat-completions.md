@@ -49,11 +49,11 @@ Chat Completions face 通过 `DecodeRequest`/`EncodeRequest`、`DecodeResponse`/
 - 规范落点：`spec/10 N-CC-18`、`spec/01 §3.10`。
 - 验证与发布：v3.7.0。
 
-### 网页引用显式编码（未发布）
+### 网页引用显式编码（v4.4.0）
 
 - 日期：2026-12-25
 - 问题：Chat Completions 的 `message.annotations` 支持 `url_citation`，但默认响应编码把 `TextBlock.Citations` 记为 `unsupported-semantic`，且 Chat 的非文档 `WebCitation` 伴随数据没有目标投影入口。
 - 选定方案：新增显式响应编码入口，只消费 `WebCitation` 伴随数据并渲染嵌套 `message.annotations[].url_citation`；默认入口不变，不写 `annotations`，不改变 `TextBlock.Citations` 的损失。偏移在绑定块内换算后，按绑定块前的所有 `TextBlock` 的 UTF-16 长度平移，并写出 UTF-16 code unit 范围（与 N-R-25 一致）；合法伴随数据零额外 loss，非法伴随数据是结构错误。Chat 流式 `delta` 官方无 `annotations` 字段，因此不做流式入口。
 - 放弃方案：让默认 `EncodeResponse` 开始写 `annotations`；把 Chat 的偏移写成 Unicode scalar 或 UTF-8 字节；把 `TextBlock.Citations` 收成成功；为流式伪造 `delta.annotations`。
 - 规范落点：`spec/10 N-CC-19`、`spec/01 §4.3`、`spec/21 §5.1/§9`。
-- 验证与发布：独立 Gemini→ChatCompletions grounding-citations 跨面向量、五语言显式编码正反例单测；随 PR #132 合并，待协调发布。
+- 验证与发布：独立 Gemini→ChatCompletions grounding-citations 跨面向量、五语言显式编码正反例单测；随 PR #132 合并，v4.4.0。
