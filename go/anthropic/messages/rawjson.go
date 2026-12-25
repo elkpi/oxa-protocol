@@ -1468,32 +1468,35 @@ func filterKnownJSON(raw []byte, node *rawJSONNode, schema *rawJSONSchema) []byt
 	if node == nil || schema == nil {
 		return raw
 	}
-	if schema.opaque {
-		return raw[node.start:node.end]
+	out := make([]byte, 0, len(raw))
+	return appendFilteredJSON(out, raw, node, schema)
+}
+
+func appendFilteredJSON(out, raw []byte, node *rawJSONNode, schema *rawJSONSchema) []byte {
+	if schema == nil || schema.opaque {
+		return append(out, raw[node.start:node.end]...)
 	}
 	if schema.variant != nil {
 		v := schema.selectVariant(node)
 		if v == nil {
-			var buf []byte
-			buf = append(buf, '{')
+			out = append(out, '{')
 			first := true
 			for _, f := range node.fields {
-				if f.name == "type" {
-					if !first {
-						buf = append(buf, ',')
-					}
-					first = false
-					buf = append(buf, raw[f.keyOffset:f.value.end]...)
+				if f.name != "type" {
+					continue
 				}
+				if !first {
+					out = append(out, ',')
+				}
+				first = false
+				out = append(out, raw[f.keyOffset:f.value.end]...)
 			}
-			buf = append(buf, '}')
-			return buf
+			return append(out, '}')
 		}
 		schema = v
 	}
 	if node.kind == '{' && schema.fields != nil {
-		var buf []byte
-		buf = append(buf, '{')
+		out = append(out, '{')
 		first := true
 		for _, f := range node.fields {
 			childSchema, isKnown := schema.fields[f.name]
@@ -1501,32 +1504,28 @@ func filterKnownJSON(raw []byte, node *rawJSONNode, schema *rawJSONSchema) []byt
 				continue
 			}
 			if !first {
-				buf = append(buf, ',')
+				out = append(out, ',')
 			}
 			first = false
-			keyBytes := raw[f.keyOffset:scanRawJSONString(raw, f.keyOffset)]
-			buf = append(buf, keyBytes...)
-			buf = append(buf, ':')
+			out = append(out, raw[f.keyOffset:scanRawJSONString(raw, f.keyOffset)]...)
+			out = append(out, ':')
 			if childSchema != nil && (f.value.kind == '{' || f.value.kind == '[') {
-				buf = append(buf, filterKnownJSON(raw, f.value, childSchema)...)
+				out = appendFilteredJSON(out, raw, f.value, childSchema)
 			} else {
-				buf = append(buf, raw[f.value.start:f.value.end]...)
+				out = append(out, raw[f.value.start:f.value.end]...)
 			}
 		}
-		buf = append(buf, '}')
-		return buf
+		return append(out, '}')
 	}
 	if node.kind == '[' && schema.items != nil {
-		var buf []byte
-		buf = append(buf, '[')
-		for i, item := range node.items {
-			if i > 0 {
-				buf = append(buf, ',')
+		out = append(out, '[')
+		for index, item := range node.items {
+			if index > 0 {
+				out = append(out, ',')
 			}
-			buf = append(buf, filterKnownJSON(raw, item, schema.items)...)
+			out = appendFilteredJSON(out, raw, item, schema.items)
 		}
-		buf = append(buf, ']')
-		return buf
+		return append(out, ']')
 	}
-	return raw[node.start:node.end]
+	return append(out, raw[node.start:node.end]...)
 }
