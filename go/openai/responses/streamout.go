@@ -47,6 +47,7 @@ type streamEncodeBlock struct {
 	kind             streamOutputItemKind
 	contentIndex     int
 	text             string
+	textTail         strings.Builder
 	toolInput        string
 	fragments        []string
 	signature        string
@@ -187,7 +188,7 @@ func (e *StreamEncoder) Apply(ev ir.Event) ([]*StreamEvent, []ir.Loss, error) {
 		case streamMessageOutputItem:
 			switch d := event.Delta.(type) {
 			case ir.TextDelta:
-				e.activeBlock.text += d.Text
+				e.activeBlock.textTail.WriteString(d.Text)
 				return []*StreamEvent{{
 					Type:         EventTypeResponseOutputTextDelta,
 					ItemID:       e.activeItem.id,
@@ -221,7 +222,7 @@ func (e *StreamEncoder) Apply(ev ir.Event) ([]*StreamEvent, []ir.Loss, error) {
 		case streamReasoningOutputItem:
 			switch delta := event.Delta.(type) {
 			case ir.ThinkingDelta:
-				e.activeBlock.text += delta.Text
+				e.activeBlock.textTail.WriteString(delta.Text)
 				eventType := EventTypeResponseReasoningSummaryTextDelta
 				if e.activeBlock.reasoningContent {
 					eventType = EventTypeResponseReasoningTextDelta
@@ -529,12 +530,20 @@ func (e *StreamEncoder) startFunctionCallBlock(index int, block ir.ToolUseBlock)
 	return append(out, added), nil, nil
 }
 
+func (b *streamEncodeBlock) fullText() string {
+	if b.textTail.Len() == 0 {
+		return b.text
+	}
+	return b.text + b.textTail.String()
+}
+
 func (e *StreamEncoder) stopTextBlock() ([]*StreamEvent, []ir.Loss, error) {
 	if e.activeItem == nil || e.activeItem.kind != streamMessageOutputItem {
 		return nil, nil, fmt.Errorf("responses: text block without an active message item")
 	}
 	block := e.activeBlock
-	e.activeItem.content[block.contentIndex].Text = block.text
+	fullText := block.fullText()
+	e.activeItem.content[block.contentIndex].Text = fullText
 	part := e.activeItem.content[block.contentIndex]
 	e.activeBlock = nil
 	return []*StreamEvent{
@@ -543,7 +552,7 @@ func (e *StreamEncoder) stopTextBlock() ([]*StreamEvent, []ir.Loss, error) {
 			ItemID:       e.activeItem.id,
 			OutputIndex:  e.activeItem.outputIndex,
 			ContentIndex: block.contentIndex,
-			Text:         block.text,
+			Text:         fullText,
 		},
 		{
 			Type:         EventTypeResponseContentPartDone,
@@ -560,8 +569,9 @@ func (e *StreamEncoder) stopThinkingBlock() ([]*StreamEvent, []ir.Loss, error) {
 		return nil, nil, fmt.Errorf("responses: thinking block without an active reasoning item")
 	}
 	block := e.activeBlock
+	fullText := block.fullText()
 	if block.reasoningContent {
-		e.activeItem.content[block.contentIndex].Text = block.text
+		e.activeItem.content[block.contentIndex].Text = fullText
 		part := e.activeItem.content[block.contentIndex]
 		e.activeBlock = nil
 		return []*StreamEvent{
@@ -570,7 +580,7 @@ func (e *StreamEncoder) stopThinkingBlock() ([]*StreamEvent, []ir.Loss, error) {
 				ItemID:       e.activeItem.id,
 				OutputIndex:  e.activeItem.outputIndex,
 				ContentIndex: block.contentIndex,
-				Text:         block.text,
+				Text:         fullText,
 			},
 			{
 				Type:         EventTypeResponseContentPartDone,
@@ -581,7 +591,7 @@ func (e *StreamEncoder) stopThinkingBlock() ([]*StreamEvent, []ir.Loss, error) {
 			},
 		}, nil, nil
 	}
-	e.activeItem.summary[block.contentIndex].Text = block.text
+	e.activeItem.summary[block.contentIndex].Text = fullText
 	part := e.activeItem.summary[block.contentIndex]
 	e.activeBlock = nil
 	return []*StreamEvent{

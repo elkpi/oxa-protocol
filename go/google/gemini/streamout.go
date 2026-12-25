@@ -23,7 +23,7 @@ type StreamEncoder struct {
 	nextIndex          int
 	signature          string
 	signatureDeltaSeen bool
-	toolFragments      string
+	toolFragments      []byte
 	toolFragmentSeen   bool
 	eventOrdinal       int
 	citationLossSeen   bool
@@ -67,7 +67,7 @@ func (e *StreamEncoder) Apply(ev ir.Event) ([]*Response, []ir.Loss, error) {
 		}
 		e.activeIndex = v.Index
 		e.signatureDeltaSeen = false
-		e.toolFragments = ""
+		e.toolFragments = e.toolFragments[:0]
 		e.toolFragmentSeen = false
 		e.citationLossSeen = false
 		var blockLosses []ir.Loss
@@ -132,7 +132,7 @@ func (e *StreamEncoder) Apply(ev ir.Event) ([]*Response, []ir.Loss, error) {
 			if err := json.Unmarshal(d.PartialJSON, &fragment); err != nil {
 				return nil, nil, fmt.Errorf("gemini: input delta must be a JSON string token: %w", err)
 			}
-			e.toolFragments += fragment
+			e.toolFragments = append(e.toolFragments, fragment...)
 			e.toolFragmentSeen = true
 			return nil, nil, nil
 		case ir.CitationDelta:
@@ -168,7 +168,7 @@ func (e *StreamEncoder) Apply(ev ir.Event) ([]*Response, []ir.Loss, error) {
 			if err != nil {
 				return nil, nil, err
 			}
-			if e.toolFragmentSeen && e.toolFragments != string(args) {
+			if e.toolFragmentSeen && string(e.toolFragments) != string(args) {
 				return nil, nil, fmt.Errorf("gemini: tool input does not match delta fragments")
 			}
 			call := &FunctionCall{Name: e.activeTool.Name, Args: args}
