@@ -22,3 +22,17 @@ func TestParseRawJSONRejectsInvalidTokens(t *testing.T) {
 		}
 	}
 }
+
+func TestSimpleRawJSONString(t *testing.T) {
+	for _, raw := range []string{`""`, `"abc"`, `"key_123"`} {
+		value, ok := simpleRawJSONString([]byte(raw))
+		if !ok || value != raw[1:len(raw)-1] {
+			t.Fatalf("simpleRawJSONString(%q) = (%q, %v)", raw, value, ok)
+		}
+	}
+	for _, raw := range []string{`"a\nb"`, `"a\u0041"`, `"é"`, "\"a\x00b\""} {
+		if _, ok := simpleRawJSONString([]byte(raw)); ok {
+			t.Fatalf("simpleRawJSONString(%q) unexpectedly accepted", raw)
+		}
+	}
+}

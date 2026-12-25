@@ -358,7 +358,9 @@ func parseRawJSONNode(raw []byte, position *int) (*rawJSONNode, error) {
 				return nil, fmt.Errorf("invalid object key")
 			}
 			var key string
-			if err := json.Unmarshal(raw[keyStart:keyEnd], &key); err != nil {
+			if simple, ok := simpleRawJSONString(raw[keyStart:keyEnd]); ok {
+				key = simple
+			} else if err := json.Unmarshal(raw[keyStart:keyEnd], &key); err != nil {
 				return nil, err
 			}
 			*position = keyEnd
@@ -415,7 +417,9 @@ func parseRawJSONNode(raw []byte, position *int) (*rawJSONNode, error) {
 		if end < 0 {
 			return nil, fmt.Errorf("unterminated string")
 		}
-		if err := json.Unmarshal(raw[*position:end], &node.text); err != nil {
+		if text, ok := simpleRawJSONString(raw[*position:end]); ok {
+			node.text = text
+		} else if err := json.Unmarshal(raw[*position:end], &node.text); err != nil {
 			return nil, err
 		}
 		*position = end
@@ -450,6 +454,19 @@ func scanRawJSONString(raw []byte, start int) int {
 		}
 	}
 	return -1
+}
+
+func simpleRawJSONString(raw []byte) (string, bool) {
+	if len(raw) < 2 || raw[0] != '"' || raw[len(raw)-1] != '"' {
+		return "", false
+	}
+	body := raw[1 : len(raw)-1]
+	for _, b := range body {
+		if b < 0x20 || b >= 0x80 || b == '\\' {
+			return "", false
+		}
+	}
+	return string(body), true
 }
 
 func validRawJSONToken(token []byte) bool {
