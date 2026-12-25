@@ -39,6 +39,71 @@ func (c *responseFastCursor) stringValue() (string, bool) {
 	return string(body), true
 }
 
+// keyValue reads a string token exactly like stringValue and returns the
+// same decoded text, except that a member name the fast cursor compares
+// against is returned as a string literal, so matching it allocates nothing.
+// An escaped key still decodes to its text: "delt\u0061" is the member
+// "delta", exactly as encoding/json reads it.
+func (c *responseFastCursor) keyValue() (string, bool) {
+	skipRawJSONSpace(c.raw, &c.pos)
+	start := c.pos
+	if start >= len(c.raw) || c.raw[start] != '"' {
+		return "", false
+	}
+	end := scanRawJSONString(c.raw, start)
+	if end < 0 {
+		return "", false
+	}
+	body := c.raw[start+1 : end-1]
+	plain := true
+	for _, b := range body {
+		if b < 0x20 || b >= 0x80 || b == '\\' {
+			plain = false
+			break
+		}
+	}
+	if !plain {
+		return c.decodeEscapedString(end)
+	}
+	c.pos = end
+	// switch on the bytes compares against literals without allocating.
+	switch len(body) {
+	case 4:
+		switch string(body) {
+		case "type":
+			return "type", true
+		case "text":
+			return "text", true
+		}
+	case 5:
+		switch string(body) {
+		case "delta":
+			return "delta", true
+		}
+	case 7:
+		switch string(body) {
+		case "item_id":
+			return "item_id", true
+		}
+	case 12:
+		switch string(body) {
+		case "output_index":
+			return "output_index", true
+		}
+	case 13:
+		switch string(body) {
+		case "content_index":
+			return "content_index", true
+		}
+	case 15:
+		switch string(body) {
+		case "sequence_number":
+			return "sequence_number", true
+		}
+	}
+	return string(body), true
+}
+
 func (c *responseFastCursor) decodeEscapedString(end int) (string, bool) {
 	value, ok := ir.JSONStringValue(c.raw[c.pos:end])
 	if !ok {
@@ -109,7 +174,7 @@ func decodeSimpleTextStreamEventRaw(raw []byte) (StreamEvent, bool, error) {
 		return StreamEvent{}, false, nil
 	}
 	for {
-		key, ok := c.stringValue()
+		key, ok := c.keyValue()
 		if !ok || !c.take(':') {
 			return StreamEvent{}, false, nil
 		}
