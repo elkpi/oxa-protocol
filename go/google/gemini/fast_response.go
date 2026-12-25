@@ -1,6 +1,10 @@
 package gemini
 
-import "fmt"
+import (
+	"fmt"
+
+	"github.com/elkpi/oxa-protocol/go/v4/ir"
+)
 
 type geminiFastCursor struct {
 	raw []byte
@@ -28,11 +32,20 @@ func (c *geminiFastCursor) stringValue() (string, bool) {
 	body := c.raw[c.pos+1 : end-1]
 	for _, b := range body {
 		if b < 0x20 || b >= 0x80 || b == '\\' {
-			return "", false
+			return c.decodeEscapedString(end)
 		}
 	}
 	c.pos = end
 	return string(body), true
+}
+
+func (c *geminiFastCursor) decodeEscapedString(end int) (string, bool) {
+	value, ok := ir.JSONStringValue(c.raw[c.pos:end])
+	if !ok {
+		return "", false
+	}
+	c.pos = end
+	return value, true
 }
 
 func (c *geminiFastCursor) int64Value() (int64, bool) {
