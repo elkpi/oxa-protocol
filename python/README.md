@@ -147,4 +147,4 @@ Chat 兼容流输出仍需 `encode_request(..., gemini_compat_output=True)`。�
 
 ## Grounding 网页引用
 
-显式入口 `gemini.decode_response_with_citations(wire, ...)`（及 `decode_response_json_with_citations(raw, ...)`）返回 `(response, citations, losses)`，其中 `citations` 是 `WebCitation` 列表；`responses.encode_response_with_citations(response, citations)` 将其渲染为 `url_citation` 注释。流式解码使用 `StreamDecoder(..., citations=True)`，在终态 `MessageDelta.citations` 上携带引用；`responses.StreamEncoder(..., citations=True)` 报告无法附着的编码缺口 loss。默认入口与 IR JSON 不变；失败范围/索引报 L31–L35。
+显式入口 `gemini.decode_response_with_citations(wire, ...)`（及 `decode_response_json_with_citations(raw, ...)`）返回 `(response, citations, losses)`，其中 `citations` 是 `WebCitation` 列表；`responses.encode_response_with_citations(response, citations)` 与 `chatcompletions.encode_response_with_citations(response, citations)` 分别渲染为扁平 `url_citation` 注释与 `message.annotations[].url_citation` 嵌套注释。流式解码使用 `StreamDecoder(..., citations=True)`，在终态 `MessageDelta.citations` 上携带引用；`responses.StreamEncoder(..., citations=True)` 报告无法附着的编码缺口 loss。默认入口与 IR JSON 不变；失败范围/索引报 L31–L35。

@@ -95,4 +95,4 @@ Anthropic tool input 的数字拼写、空白和键序。
 
 ## Grounding 网页引用
 
-显式入口为 `oxa_gemini::decode_response_with_citations` / `decode_response_json_with_citations` 与 `oxa_responses::encode_response_with_citations`；流式解码通过 `StreamDecoder::with_citations()` 在终态后用 `citations()` 读取伴随引用，Responses 流式编码器通过 `apply_with_citations` / `apply_with_companions` 报告编码缺口 loss。默认入口与 IR JSON 不变。
+显式入口为 `oxa_gemini::decode_response_with_citations` / `decode_response_json_with_citations` 与 `oxa_responses::encode_response_with_citations` / `oxa_chatcompletions::encode_response_with_citations`；流式解码通过 `StreamDecoder::with_citations()` 在终态后用 `citations()` 读取伴随引用，Responses 流式编码器通过 `apply_with_citations` / `apply_with_companions` 报告编码缺口 loss。默认入口与 IR JSON 不变。

@@ -240,7 +240,7 @@ spec/19 N-AUD-5 落地的 Interactions 输入音频锁定集合（五语言已�
 
 Interactions 面的 `image`/`document` 成员语义由 `interactions.nonstream.image-document-null-uri-request-to-ir`（spec/22 N-IX-4：`uri` 为显式 `null` 视为存在，五语言一致丢弃并报损）与 `interactions.nonstream.media-invalid-fields-request-to-ir`（空或非字符串 `uri` 报损、`document` 空或非字符串字段报损）锁定；`image` 的空或非字符串 `data`/`mime_type` 为结构错误，由各语言单测锁定。
 
-Gemini grounding 网页引用是显式入口的非文档 `WebCitation` 伴随数据（spec/01 §4.3），不进入 IR 文档；非流式显式转换由 `grounding-citations` tag 的 Gemini→Responses 与 Gemini→ChatCompletions golden vectors 锁定，流式伴随数据由 `gemini.stream.grounding-web-citations-to-ir` 与 `gemini.stream.grounding-web-citation-losses-to-ir` 的 `expected_citations`/`expected_losses` 字段锁定（IR 事件 JSON 仍不含该字段），共享夹具 `testdata/grounding-citations/cases.json` 在五语言覆盖更多正反例（N-GM-63–66、N-R-25、N-CC-19、N-S-13）。
+Gemini grounding 网页引用是显式入口的非文档 `WebCitation` 伴随数据（spec/01 §4.3），不进入 IR 文档；非流式显式转换由 `grounding-citations` tag 的 Gemini→Responses 与 Gemini→ChatCompletions golden vectors 锁定（含 N-CC-19 的 Chat 显式编码），流式伴随数据由 `gemini.stream.grounding-web-citations-to-ir` 与 `gemini.stream.grounding-web-citation-losses-to-ir` 的 `expected_citations`/`expected_losses` 字段锁定（IR 事件 JSON 仍不含该字段），共享夹具 `testdata/grounding-citations/cases.json` 在五语言覆盖 Gemini 解码与 Responses 编码的更多正反例（N-GM-63–66、N-R-25、N-S-13）。
 
 ## 10. 参考
 

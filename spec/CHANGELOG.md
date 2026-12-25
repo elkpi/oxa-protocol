@@ -15,7 +15,8 @@ precedence between spec, vectors, and schemas is defined in
   assistant `message.content` and written as UTF-16 code-unit offsets. Default
   response encode is unchanged, writes no `annotations`, and keeps the existing
   `TextBlock.Citations` losses. Official Chat Completions streaming carries no
-  `annotations` delta field, so no streaming explicit entry is defined.
+  `annotations` delta field, so no streaming explicit entry is defined. The
+  shared suite is 1132 vectors.
 
 - N-AN-15 recognizes an assistant turn that ends in a server tool result as a
   valid predecessor of a text-only mid-conversation system run. The discriminator

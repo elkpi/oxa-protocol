@@ -1,4 +1,5 @@
 import { OxaError } from "../../error.js";
+import { codePointLength } from "../../ir/citation.js";
 import { derivedUsageTotal } from "../../ir/usage.js";
 import {
   assertSourceMatches,
@@ -30,7 +31,6 @@ import {
   SCHEMA_TARGET_JSON_SCHEMA,
   terminalNotEncodableLoss,
   validateTerminal,
-  validateWebCitation,
   validateWebCitations,
 } from "../../ir/index.js";
 import {
@@ -1195,12 +1195,6 @@ function utf16Offset(text: string, scalarOffset: number): number {
   return units;
 }
 
-function scalarLength(text: string): number {
-  let count = 0;
-  for (const _ of text) count += 1;
-  return count;
-}
-
 function webCitationAnnotations(
   blocks: readonly Block[],
   citations: readonly WebCitation[],
@@ -1212,11 +1206,10 @@ function webCitationAnnotations(
     prefix.push(scalars);
     if (block.type === "text") {
       content += block.text;
-      scalars += scalarLength(block.text);
+      scalars += codePointLength(block.text);
     }
   }
   return citations.map((citation) => {
-    validateWebCitation(citation);
     const base = prefix[citation.blockIndex]!;
     return {
       type: "url_citation",

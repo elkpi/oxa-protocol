@@ -769,7 +769,6 @@ fn web_citation_annotations(
     }
     let mut annotations = Vec::with_capacity(citations.len());
     for citation in citations {
-        oxa_ir::validate_web_citation(citation).map_err(|error| Error::new(error.to_string()))?;
         let block_index = usize::try_from(citation.block_index)
             .map_err(|_| Error::new("chatcompletions: web citation block index is out of range"))?;
         let base = *prefix.get(block_index).ok_or_else(|| {

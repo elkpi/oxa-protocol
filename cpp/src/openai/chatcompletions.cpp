@@ -2031,7 +2031,6 @@ StatusOr<json::Value> cc_web_citation_annotations(
     }
     json::Value annotations = json::Value::array();
     for (const auto& citation : citations) {
-        OXA_RETURN_IF_ERROR(ir::validate_web_citation(citation));
         if (citation.block_index < 0 ||
             static_cast<std::size_t>(citation.block_index) >= prefix.size()) {
             return invalid_argument("chatcompletions: web citation block index is out of range");

@@ -16,7 +16,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   with UTF-16 code-unit offsets into the concatenated assistant `content`.
   Default response encoding still writes no `annotations` and keeps the
   existing `TextBlock.Citations` losses. Official Chat Completions streaming
-  has no `delta.annotations`, so no streaming entry is added.
+  has no `delta.annotations`, so no streaming entry is added. The shared suite
+  is 1132 vectors.
 
 - Anthropic plain-text and content document sources (spec/12 N-AN-16).
   `source.type` `text` maps to `DocumentBlock.text` with `media_type`
@@ -25,7 +26,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   text and image blocks is `content`. Same-face encode restores that shape.
   Chat Completions and Responses still drop these forms as one whole-block
   `unsupported-semantic` loss and do not render `file` or `input_file`.
-  The IR contract stays `0.3.0`. The shared suite is 1131 vectors.
+  The IR contract stays `0.3.0`. The shared suite is 1132 vectors.
 
 ### Changed
 

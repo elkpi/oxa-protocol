@@ -46,8 +46,8 @@ Chat Completions face 通过 `DecodeRequest`/`EncodeRequest`、`DecodeResponse`/
 
 - 日期：2026-12-07
 - 选定方案：Chat Completions 的 `extra_content.google.thought_signature` 映射为 IR tool signature；编码仅在显式 Gemini-compatible 选项下输出，默认行为不变。
- - 规范落点：`spec/10 N-CC-18`、`spec/01 §3.10`。
- - 验证与发布：v3.7.0。
+- 规范落点：`spec/10 N-CC-18`、`spec/01 §3.10`。
+- 验证与发布：v3.7.0。
 
 ### 网页引用显式编码（未发布）
 
@@ -56,4 +56,4 @@ Chat Completions face 通过 `DecodeRequest`/`EncodeRequest`、`DecodeResponse`/
 - 选定方案：新增显式响应编码入口，只消费 `WebCitation` 伴随数据并渲染嵌套 `message.annotations[].url_citation`；默认入口不变，不写 `annotations`，不改变 `TextBlock.Citations` 的损失。偏移按绑定块前的所有 `TextBlock` 字符数平移后，以 UTF-16 code unit 写出（与 N-R-25 一致）；合法伴随数据零额外 loss，非法伴随数据是结构错误。Chat 流式 `delta` 官方无 `annotations` 字段，因此不做流式入口。
 - 放弃方案：让默认 `EncodeResponse` 开始写 `annotations`；把 Chat 的偏移写成 Unicode scalar 或 UTF-8 字节；把 `TextBlock.Citations` 收成成功；为流式伪造 `delta.annotations`。
 - 规范落点：`spec/10 N-CC-19`、`spec/01 §4.3`、`spec/21 §5.1/§9`。
-- 验证与发布：独立 Gemini→ChatCompletions grounding-citations 跨面向量、五语言显式编码正反例单测；待随下一 PR 合并。
+- 验证与发布：独立 Gemini→ChatCompletions grounding-citations 跨面向量、五语言显式编码正反例单测；随 PR #132 合并，待协调发布。
