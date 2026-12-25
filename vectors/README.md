@@ -46,7 +46,8 @@ use in-memory bindings and do not add a persistence format to IR JSON.
 ## Grounding citation companions
 
 Cross vectors tagged `grounding-citations` run the explicit Gemini citation
-response decode into the explicit Responses citation encoder, combining the
+response decode into the explicit target citation encoder (Responses or Chat
+Completions), combining the
 decode and encode losses. Stream `to-ir` vectors tagged `grounding-citations`
 run the explicit Gemini streaming decoder with citations enabled and declare
 `expected_citations`, an ordered array of `WebCitation` records

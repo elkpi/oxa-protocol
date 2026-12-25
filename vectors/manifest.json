@@ -4966,6 +4966,19 @@
       "sha256": "bc1221097dce7754ea13a100ac64e659a35160a99ae2370b8eeb6dcbbff05ab0"
     },
     {
+      "name": "cross.nonstream.gemini-to-chatcompletions-grounding-web-citation-response",
+      "file": "cross/nonstream/gemini-to-chatcompletions-grounding-web-citation-response.json",
+      "tags": [
+        "response",
+        "cross",
+        "grounding-citations",
+        "unicode",
+        "n-gm-64",
+        "n-cc-19"
+      ],
+      "sha256": "6fa7d95cec79561e64dea19c8f12a5df49f09db237b325cb4fa0faf9f31c8f81"
+    },
+    {
       "name": "cross.nonstream.gemini-to-chatcompletions-signed-text-response",
       "file": "cross/nonstream/gemini-to-chatcompletions-signed-text-response.json",
       "tags": [
