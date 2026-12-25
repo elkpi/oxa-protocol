@@ -108,9 +108,6 @@ type rawRequestShadow struct {
 }
 
 func DecodeRequestJSON(raw []byte, opts ...Option) (*ir.Request, []ir.Loss, error) {
-	if err := ir.RejectDuplicateObjectKeys(raw); err != nil {
-		return nil, nil, err
-	}
 	root, err := parseRawJSON(raw)
 	if err != nil {
 		return nil, nil, fmt.Errorf("anthropic: request JSON: %w", err)
@@ -159,9 +156,6 @@ func DecodeRequestJSON(raw []byte, opts ...Option) (*ir.Request, []ir.Loss, erro
 }
 
 func DecodeResponseJSON(raw []byte, opts ...Option) (*ir.Response, []ir.Loss, error) {
-	if err := ir.RejectDuplicateObjectKeys(raw); err != nil {
-		return nil, nil, err
-	}
 	root, err := parseRawJSON(raw)
 	if err != nil {
 		return nil, nil, fmt.Errorf("anthropic: response JSON: %w", err)
@@ -179,9 +173,6 @@ func DecodeResponseJSON(raw []byte, opts ...Option) (*ir.Response, []ir.Loss, er
 }
 
 func (d *StreamDecoder) FeedJSON(raw []byte) ([]ir.Event, error) {
-	if err := ir.RejectDuplicateObjectKeys(raw); err != nil {
-		return nil, err
-	}
 	root, err := parseRawJSON(raw)
 	if err != nil {
 		return nil, fmt.Errorf("anthropic: stream event JSON: %w", err)
@@ -322,9 +313,15 @@ func rawJSONFieldValue(node *rawJSONNode, name string) *rawJSONNode {
 	return nil
 }
 
+type rawJSONDuplicate struct {
+	found bool
+	key   string
+}
+
 func parseRawJSON(raw []byte) (*rawJSONNode, error) {
 	position := 0
-	node, err := parseRawJSONNode(raw, &position)
+	var duplicate rawJSONDuplicate
+	node, err := parseRawJSONNode(raw, &position, &duplicate)
 	if err != nil {
 		return nil, fmt.Errorf("malformed JSON")
 	}
@@ -332,10 +329,13 @@ func parseRawJSON(raw []byte) (*rawJSONNode, error) {
 	if position != len(raw) {
 		return nil, fmt.Errorf("malformed JSON")
 	}
+	if duplicate.found {
+		return nil, fmt.Errorf("duplicate object key %q", duplicate.key)
+	}
 	return node, nil
 }
 
-func parseRawJSONNode(raw []byte, position *int) (*rawJSONNode, error) {
+func parseRawJSONNode(raw []byte, position *int, duplicate *rawJSONDuplicate) (*rawJSONNode, error) {
 	skipRawJSONSpace(raw, position)
 	if *position >= len(raw) {
 		return nil, fmt.Errorf("unexpected end of JSON")
@@ -350,6 +350,7 @@ func parseRawJSONNode(raw []byte, position *int) (*rawJSONNode, error) {
 			node.end = *position
 			return node, nil
 		}
+		var seen map[string]struct{}
 		for {
 			skipRawJSONSpace(raw, position)
 			keyStart := *position
@@ -369,7 +370,35 @@ func parseRawJSONNode(raw []byte, position *int) (*rawJSONNode, error) {
 				return nil, fmt.Errorf("missing object colon")
 			}
 			(*position)++
-			value, err := parseRawJSONNode(raw, position)
+			duplicateSeen := false
+			if seen != nil {
+				if _, exists := seen[key]; exists {
+					duplicateSeen = true
+				} else {
+					seen[key] = struct{}{}
+				}
+			} else {
+				for _, previous := range node.fields {
+					if previous.name == key {
+						duplicateSeen = true
+						break
+					}
+				}
+				if len(node.fields) >= 8 {
+					seen = make(map[string]struct{}, len(node.fields)+2)
+					for _, previous := range node.fields {
+						seen[previous.name] = struct{}{}
+					}
+					if !duplicateSeen {
+						seen[key] = struct{}{}
+					}
+				}
+			}
+			if duplicateSeen && !duplicate.found {
+				duplicate.found = true
+				duplicate.key = key
+			}
+			value, err := parseRawJSONNode(raw, position, duplicate)
 			if err != nil {
 				return nil, err
 			}
@@ -395,7 +424,7 @@ func parseRawJSONNode(raw []byte, position *int) (*rawJSONNode, error) {
 			return node, nil
 		}
 		for {
-			item, err := parseRawJSONNode(raw, position)
+			item, err := parseRawJSONNode(raw, position, duplicate)
 			if err != nil {
 				return nil, err
 			}
