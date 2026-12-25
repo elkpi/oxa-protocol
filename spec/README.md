@@ -74,7 +74,7 @@ The version series are tied to the implementation roadmap:
 | 4.1.0 | Codex metadata inspector |
 | 4.1.1 | Codex metadata field catalog |
 | 4.3.0 | Gemini grounding web-citation companions and strict-schema host validation |
-| 4.4.0 | Anthropic plain-text and content document sources on `DocumentBlock` |
+| 4.4.0 | Anthropic document sources, Chat Completions explicit web citations, and text-only system placement after server tool results |
 
 The authoritative release-by-release scope is recorded in
 [CHANGELOG.md](CHANGELOG.md); this table lists only framing milestones.

@@ -1,11 +1,11 @@
 # oxa Rust implementation
 
-The Rust workspace targets **4.3.0**. Rust emits IR documents
+The Rust workspace targets **4.4.0**. Rust emits IR documents
 with `specVersion: 0.3.0` and accepts `0.1.0`, `0.2.0`, and `0.3.0`; implementation
 and IR contract versions are independent version axes.
 
 It conforms to the **same shared `vectors/` golden set** as every other
-oxa implementation — Rust gets no vector set of its own, and CI runs all 1121
+oxa implementation — Rust gets no vector set of its own, and CI runs all 1132
 shared vectors against it, including structured outputs, Custom Tools, Apply Patch,
 native request options, Responses reasoning-summary fidelity, and Anthropic native tool declarations.
 
@@ -58,6 +58,17 @@ can still build and test outside the monorepo.
 - [x] `oxa-sse` — byte-level SSE frame adapter (spec/20 §6)
 - [x] streaming text (M6), tool-argument aggregation (M7), and reasoning blocks
       with signatures (M9) across all three faces
+
+## 4.4.0 迁移说明
+
+Spec 4.4.0 为公开类型增加可选字段和新入口：
+
+- `oxa_ir::Block::Document` 增加 `text`、`content_text`、`content`；下游构造或
+  穷尽匹配该变体时需要补字段或 `..`。
+- `oxa_chatcompletions::Message` 增加 `annotations`；wire 结构体字面量需列出该字段
+  或以 `..Default::default()` 结束。
+- `oxa_chatcompletions` 导出 `encode_response_with_citations`；默认入口和 IR JSON
+  保持不变。
 
 ## 4.3.0 迁移说明
 

@@ -5,7 +5,7 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [v4.4.0] - 2026-12-25
 
 ### Added
 
@@ -27,6 +27,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Chat Completions and Responses still drop these forms as one whole-block
   `unsupported-semantic` loss and do not render `file` or `input_file`.
   The IR contract stays `0.3.0`. The shared suite is 1132 vectors.
+
+- Rust migration (4.4.0): `oxa_ir::Block::Document` gains `text`,
+  `content_text`, and `content`; downstream struct literals and exhaustive
+  matches need the new fields or `..`. `oxa_chatcompletions::Message` gains
+  `annotations`; downstream struct literals need it or `..Default::default()`.
+  `oxa_chatcompletions` exports `encode_response_with_citations`.
 
 ### Changed
 
