@@ -39,6 +39,79 @@ func (c *geminiFastCursor) stringValue() (string, bool) {
 	return string(body), true
 }
 
+// keyValue reads a string token exactly like stringValue and returns the
+// same decoded text, except that a member name the fast cursor compares
+// against is returned as a string literal, so matching it allocates nothing.
+// An escaped key still decodes to its text: "rol\u0065" is the member
+// "role", exactly as encoding/json reads it.
+func (c *geminiFastCursor) keyValue() (string, bool) {
+	c.pos = geminiJSONSpace(c.raw, c.pos)
+	start := c.pos
+	if start >= len(c.raw) || c.raw[start] != '"' {
+		return "", false
+	}
+	end, ok := geminiJSONStringEnd(c.raw, start)
+	if !ok {
+		return "", false
+	}
+	body := c.raw[start+1 : end-1]
+	plain := true
+	for _, b := range body {
+		if b < 0x20 || b >= 0x80 || b == '\\' {
+			plain = false
+			break
+		}
+	}
+	if !plain {
+		return c.decodeEscapedString(end)
+	}
+	c.pos = end
+	if known, ok := knownFastKey(body); ok {
+		return known, true
+	}
+	return string(body), true
+}
+
+// knownFastKey returns the member name of body when it is one the fast
+// cursor compares against, so matching a key does not allocate.
+func knownFastKey(body []byte) (string, bool) {
+	switch len(body) {
+	case 4:
+		if string(body) == "text" {
+			return "text", true
+		}
+		if string(body) == "role" {
+			return "role", true
+		}
+	case 5:
+		if string(body) == "index" {
+			return "index", true
+		}
+		if string(body) == "parts" {
+			return "parts", true
+		}
+	case 7:
+		if string(body) == "content" {
+			return "content", true
+		}
+	case 10:
+		if string(body) == "candidates" {
+			return "candidates", true
+		}
+		if string(body) == "responseId" {
+			return "responseId", true
+		}
+	case 12:
+		if string(body) == "finishReason" {
+			return "finishReason", true
+		}
+		if string(body) == "modelVersion" {
+			return "modelVersion", true
+		}
+	}
+	return "", false
+}
+
 func (c *geminiFastCursor) decodeEscapedString(end int) (string, bool) {
 	value, ok := ir.JSONStringValue(c.raw[c.pos:end])
 	if !ok {
@@ -110,7 +183,7 @@ func decodeSimpleGeminiResponse(raw []byte) (Response, bool, error) {
 		return Response{}, false, nil
 	}
 	for {
-		key, ok := c.stringValue()
+		key, ok := c.keyValue()
 		if !ok || !c.take(':') {
 			return Response{}, false, nil
 		}
@@ -203,7 +276,7 @@ func decodeSimpleGeminiCandidate(c *geminiFastCursor) (Candidate, bool, error) {
 	var candidate Candidate
 	var seen uint8
 	for {
-		key, ok := c.stringValue()
+		key, ok := c.keyValue()
 		if !ok || !c.take(':') {
 			return Candidate{}, false, nil
 		}
@@ -268,7 +341,7 @@ func decodeSimpleGeminiContent(c *geminiFastCursor) (Content, bool, error) {
 	var content Content
 	var seen uint8
 	for {
-		key, ok := c.stringValue()
+		key, ok := c.keyValue()
 		if !ok || !c.take(':') {
 			return Content{}, false, nil
 		}
@@ -358,7 +431,7 @@ func decodeSimpleGeminiPart(c *geminiFastCursor) (Part, bool, error) {
 	}
 	var part Part
 	for {
-		key, ok := c.stringValue()
+		key, ok := c.keyValue()
 		if !ok || !c.take(':') {
 			return Part{}, false, nil
 		}
