@@ -6,6 +6,7 @@
 package chatcompletions
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"strings"
@@ -651,13 +652,26 @@ type ToolCallDelta struct {
 type toolCallDeltaPlain ToolCallDelta
 
 func (c *ToolCallDelta) UnmarshalJSON(data []byte) error {
-	if strings.TrimSpace(string(data)) == "null" {
+	trimmed := bytes.TrimSpace(data)
+	if bytes.Equal(trimmed, []byte("null")) {
 		// encoding/json treats null as a no-op on a struct; keep that.
 		return nil
 	}
-	var fields map[string]json.RawMessage
-	if err := json.Unmarshal(data, &fields); err != nil {
-		return err
+	var extraContent json.RawMessage
+	hasExtraContent := false
+	if len(trimmed) == 0 || trimmed[0] != '{' {
+		var fields map[string]json.RawMessage
+		return json.Unmarshal(data, &fields)
+	}
+	if bytes.Contains(trimmed, []byte(`"extra_content"`)) || bytes.Contains(trimmed, []byte(`\`)) {
+		var fields map[string]json.RawMessage
+		if err := json.Unmarshal(data, &fields); err != nil {
+			return err
+		}
+		if raw, ok := fields["extra_content"]; ok {
+			extraContent = raw
+			hasExtraContent = true
+		}
 	}
 	// Decode into a deep copy of the receiver: encoding/json then produces its
 	// usual reused-value merge (document order, case-insensitive members,
@@ -700,8 +714,8 @@ func (c *ToolCallDelta) UnmarshalJSON(data []byte) error {
 	// the plain decode also binds case-variant siblings, so clear them. A
 	// present `null` value stays present so the decoder reports it malformed.
 	next.ExtraContent = nil
-	if raw, ok := fields["extra_content"]; ok {
-		next.ExtraContent = &raw
+	if hasExtraContent {
+		next.ExtraContent = &extraContent
 	}
 	*c = next
 	return nil
