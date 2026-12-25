@@ -2,6 +2,7 @@ package responses
 
 import (
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 
@@ -1030,6 +1031,37 @@ func TestDecodeAdditionalToolsUnknownFieldsAudited(t *testing.T) {
 	for i, w := range want {
 		if losses[i].Path != w.path || losses[i].Field != w.field || losses[i].Reason != ir.LossUnmappedField {
 			t.Fatalf("losses[%d] = %#v, want %+v", i, losses[i], w)
+		}
+	}
+}
+
+// TestRequestUnmarshalTypeErrorNamesField pins the encoding/json type-error
+// text for members that Request.UnmarshalJSON decodes through an intermediate
+// value: the message must still name the offending member.
+func TestRequestUnmarshalTypeErrorNamesField(t *testing.T) {
+	for _, tc := range []struct{ raw, wantField, wantType string }{
+		{`{"model":"m","input":"x","parallel_tool_calls":"true"}`, "parallel_tool_calls", "bool"},
+		{`{"model":"m","input":"x","parallel_tool_calls":1}`, "parallel_tool_calls", "bool"},
+		{`{"model":"m","input":"x","parallel_tool_calls":{}}`, "parallel_tool_calls", "bool"},
+		{`{"model":"m","input":"x","prompt_cache_key":5}`, "prompt_cache_key", "string"},
+		{`{"model":"m","input":"x","prompt_cache_key":[]}`, "prompt_cache_key", "string"},
+	} {
+		var wire Request
+		err := wire.UnmarshalJSON([]byte(tc.raw))
+		if err == nil {
+			t.Errorf("Request.UnmarshalJSON(%s) succeeded, want type error", tc.raw)
+			continue
+		}
+		var typeErr *json.UnmarshalTypeError
+		if !errors.As(err, &typeErr) {
+			t.Errorf("Request.UnmarshalJSON(%s) error = %T %v, want *json.UnmarshalTypeError", tc.raw, err, err)
+			continue
+		}
+		if !strings.Contains(err.Error(), tc.wantField) || typeErr.Field != tc.wantField {
+			t.Errorf("Request.UnmarshalJSON(%s) error = %q (Field %q), want it to name %q", tc.raw, err, typeErr.Field, tc.wantField)
+		}
+		if typeErr.Type.String() != tc.wantType {
+			t.Errorf("Request.UnmarshalJSON(%s) error type = %s, want %s", tc.raw, typeErr.Type, tc.wantType)
 		}
 	}
 }
