@@ -14,9 +14,9 @@ func TestDecodeSimpleGeminiResponseMatchesUnmarshal(t *testing.T) {
 		`{"candidates":[{"index":-2,"content":{"parts":[]}}]}`,
 	}
 	for _, raw := range valid {
-		got, ok := decodeSimpleGeminiResponse([]byte(raw))
-		if !ok {
-			t.Fatalf("decodeSimpleGeminiResponse(%s) fell back", raw)
+		got, ok, err := decodeSimpleGeminiResponse([]byte(raw))
+		if err != nil || !ok {
+			t.Fatalf("decodeSimpleGeminiResponse(%s) = ok=%v err=%v", raw, ok, err)
 		}
 		var want Response
 		if err := json.Unmarshal([]byte(raw), &want); err != nil {
@@ -37,9 +37,12 @@ func TestDecodeSimpleGeminiResponseMatchesUnmarshal(t *testing.T) {
 		`{"responseId":"r","candidates":[{"index":1.0,"content":{"parts":[]}}]}`,
 		`{`,
 	}
+	if _, _, err := decodeSimpleGeminiResponse([]byte(`{"responseId":"a","responseId":"b","candidates":[]}`)); err == nil {
+		t.Fatalf("duplicate response key was not rejected")
+	}
 	for _, raw := range fallback {
-		if _, ok := decodeSimpleGeminiResponse([]byte(raw)); ok {
-			t.Fatalf("decodeSimpleGeminiResponse(%s) unexpectedly took fast path", raw)
+		if _, ok, err := decodeSimpleGeminiResponse([]byte(raw)); ok || err != nil {
+			t.Fatalf("decodeSimpleGeminiResponse(%s) = ok=%v err=%v, want fallback", raw, ok, err)
 		}
 	}
 }
