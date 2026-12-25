@@ -194,9 +194,6 @@ func DecodeResponseJSONWithTerminal(raw []byte, opts ...Option) (*ir.Response, *
 }
 
 func (d *StreamDecoder) FeedJSON(raw []byte) ([]ir.Event, error) {
-	if err := ir.RejectDuplicateObjectKeys(raw); err != nil {
-		return nil, err
-	}
 	root, err := parseRawJSON(raw)
 	if err != nil {
 		return nil, fmt.Errorf("responses: stream event JSON: %w", err)
