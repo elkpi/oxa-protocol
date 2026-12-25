@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"github.com/elkpi/oxa-protocol/go/v4/ir"
 )
@@ -33,10 +34,19 @@ type rawJSONSchema struct {
 	// standard names the members that are standard for this position but that
 	// the IR does not model; they report unmapped-standard-field (spec/02
 	// s4.1).
-	standard   map[string]bool
-	variant    func(*rawJSONNode) *rawJSONSchema
-	variants   sync.Map
-	variantKey func(*rawJSONNode) rawJSONVariantKey
+	standard        map[string]bool
+	variant         func(*rawJSONNode) *rawJSONSchema
+	variants        sync.Map
+	variantKey      func(*rawJSONNode) rawJSONVariantKey
+	variantConstant bool
+	variantOnce     sync.Once
+	variantResolved *rawJSONSchema
+	variantCache    atomic.Pointer[rawJSONVariantEntry]
+}
+
+type rawJSONVariantEntry struct {
+	key    rawJSONVariantKey
+	schema *rawJSONSchema
 }
 
 // markStandardResponseMembers marks names as standard unmapped response
@@ -92,6 +102,10 @@ func (s *rawJSONSchema) selectVariant(node *rawJSONNode) *rawJSONSchema {
 	if s.variant == nil {
 		return s
 	}
+	if s.variantConstant {
+		s.variantOnce.Do(func() { s.variantResolved = s.variant(nil) })
+		return s.variantResolved
+	}
 	if node == nil {
 		return s.variant(node)
 	}
@@ -101,16 +115,24 @@ func (s *rawJSONSchema) selectVariant(node *rawJSONNode) *rawJSONSchema {
 	} else {
 		key = defaultRawJSONVariantKey(node)
 	}
+	if entry := s.variantCache.Load(); entry != nil && entry.key == key {
+		return entry.schema
+	}
 	if cached, ok := s.variants.Load(key); ok {
-		return cached.(*rawJSONSchema)
+		resolved := cached.(*rawJSONSchema)
+		s.variantCache.Store(&rawJSONVariantEntry{key: key, schema: resolved})
+		return resolved
 	}
 	rawSchemaBuildMu.Lock()
 	defer rawSchemaBuildMu.Unlock()
 	if cached, ok := s.variants.Load(key); ok {
-		return cached.(*rawJSONSchema)
+		resolved := cached.(*rawJSONSchema)
+		s.variantCache.Store(&rawJSONVariantEntry{key: key, schema: resolved})
+		return resolved
 	}
 	resolved := s.variant(node)
 	s.variants.Store(key, resolved)
+	s.variantCache.Store(&rawJSONVariantEntry{key: key, schema: resolved})
 	return resolved
 }
 
@@ -921,7 +943,7 @@ func schemaForRawTypeSeen(t reflect.Type, seen map[reflect.Type]*rawJSONSchema) 
 		}
 		return schema
 	case reflect.TypeOf(Message{}):
-		schema := &rawJSONSchema{}
+		schema := &rawJSONSchema{variantConstant: true}
 		seen[t] = schema
 		schema.variant = func(node *rawJSONNode) *rawJSONSchema {
 			return rawObjectSchema(t,
@@ -990,7 +1012,7 @@ func schemaForRawTypeSeen(t reflect.Type, seen map[reflect.Type]*rawJSONSchema) 
 		}
 		return schema
 	case reflect.TypeOf(Choice{}):
-		schema := &rawJSONSchema{}
+		schema := &rawJSONSchema{variantConstant: true}
 		seen[t] = schema
 		schema.variant = func(node *rawJSONNode) *rawJSONSchema {
 			return markStandardResponseMembers(
@@ -1000,7 +1022,7 @@ func schemaForRawTypeSeen(t reflect.Type, seen map[reflect.Type]*rawJSONSchema) 
 		}
 		return schema
 	case reflect.TypeOf(ChoiceDelta{}):
-		schema := &rawJSONSchema{}
+		schema := &rawJSONSchema{variantConstant: true}
 		seen[t] = schema
 		schema.variant = func(node *rawJSONNode) *rawJSONSchema {
 			return markStandardResponseMembers(

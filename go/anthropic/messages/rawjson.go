@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"github.com/elkpi/oxa-protocol/go/v4/ir"
 )
@@ -28,11 +29,20 @@ type rawJSONNode struct {
 }
 
 type rawJSONSchema struct {
-	fields   map[string]*rawJSONSchema
-	items    *rawJSONSchema
-	variant  func(*rawJSONNode) *rawJSONSchema
-	variants sync.Map
-	opaque   bool
+	fields          map[string]*rawJSONSchema
+	items           *rawJSONSchema
+	variant         func(*rawJSONNode) *rawJSONSchema
+	variants        sync.Map
+	variantConstant bool
+	variantOnce     sync.Once
+	variantResolved *rawJSONSchema
+	variantCache    atomic.Pointer[rawJSONVariantEntry]
+	opaque          bool
+}
+
+type rawJSONVariantEntry struct {
+	key    rawJSONVariantKey
+	schema *rawJSONSchema
 }
 
 type rawJSONVariantKey struct {
@@ -51,21 +61,33 @@ func (s *rawJSONSchema) selectVariant(node *rawJSONNode) *rawJSONSchema {
 	if s.variant == nil {
 		return s
 	}
+	if s.variantConstant {
+		s.variantOnce.Do(func() { s.variantResolved = s.variant(nil) })
+		return s.variantResolved
+	}
 	if node == nil {
 		return s.variant(node)
 	}
 	typeName, _ := rawJSONStringField(node, "type")
 	key := rawJSONVariantKey{kind: node.kind, typeName: typeName}
+	if entry := s.variantCache.Load(); entry != nil && entry.key == key {
+		return entry.schema
+	}
 	if cached, ok := s.variants.Load(key); ok {
-		return cached.(*rawJSONSchema)
+		resolved := cached.(*rawJSONSchema)
+		s.variantCache.Store(&rawJSONVariantEntry{key: key, schema: resolved})
+		return resolved
 	}
 	rawSchemaBuildMu.Lock()
 	defer rawSchemaBuildMu.Unlock()
 	if cached, ok := s.variants.Load(key); ok {
-		return cached.(*rawJSONSchema)
+		resolved := cached.(*rawJSONSchema)
+		s.variantCache.Store(&rawJSONVariantEntry{key: key, schema: resolved})
+		return resolved
 	}
 	resolved := s.variant(node)
 	s.variants.Store(key, resolved)
+	s.variantCache.Store(&rawJSONVariantEntry{key: key, schema: resolved})
 	return resolved
 }
 
@@ -925,7 +947,7 @@ func schemaForRawTypeSeen(t reflect.Type, seen map[reflect.Type]*rawJSONSchema) 
 	case reflect.TypeOf(ContextManagementWire{}):
 		return rawObjectSchema(t, []string{"edits"}, nil, seen)
 	case reflect.TypeOf(Message{}):
-		schema := &rawJSONSchema{}
+		schema := &rawJSONSchema{variantConstant: true}
 		seen[t] = schema
 		schema.variant = func(node *rawJSONNode) *rawJSONSchema {
 			return rawObjectSchema(t, []string{"role", "content", "clear_at", "output_config"},
@@ -943,7 +965,7 @@ func schemaForRawTypeSeen(t reflect.Type, seen map[reflect.Type]*rawJSONSchema) 
 	case reflect.TypeOf(UsageWire{}):
 		return rawObjectSchema(t, []string{"input_tokens", "output_tokens", "cache_creation_input_tokens", "cache_read_input_tokens"}, nil, seen)
 	case reflect.TypeOf(Response{}):
-		schema := &rawJSONSchema{}
+		schema := &rawJSONSchema{variantConstant: true}
 		seen[t] = schema
 		schema.variant = func(node *rawJSONNode) *rawJSONSchema {
 			return rawObjectSchema(t, []string{"id", "type", "role", "model", "content", "stop_reason", "stop_sequence", "stop_details", "usage"},
