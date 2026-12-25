@@ -122,7 +122,7 @@ func DecodeRequestJSON(raw []byte, opts ...Option) (*ir.Request, []ir.Loss, erro
 	schema := schemaForRawType(reflect.TypeOf(Request{}))
 	cleanJSON, format := filterKnownJSONForFormat(raw, root, schema, []string{"response_format"})
 	var wire Request
-	if err := json.Unmarshal(cleanJSON, &wire); err != nil {
+	if err := wire.UnmarshalJSON(cleanJSON); err != nil {
 		return nil, nil, fmt.Errorf("chatcompletions: request JSON: %w", err)
 	}
 	if len(format) > 0 && string(format) != "null" {
