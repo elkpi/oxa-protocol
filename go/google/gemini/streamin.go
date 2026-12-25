@@ -213,13 +213,15 @@ func (d *StreamDecoder) FeedJSON(raw []byte) ([]ir.Event, error) {
 	if err := ir.RejectDuplicateObjectKeys(raw); err != nil {
 		return nil, err
 	}
-	masked, err := maskExtraCandidates(raw)
-	if err != nil {
-		return nil, fmt.Errorf("gemini: chunk: %w", err)
-	}
-	var chunk Response
-	if err := chunk.UnmarshalJSON(masked); err != nil {
-		return nil, fmt.Errorf("gemini: chunk: %w", err)
+	chunk, simple := decodeSimpleGeminiResponse(raw)
+	if !simple {
+		masked, err := maskExtraCandidates(raw)
+		if err != nil {
+			return nil, fmt.Errorf("gemini: chunk: %w", err)
+		}
+		if err := chunk.UnmarshalJSON(masked); err != nil {
+			return nil, fmt.Errorf("gemini: chunk: %w", err)
+		}
 	}
 	before := len(d.losses)
 	events, err := d.Feed(&chunk)
