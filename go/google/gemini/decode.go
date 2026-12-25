@@ -245,6 +245,13 @@ func decodeResponse(wire *Response, o *options, withCitations bool) (*ir.Respons
 // must not fail the retained one. The original raw bytes still drive loss
 // ordering and extra-field reporting.
 func maskExtraCandidates(raw []byte) ([]byte, error) {
+	if masked, ok := maskExtraCandidatesFast(raw); ok {
+		return masked, nil
+	}
+	return maskExtraCandidatesLegacy(raw)
+}
+
+func maskExtraCandidatesLegacy(raw []byte) ([]byte, error) {
 	decoder := json.NewDecoder(bytes.NewReader(raw))
 	token, err := decoder.Token()
 	if err != nil {

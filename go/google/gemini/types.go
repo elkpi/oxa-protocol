@@ -190,36 +190,6 @@ type UsageMetadata struct {
 	Extra                   map[string]json.RawMessage `json:"-"`
 }
 
-func unknownKeys(raw map[string]json.RawMessage, known ...string) map[string]json.RawMessage {
-	if len(raw) == 0 {
-		return nil
-	}
-	knownSet := make(map[string]struct{}, len(known))
-	for _, k := range known {
-		knownSet[k] = struct{}{}
-	}
-	var out map[string]json.RawMessage
-	for k, v := range raw {
-		if _, ok := knownSet[k]; ok {
-			continue
-		}
-		if out == nil {
-			out = map[string]json.RawMessage{}
-		}
-		out[k] = v
-	}
-	return out
-}
-
-func captureExtra(data []byte, extra *map[string]json.RawMessage, known ...string) error {
-	var raw map[string]json.RawMessage
-	if err := json.Unmarshal(data, &raw); err != nil || raw == nil {
-		return fmt.Errorf("gemini: value must be a JSON object")
-	}
-	*extra = unknownKeys(raw, known...)
-	return nil
-}
-
 func (r *Request) UnmarshalJSON(data []byte) error {
 	type plain Request
 	var v plain
