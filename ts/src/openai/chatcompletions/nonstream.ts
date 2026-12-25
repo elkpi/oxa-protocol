@@ -1,5 +1,4 @@
 import { OxaError } from "../../error.js";
-import { codePointLength } from "../../ir/citation.js";
 import { derivedUsageTotal } from "../../ir/usage.js";
 import {
   assertSourceMatches,
@@ -1184,47 +1183,65 @@ export function encodeResponseWithCitations(
   return encodeResponseInternal(response, citations, options);
 }
 
-function utf16Offset(text: string, scalarOffset: number): number {
-  let index = 0;
-  let units = 0;
-  for (const character of text) {
-    if (index === scalarOffset) return units;
-    units += character.codePointAt(0)! > 0xffff ? 2 : 1;
-    index += 1;
-  }
-  return units;
+interface WebCitationOffsetRequest {
+  readonly annotation: number;
+  readonly end: boolean;
+  readonly scalar: number;
 }
 
 function webCitationAnnotations(
   blocks: readonly Block[],
   citations: readonly WebCitation[],
 ): JsonValue[] {
-  const prefix: number[] = [];
-  let content = "";
-  let scalars = 0;
-  for (const block of blocks) {
-    prefix.push(scalars);
-    if (block.type === "text") {
-      content += block.text;
-      scalars += codePointLength(block.text);
+  const starts = new Array<number>(citations.length);
+  const ends = new Array<number>(citations.length);
+  const groups = new Map<number, WebCitationOffsetRequest[]>();
+  citations.forEach((citation, annotation) => {
+    let requests = groups.get(citation.blockIndex);
+    if (requests === undefined) {
+      requests = [];
+      groups.set(citation.blockIndex, requests);
     }
-  }
-  return citations.map((citation) => {
-    const base = prefix[citation.blockIndex]!;
-    return {
-      type: "url_citation",
-      url_citation: {
-        start_index: integer(
-          BigInt(utf16Offset(content, base + citation.startIndex)),
-        ),
-        end_index: integer(
-          BigInt(utf16Offset(content, base + citation.endIndex)),
-        ),
-        title: citation.title,
-        url: citation.url,
-      },
-    };
+    requests.push(
+      { annotation, end: false, scalar: citation.startIndex },
+      { annotation, end: true, scalar: citation.endIndex },
+    );
   });
+  for (const requests of groups.values())
+    requests.sort((a, b) => a.scalar - b.scalar);
+  let base = 0;
+  blocks.forEach((block, blockIndex) => {
+    if (block.type !== "text") return;
+    const requests = groups.get(blockIndex);
+    let next = 0;
+    let scalar = 0;
+    let localUnits = 0;
+    const resolve = () => {
+      if (requests === undefined) return;
+      while (next < requests.length && requests[next]!.scalar === scalar) {
+        const request = requests[next]!;
+        if (request.end) ends[request.annotation] = base + localUnits;
+        else starts[request.annotation] = base + localUnits;
+        next += 1;
+      }
+    };
+    for (const character of block.text) {
+      resolve();
+      localUnits += character.codePointAt(0)! > 0xffff ? 2 : 1;
+      scalar += 1;
+    }
+    resolve();
+    base += localUnits;
+  });
+  return citations.map((citation, annotation) => ({
+    type: "url_citation",
+    url_citation: {
+      start_index: integer(BigInt(starts[annotation]!)),
+      end_index: integer(BigInt(ends[annotation]!)),
+      title: citation.title,
+      url: citation.url,
+    },
+  }));
 }
 
 function encodeResponseInternal(

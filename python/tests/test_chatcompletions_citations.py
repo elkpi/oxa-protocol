@@ -133,6 +133,12 @@ class ChatCompletionsCitationsTest(unittest.TestCase):
             "block out of range": [
                 WebCitation(3, "https://example.test/a", "A", 0, 1),
             ],
+            "negative block": [
+                WebCitation(-1, "https://example.test/a", "A", 0, 1),
+            ],
+            "negative start": [
+                WebCitation(0, "https://example.test/a", "A", -1, 1),
+            ],
             "out of bounds": [
                 WebCitation(0, "https://example.test/a", "A", 0, 3),
             ],

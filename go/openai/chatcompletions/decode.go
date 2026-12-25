@@ -460,6 +460,11 @@ func DecodeResponse(wire *Response, opts ...Option) (*ir.Response, []ir.Loss, er
 			"legacy Chat Completions function_call has no IR equivalent",
 		))
 	}
+	if choice.Message.Annotations != nil {
+		losses = append(losses, loss(
+			"choices[0].message.annotations", "annotations", ir.LossUnmappedField, "",
+		))
+	}
 	stop, finishLoss, err := decodeFinishReason(choice.FinishReason)
 	if err != nil {
 		return nil, nil, err

@@ -243,13 +243,17 @@ int main() {
                     const auto* first = items[0].find("url_citation");
                     const auto* second = items[1].find("url_citation");
                     CHECK(first != nullptr && second != nullptr);
+                    CHECK(items[0].find("type")->as_string() == "url_citation");
+                    CHECK(items[1].find("type")->as_string() == "url_citation");
                     if (first != nullptr && second != nullptr) {
                         CHECK(first->find("start_index")->as_int() == 3);
                         CHECK(first->find("end_index")->as_int() == 4);
                         CHECK(first->find("title")->as_string().empty());
+                        CHECK(first->find("url")->as_string() == "https://example.test/b");
                         CHECK(second->find("start_index")->as_int() == 1);
                         CHECK(second->find("end_index")->as_int() == 3);
                         CHECK(second->find("title")->as_string() == "A");
+                        CHECK(second->find("url")->as_string() == "https://example.test/a");
                     }
                 }
             }
@@ -274,6 +278,26 @@ int main() {
             {0, "https://example.test/a", "A", 0, 3},
         };
         CHECK(!oxa::openai::chatcompletions::encode_response_with_citations(response, out_of_bounds).ok());
+        const std::vector<oxa::ir::WebCitation> block_out_of_range{
+            {3, "https://example.test/a", "A", 0, 1},
+        };
+        CHECK(!oxa::openai::chatcompletions::encode_response_with_citations(response, block_out_of_range).ok());
+        const std::vector<oxa::ir::WebCitation> negative_block{
+            {-1, "https://example.test/a", "A", 0, 1},
+        };
+        CHECK(!oxa::openai::chatcompletions::encode_response_with_citations(response, negative_block).ok());
+        const std::vector<oxa::ir::WebCitation> negative_start{
+            {0, "https://example.test/a", "A", -1, 1},
+        };
+        CHECK(!oxa::openai::chatcompletions::encode_response_with_citations(response, negative_start).ok());
+        const std::vector<oxa::ir::WebCitation> inverted{
+            {0, "https://example.test/a", "A", 2, 1},
+        };
+        CHECK(!oxa::openai::chatcompletions::encode_response_with_citations(response, inverted).ok());
+        const std::vector<oxa::ir::WebCitation> empty_range{
+            {0, "https://example.test/a", "A", 1, 1},
+        };
+        CHECK(!oxa::openai::chatcompletions::encode_response_with_citations(response, empty_range).ok());
         oxa::ir::Response thinking{"resp_thinking", "m",
                                    {oxa::ir::ThinkingBlock{"x"}}, "end_turn",
                                    std::nullopt, {1, 1}};
@@ -292,6 +316,24 @@ int main() {
                 CHECK(decoded->losses[0].path == "choices[0].message.annotations");
                 CHECK(decoded->losses[0].field == "annotations");
                 CHECK(decoded->losses[0].reason == oxa::ir::LOSS_UNMAPPED_FIELD);
+            }
+        }
+        oxa::ir::TextBlock cited{"A🌍"};
+        cited.citations = std::vector<oxa::ir::TextCitation>{
+            {"openai", R"({"type":"url_citation"})"},
+        };
+        oxa::ir::Response cited_response{"resp_cite_loss", "m", {cited}, "end_turn",
+                                         std::nullopt, {1, 1}};
+        auto cited_encoded = oxa::openai::chatcompletions::encode_response_with_citations(
+            cited_response,
+            std::vector<oxa::ir::WebCitation>{{0, "https://example.test/a", "A", 0, 1}});
+        CHECK_MSG(cited_encoded.ok(), cited_encoded.status().to_string());
+        if (cited_encoded.ok()) {
+            CHECK(cited_encoded->losses.size() == 1);
+            if (cited_encoded->losses.size() == 1) {
+                CHECK(cited_encoded->losses[0].path == "content[0].citations");
+                CHECK(cited_encoded->losses[0].field == "citations");
+                CHECK(cited_encoded->losses[0].reason == oxa::ir::LOSS_UNSUPPORTED_SEMANTIC);
             }
         }
     }

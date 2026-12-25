@@ -159,6 +159,30 @@ test("explicit Chat citation encode rejects malformed companions", () => {
       ],
     ],
     [
+      "negative block",
+      [
+        {
+          blockIndex: -1,
+          url: "https://example.test/a",
+          title: "A",
+          startIndex: 0,
+          endIndex: 1,
+        },
+      ],
+    ],
+    [
+      "negative start",
+      [
+        {
+          blockIndex: 0,
+          url: "https://example.test/a",
+          title: "A",
+          startIndex: -1,
+          endIndex: 1,
+        },
+      ],
+    ],
+    [
       "out of bounds",
       [
         {
@@ -178,6 +202,18 @@ test("explicit Chat citation encode rejects malformed companions", () => {
           url: "https://example.test/a",
           title: "A",
           startIndex: 2,
+          endIndex: 1,
+        },
+      ],
+    ],
+    [
+      "empty range",
+      [
+        {
+          blockIndex: 0,
+          url: "https://example.test/a",
+          title: "A",
+          startIndex: 1,
           endIndex: 1,
         },
       ],
