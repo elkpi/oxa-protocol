@@ -3,6 +3,7 @@ package responses
 import (
 	"encoding/json"
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -89,5 +90,44 @@ func TestOutputItemJSONType(t *testing.T) {
 		if got != tc.want || ok != tc.ok {
 			t.Fatalf("outputItemJSONType(%s) = (%q, %v), want (%q, %v)", tc.raw, got, ok, tc.want, tc.ok)
 		}
+	}
+}
+
+func TestDecodeSimpleTextStreamEventRawMatchesJSON(t *testing.T) {
+	events := []string{
+		`{"type":"response.output_text.delta","item_id":"m1","output_index":0,"content_index":0,"delta":"hi"}`,
+		`{"delta":"","content_index":2,"output_index":1,"item_id":"m1","type":"response.output_text.delta","sequence_number":7}`,
+		`{"type":"response.output_text.done","item_id":"m1","output_index":0,"content_index":0,"text":"done"}`,
+		`{"text":"done","type":"response.output_text.done","sequence_number":3}`,
+	}
+	for _, raw := range events {
+		got, ok, err := decodeSimpleTextStreamEventRaw([]byte(raw))
+		if err != nil || !ok {
+			t.Fatalf("decodeSimpleTextStreamEventRaw(%s) = ok=%v err=%v", raw, ok, err)
+		}
+		var want StreamEvent
+		if err := json.Unmarshal([]byte(raw), &want); err != nil {
+			t.Fatalf("json.Unmarshal(%s): %v", raw, err)
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Fatalf("%s: fast=%#v want=%#v", raw, got, want)
+		}
+	}
+	fallback := []string{
+		`{"type":"response.content_part.done","item_id":"m1","part":{"type":"output_text","text":"x"}}`,
+		`{"type":"response.output_text.delta","delta":"a","item_id":"m1","extra":1}`,
+		`{"type":"response.output_text.delta","delta":"a","text":"x"}`,
+		`{"type":"response.output_text.delta","delta":"a\u0062"}`,
+		`{"type":"response.output_text.delta","delta":"é"}`,
+		`{"type":"response.output_text.delta","output_index":1.0,"delta":"x"}`,
+		`{"type":"response.output_text.delta","delta":"x",}`,
+	}
+	for _, raw := range fallback {
+		if _, ok, err := decodeSimpleTextStreamEventRaw([]byte(raw)); ok || err != nil {
+			t.Fatalf("decodeSimpleTextStreamEventRaw(%s) = ok=%v err=%v, want fallback", raw, ok, err)
+		}
+	}
+	if _, _, err := decodeSimpleTextStreamEventRaw([]byte(`{"type":"response.output_text.delta","delta":"a","delta":"b"}`)); err == nil || !strings.Contains(err.Error(), "duplicate object key") {
+		t.Fatalf("duplicate key error = %v", err)
 	}
 }
