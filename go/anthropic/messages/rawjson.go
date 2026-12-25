@@ -154,7 +154,7 @@ func DecodeRequestJSON(raw []byte, opts ...Option) (*ir.Request, []ir.Loss, erro
 	if err != nil {
 		return nil, nil, err
 	}
-	audited, locations := inspectRawJSON(root, schema, "")
+	audited, locations := inspectRawJSON(root, schema, "", len(losses) > 0)
 	return req, orderRawLosses(losses, audited, locations), nil
 }
 
@@ -174,7 +174,7 @@ func DecodeResponseJSON(raw []byte, opts ...Option) (*ir.Response, []ir.Loss, er
 	if err != nil {
 		return nil, nil, err
 	}
-	audited, locations := inspectRawJSON(root, schemaForRawType(reflect.TypeOf(Response{})), "")
+	audited, locations := inspectRawJSON(root, schemaForRawType(reflect.TypeOf(Response{})), "", len(losses) > 0)
 	return resp, orderRawLosses(losses, audited, locations), nil
 }
 
@@ -203,7 +203,12 @@ func (d *StreamDecoder) FeedJSON(raw []byte) ([]ir.Event, error) {
 			isSkipped = true
 		}
 	}
-	audited, locations := inspectRawJSON(root, schema, "")
+	before := len(d.losses)
+	events, err := d.Feed(&event)
+	if err != nil {
+		return nil, err
+	}
+	audited, locations := inspectRawJSON(root, schema, "", len(d.losses[before:]) > 0)
 	if isSkipped {
 		var filtered []rawJSONLoss
 		for _, l := range audited {
@@ -212,11 +217,6 @@ func (d *StreamDecoder) FeedJSON(raw []byte) ([]ir.Event, error) {
 			}
 		}
 		audited = filtered
-	}
-	before := len(d.losses)
-	events, err := d.Feed(&event)
-	if err != nil {
-		return nil, err
 	}
 	ordered := orderRawLosses(d.losses[before:], audited, locations)
 	d.losses = append(d.losses[:before], ordered...)
@@ -930,23 +930,30 @@ func rawObjectSchema(t reflect.Type, allowed []string, overrides map[string]*raw
 	return schema
 }
 
-func inspectRawJSON(node *rawJSONNode, schema *rawJSONSchema, path string) ([]rawJSONLoss, rawJSONLocations) {
-	locations := rawJSONLocations{keys: make(map[string]int), values: make(map[string]int)}
+func inspectRawJSON(node *rawJSONNode, schema *rawJSONSchema, path string, recordLocations bool) ([]rawJSONLoss, rawJSONLocations) {
+	var locations rawJSONLocations
+	if recordLocations {
+		locations = rawJSONLocations{keys: make(map[string]int), values: make(map[string]int)}
+	}
 	var losses []rawJSONLoss
 	var visit func(*rawJSONNode, *rawJSONSchema, string)
 	visit = func(current *rawJSONNode, shape *rawJSONSchema, currentPath string) {
 		if current == nil {
 			return
 		}
-		locations.values[currentPath] = current.start
+		if recordLocations {
+			locations.values[currentPath] = current.start
+		}
 		if shape == nil {
 			return
 		}
 		if shape.variant != nil {
-			for _, field := range current.fields {
-				fieldPath := joinRawJSONPath(currentPath, field.name)
-				locations.keys[fieldPath] = field.keyOffset
-				locations.values[fieldPath] = field.value.start
+			if recordLocations {
+				for _, field := range current.fields {
+					fieldPath := joinRawJSONPath(currentPath, field.name)
+					locations.keys[fieldPath] = field.keyOffset
+					locations.values[fieldPath] = field.value.start
+				}
 			}
 			shape = shape.selectVariant(current)
 			if shape == nil {
@@ -958,7 +965,7 @@ func inspectRawJSON(node *rawJSONNode, schema *rawJSONSchema, path string) ([]ra
 				return
 			}
 			for index, item := range current.items {
-				visit(item, shape.items, fmt.Sprintf("%s[%d]", currentPath, index))
+				visit(item, shape.items, currentPath+fmt.Sprintf("[%d]", index))
 			}
 			return
 		}
@@ -967,8 +974,10 @@ func inspectRawJSON(node *rawJSONNode, schema *rawJSONSchema, path string) ([]ra
 		}
 		for _, field := range current.fields {
 			fieldPath := joinRawJSONPath(currentPath, field.name)
-			locations.keys[fieldPath] = field.keyOffset
-			locations.values[fieldPath] = field.value.start
+			if recordLocations {
+				locations.keys[fieldPath] = field.keyOffset
+				locations.values[fieldPath] = field.value.start
+			}
 			child, known := shape.fields[field.name]
 			if !known {
 				losses = append(losses, rawJSONLoss{
