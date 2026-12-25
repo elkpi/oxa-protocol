@@ -324,9 +324,11 @@ func validateAnnotations(annotations []NativeAnnotation, host hostType) error {
 		if ann.Kind == "" {
 			return fmt.Errorf("annotation[%d] kind cannot be empty", i)
 		}
-		var js json.RawMessage
-		if err := json.Unmarshal([]byte(ann.Value), &js); err != nil {
-			return fmt.Errorf("annotation[%d] value is not valid JSON text: %w", i, err)
+		if !validJSONTextString(ann.Value) {
+			var js json.RawMessage
+			if err := json.Unmarshal([]byte(ann.Value), &js); err != nil {
+				return fmt.Errorf("annotation[%d] value is not valid JSON text: %w", i, err)
+			}
 		}
 		if ann.Omission != nil {
 			if ann.Omission.Field == "" {
@@ -543,17 +545,19 @@ func validateAnnotations(annotations []NativeAnnotation, host hostType) error {
 				if host != hostTool {
 					return fmt.Errorf("openai container is only allowed on Tool")
 				}
-				var obj struct {
-					Path []struct {
-						Type        string `json:"type"`
-						Name        string `json:"name"`
-						Description string `json:"description,omitempty"`
-					} `json:"path"`
-				}
-				if err := json.Unmarshal([]byte(ann.Value), &obj); err != nil {
-					var str string
-					if err := json.Unmarshal([]byte(ann.Value), &str); err != nil {
-						return fmt.Errorf("openai container value must be valid JSON: %w", err)
+				if !validContainerAnnotationString(ann.Value) {
+					var obj struct {
+						Path []struct {
+							Type        string `json:"type"`
+							Name        string `json:"name"`
+							Description string `json:"description,omitempty"`
+						} `json:"path"`
+					}
+					if err := json.Unmarshal([]byte(ann.Value), &obj); err != nil {
+						var str string
+						if err := json.Unmarshal([]byte(ann.Value), &str); err != nil {
+							return fmt.Errorf("openai container value must be valid JSON: %w", err)
+						}
 					}
 				}
 			case NativeKindDeferLoading:
