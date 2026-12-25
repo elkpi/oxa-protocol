@@ -51,6 +51,82 @@ func (c *chatFastCursor) stringValue() (string, bool) {
 	return string(body), true
 }
 
+// keyValue reads a string token exactly like stringValue and returns the
+// same decoded text, except that a member name the fast cursors compare
+// against is returned as a string literal, so matching it allocates nothing.
+// An escaped key still decodes to its text: "cont\u0065nt" is the member
+// "content", exactly as encoding/json reads it.
+func (c *chatFastCursor) keyValue() (string, bool) {
+	c.pos = skipFastJSONSpace(c.raw, c.pos)
+	start := c.pos
+	if start >= len(c.raw) || c.raw[start] != '"' {
+		return "", false
+	}
+	end := scanRawJSONString(c.raw, start)
+	if end < 0 {
+		return "", false
+	}
+	body := c.raw[start+1 : end-1]
+	plain := true
+	for _, b := range body {
+		if b < 0x20 || b >= 0x80 || b == '\\' {
+			plain = false
+			break
+		}
+	}
+	if !plain {
+		return c.decodeEscapedString(end)
+	}
+	c.pos = end
+	// switch on the bytes compares against literals without allocating.
+	switch len(body) {
+	case 2:
+		switch string(body) {
+		case "id":
+			return "id", true
+		}
+	case 4:
+		switch string(body) {
+		case "role":
+			return "role", true
+		}
+	case 5:
+		switch string(body) {
+		case "index":
+			return "index", true
+		case "model":
+			return "model", true
+		case "delta":
+			return "delta", true
+		}
+	case 6:
+		switch string(body) {
+		case "object":
+			return "object", true
+		}
+	case 7:
+		switch string(body) {
+		case "created":
+			return "created", true
+		case "choices":
+			return "choices", true
+		case "content":
+			return "content", true
+		}
+	case 13:
+		switch string(body) {
+		case "finish_reason":
+			return "finish_reason", true
+		}
+	case 17:
+		switch string(body) {
+		case "reasoning_content":
+			return "reasoning_content", true
+		}
+	}
+	return string(body), true
+}
+
 func (c *chatFastCursor) decodeEscapedString(end int) (string, bool) {
 	value, ok := ir.JSONStringValue(c.raw[c.pos:end])
 	if !ok {
@@ -119,7 +195,7 @@ func decodeSimpleTextChunkRaw(raw []byte) (Chunk, bool, error) {
 		return Chunk{}, false, nil
 	}
 	for {
-		key, ok := c.stringValue()
+		key, ok := c.keyValue()
 		if !ok || !c.take(':') {
 			return Chunk{}, false, nil
 		}
@@ -215,7 +291,7 @@ func decodeSimpleTextChoiceRaw(c *chatFastCursor) (ChoiceDelta, bool, error) {
 	var choice ChoiceDelta
 	var seen uint8
 	for {
-		key, ok := c.stringValue()
+		key, ok := c.keyValue()
 		if !ok || !c.take(':') {
 			return ChoiceDelta{}, false, nil
 		}
@@ -308,7 +384,7 @@ func decodeSimpleTextDeltaRaw(c *chatFastCursor) (DeltaPayload, bool, error) {
 		return delta, true, nil
 	}
 	for {
-		key, ok := c.stringValue()
+		key, ok := c.keyValue()
 		if !ok || !c.take(':') {
 			return DeltaPayload{}, false, nil
 		}
