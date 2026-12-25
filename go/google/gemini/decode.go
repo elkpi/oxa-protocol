@@ -326,7 +326,7 @@ func decodeResponseJSON(raw []byte, o *options, withCitations bool) (*ir.Respons
 		return nil, nil, nil, fmt.Errorf("gemini: response: %w", err)
 	}
 	var wire Response
-	if err := json.Unmarshal(masked, &wire); err != nil {
+	if err := wire.UnmarshalJSON(masked); err != nil {
 		return nil, nil, nil, fmt.Errorf("gemini: response: %w", err)
 	}
 	resp, citations, losses, err := decodeResponse(&wire, o, withCitations)
@@ -480,7 +480,7 @@ func DecodeRequestJSON(raw []byte, opts ...Option) (*ir.Request, []ir.Loss, erro
 		return nil, nil, err
 	}
 	var wire Request
-	if err := json.Unmarshal(raw, &wire); err != nil {
+	if err := wire.UnmarshalJSON(raw); err != nil {
 		return nil, nil, fmt.Errorf("gemini: request: %w", err)
 	}
 	req, losses, err := DecodeRequest(&wire, opts...)
