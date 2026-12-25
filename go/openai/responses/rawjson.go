@@ -650,45 +650,51 @@ func rawJSONInt64Value(raw []byte, node *rawJSONNode) (int64, bool) {
 }
 
 func (d *StreamDecoder) FeedJSON(raw []byte) ([]ir.Event, error) {
-	root, err := parseRawJSON(raw)
-	if err != nil {
-		return nil, fmt.Errorf("responses: stream event JSON: %w", err)
+	event, simpleEvent, fastErr := decodeSimpleTextStreamEventRaw(raw)
+	if fastErr != nil {
+		return nil, fmt.Errorf("responses: stream event JSON: %w", fastErr)
 	}
-	streamSchema := schemaForRawType(reflect.TypeOf(StreamEvent{}))
-	var event StreamEvent
-	simpleEvent := false
-	if simple, ok := decodeSimpleStreamEventFromRaw(root, raw); ok {
-		event = simple
-		simpleEvent = true
-	} else {
-		kind, _ := rawJSONStringField(root, "type")
-		// Go's decoder matches member names case-insensitively, so a case-variant
-		// key could override an exact member or fail typed decoding. Filter every
-		// event — known shapes to their declared members, unknown events to their
-		// exact-spelling lifecycle members — and let the original document drive
-		// auditing (spec/02 §4).
-		var cleanJSON []byte
-		if streamSchema.variant != nil && streamSchema.selectVariant(root) != nil {
-			cleanJSON = filterKnownJSON(raw, root, streamSchema)
-		} else {
-			cleanJSON = exactEventEnvelope(raw, root)
-		}
-		if kind == EventTypeResponseCustomToolInputDelta || kind == EventTypeResponseCustomToolInputDone {
-			var required struct {
-				Delta       *string `json:"delta"`
-				Input       *string `json:"input"`
-				OutputIndex *int    `json:"output_index"`
-				ItemID      *string `json:"item_id"`
-			}
-			if err := json.Unmarshal(cleanJSON, &required); err != nil {
-				return nil, err
-			}
-			if required.OutputIndex == nil || required.ItemID == nil || (kind == EventTypeResponseCustomToolInputDelta && required.Delta == nil) || (kind == EventTypeResponseCustomToolInputDone && required.Input == nil) {
-				return nil, fmt.Errorf("responses: custom input event requires typed identity and input/delta fields")
-			}
-		}
-		if err := json.Unmarshal(cleanJSON, &event); err != nil {
+	var root *rawJSONNode
+	if !simpleEvent {
+		var err error
+		root, err = parseRawJSON(raw)
+		if err != nil {
 			return nil, fmt.Errorf("responses: stream event JSON: %w", err)
+		}
+		if simple, ok := decodeSimpleStreamEventFromRaw(root, raw); ok {
+			event = simple
+			simpleEvent = true
+		} else {
+			kind, _ := rawJSONStringField(root, "type")
+			// Go's decoder matches member names case-insensitively, so a case-variant
+			// key could override an exact member or fail typed decoding. Filter every
+			// event — known shapes to their declared members, unknown events to their
+			// exact-spelling lifecycle members — and let the original document drive
+			// auditing (spec/02 §4).
+			streamSchema := schemaForRawType(reflect.TypeOf(StreamEvent{}))
+			var cleanJSON []byte
+			if streamSchema.variant != nil && streamSchema.selectVariant(root) != nil {
+				cleanJSON = filterKnownJSON(raw, root, streamSchema)
+			} else {
+				cleanJSON = exactEventEnvelope(raw, root)
+			}
+			if kind == EventTypeResponseCustomToolInputDelta || kind == EventTypeResponseCustomToolInputDone {
+				var required struct {
+					Delta       *string `json:"delta"`
+					Input       *string `json:"input"`
+					OutputIndex *int    `json:"output_index"`
+					ItemID      *string `json:"item_id"`
+				}
+				if err := json.Unmarshal(cleanJSON, &required); err != nil {
+					return nil, err
+				}
+				if required.OutputIndex == nil || required.ItemID == nil || (kind == EventTypeResponseCustomToolInputDelta && required.Delta == nil) || (kind == EventTypeResponseCustomToolInputDone && required.Input == nil) {
+					return nil, fmt.Errorf("responses: custom input event requires typed identity and input/delta fields")
+				}
+			}
+			if err := json.Unmarshal(cleanJSON, &event); err != nil {
+				return nil, fmt.Errorf("responses: stream event JSON: %w", err)
+			}
 		}
 	}
 	before := len(d.losses)
@@ -699,6 +705,13 @@ func (d *StreamDecoder) FeedJSON(raw []byte) ([]ir.Event, error) {
 	if simpleEvent && len(d.losses) == before {
 		return events, nil
 	}
+	if root == nil {
+		root, err = parseRawJSON(raw)
+		if err != nil {
+			return nil, fmt.Errorf("responses: stream event JSON: %w", err)
+		}
+	}
+	streamSchema := schemaForRawType(reflect.TypeOf(StreamEvent{}))
 	dropped := droppedUnits(d.losses[before:])
 	// A skipped unit stays open across its done and snapshot events; absorb
 	// its source members wherever this event carries them, without absorbing
