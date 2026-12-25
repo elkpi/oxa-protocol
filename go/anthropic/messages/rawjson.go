@@ -485,11 +485,12 @@ func blockFromRawLegacy(raw []byte, node *rawJSONNode) (BlockWire, error) {
 	if err := json.Unmarshal(blockRaw, &block); err != nil {
 		return BlockWire{}, err
 	}
-	if block.Type == BlockTypeToolUse {
+	switch block.Type {
+	case BlockTypeToolUse:
 		if input := rawJSONFieldValue(node, "input"); input != nil {
 			block.Input = raw[input.start:input.end]
 		}
-	} else if block.Type == BlockTypeToolResult {
+	case BlockTypeToolResult:
 		if content := rawJSONFieldValue(node, "content"); content != nil && content.kind == '[' {
 			nested := make([]BlockWire, 0, len(content.items))
 			for _, childNode := range content.items {
