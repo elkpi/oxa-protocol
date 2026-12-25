@@ -73,7 +73,8 @@ public:
     }
     virtual StatusOr<Conversion<json::Value>> encode_response(const ir::Response& resp) const = 0;
     // Explicit response entries carrying the non-document WebCitation
-    // companion (spec/18 N-GM-63–65, spec/11 N-R-25); defaults add/drop none.
+    // companion (spec/18 N-GM-63–65, spec/11 N-R-25, spec/10 N-CC-19);
+    // defaults add/drop none.
     virtual StatusOr<ir::CitationConversion<ir::Response>> decode_response_with_citations(
         const json::Value& wire) const {
         OXA_ASSIGN_OR_RETURN(auto conversion, decode_response(wire));
