@@ -183,12 +183,15 @@ def validate_native_request(req: Any) -> None:
         if native:
             validate_annotations(native, HostType.SYSTEM, f"system[{i}]")
 
+    compaction_blocks: list[tuple[str, Any]] = []
     for m_idx, msg in enumerate(getattr(req, "messages", ()) or ()):
         for c_idx, blk in enumerate(getattr(msg, "content", ()) or ()):
             if _block_has_native_or_children(blk):
                 validate_block_native(
                     blk, HostType.CONTENT, f"messages[{m_idx}].content[{c_idx}]"
                 )
+            if getattr(blk, "type", None) == "compaction":
+                compaction_blocks.append((f"messages[{m_idx}].content[{c_idx}]", blk))
 
     for t_idx, tool in enumerate(getattr(req, "tools", ()) or ()):
         if getattr(tool, "native", ()):
@@ -211,16 +214,12 @@ def validate_native_request(req: Any) -> None:
             if change.tool is not None and getattr(change.tool, "native", ()):
                 validate_tool_native(change.tool, f"{part_path}.change.tool", positional=True)
 
-    for m_idx, msg in enumerate(getattr(req, "messages", ()) or ()):
-        for c_idx, blk in enumerate(getattr(msg, "content", ()) or ()):
-            if getattr(blk, "type", None) != "compaction":
-                continue
-            base = f"messages[{m_idx}].content[{c_idx}]"
-            for k, change in enumerate(blk.tool_changes or ()):
-                change_path = f"{base}.tool_changes[{k}]"
-                validate_tool_annotations(change.native, change_path, positional=True)
-                if change.tool is not None:
-                    validate_tool_native(change.tool, f"{change_path}.tool", positional=True)
+    for base, blk in compaction_blocks:
+        for k, change in enumerate(blk.tool_changes or ()):
+            change_path = f"{base}.tool_changes[{k}]"
+            validate_tool_annotations(change.native, change_path, positional=True)
+            if change.tool is not None:
+                validate_tool_native(change.tool, f"{change_path}.tool", positional=True)
 
 
 def validate_tool_native(tool: Any, path: str, *, positional: bool = False) -> None:
