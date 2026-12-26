@@ -240,6 +240,8 @@ function decodeRequestObject(
     const decoded = decodeResponsesToolItem(
       entry,
       [],
+      "",
+      undefined,
       `tools[${index}]`,
       seenNames,
       losses,
@@ -279,6 +281,8 @@ function decodeRequestObject(
       const decoded = decodeResponsesToolItem(
         entry,
         [],
+        "",
+        undefined,
         `input[${index}].tools[${toolIndex}]`,
         names,
         losses,
@@ -3527,6 +3531,8 @@ function isKnownOpenAINativeType(type: string): boolean {
 function decodeResponsesToolItem(
   entry: JsonValue,
   pathStack: readonly ContainerEntry[],
+  prefix: string,
+  containerValue: string | undefined,
   path: string,
   seenNames: Set<string>,
   losses: Loss[],
@@ -3560,18 +3566,20 @@ function decodeResponsesToolItem(
         ...(desc !== undefined ? { description: desc } : {}),
       },
     ];
+    const nextPrefix = prefix === "" ? name : `${prefix}.${name}`;
+    const nextContainerValue = JSON.stringify({ path: newStack });
     return tools.flatMap((child, idx) =>
       decodeResponsesToolItem(
         child,
         newStack,
+        nextPrefix,
+        nextContainerValue,
         `${path}.tools[${idx}]`,
         seenNames,
         losses,
       ),
     );
   }
-
-  const prefix = pathStack.map((e) => e.name).join(".");
 
   if (type === "apply_patch") {
     return [{ type: "apply_patch" as const }];
@@ -3600,11 +3608,11 @@ function decodeResponsesToolItem(
 
     const nativeAnnotations: import("../../ir/index.js").NativeAnnotation[] =
       [];
-    if (pathStack.length > 0) {
+    if (containerValue !== undefined) {
       nativeAnnotations.push({
         source: "openai",
         kind: "container",
-        value: JSON.stringify({ path: pathStack }),
+        value: containerValue,
         omission: {
           field: "type",
           reason: "degraded",
@@ -3664,11 +3672,11 @@ function decodeResponsesToolItem(
 
     const nativeAnnotations: import("../../ir/index.js").NativeAnnotation[] =
       [];
-    if (pathStack.length > 0) {
+    if (containerValue !== undefined) {
       nativeAnnotations.push({
         source: "openai",
         kind: "container",
-        value: JSON.stringify({ path: pathStack }),
+        value: containerValue,
         omission: {
           field: "type",
           reason: "degraded",
