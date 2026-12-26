@@ -204,7 +204,13 @@ export class ChatCompletionsStreamDecoder {
           overrides.set(delta, toolDeltaAuditShape(record.type));
         }
       });
-      const audit = auditWire(chunk, CHAT_CHUNK, dropped, overrides);
+      const audit = auditWire(
+        chunk,
+        CHAT_CHUNK,
+        dropped,
+        overrides,
+        added.length > 0,
+      );
       const produced = mergeWireLosses(added, audit);
       // Truncate instead of copying the whole prefix: staged markers stay in
       // the array across chunks, so re-copying it every chunk would be

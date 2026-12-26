@@ -54,25 +54,45 @@ export function auditWire(
   spec: WireAuditSpec,
   droppedUnits: readonly string[] = [],
   overrides?: WeakMap<object, WireAuditSpec>,
+  recordOrder = true,
 ): WireAudit {
   const losses: Loss[] = [];
   const keyOrder = new Map<string, number>();
+  const dropped = droppedUnits.length === 0 ? undefined : new Set(droppedUnits);
+  const segments: PathSegment[] = [];
+  const pathOfSegments = (): string => {
+    let path = "";
+    for (const segment of segments) {
+      if (typeof segment === "number") path += `[${segment}]`;
+      else path = path === "" ? segment : `${path}.${segment}`;
+    }
+    return path;
+  };
+  const record = (key: string): void => {
+    if (!keyOrder.has(key)) keyOrder.set(key, keyOrder.size);
+  };
   const visit = (
     node: unknown,
     shape: WireAuditSpec | undefined,
-    path: string,
-    segments: PathSegment[],
+    emptyPath: boolean,
   ): void => {
-    if (path !== "") recordOrder(keyOrder, nodeKey(segments));
+    if (!emptyPath && recordOrder) {
+      record(nodeKey(segments));
+    }
     if (node === null || typeof node !== "object" || shape === undefined)
       return;
-    if (path !== "" && droppedUnits.includes(path)) return;
+    if (!emptyPath && dropped !== undefined && dropped.has(pathOfSegments()))
+      return;
     shape = overrides?.get(node) ?? shape;
     if (Array.isArray(node)) {
-      if (shape.items === undefined) return;
-      node.forEach((item, index) =>
-        visit(item, shape.items, `${path}[${index}]`, [...segments, index]),
-      );
+      const items = shape.items;
+      if (items === undefined) return;
+      for (let index = 0; index < node.length; index += 1) {
+        if (!(index in node)) continue;
+        segments.push(index);
+        visit(node[index], items, false);
+        segments.pop();
+      }
       return;
     }
     const object = node as JsonObject;
@@ -82,15 +102,16 @@ export function auditWire(
       if (variant === undefined) return;
       effective = variant;
     }
-    if (effective.fields === undefined) return;
+    const fields = effective.fields;
+    if (fields === undefined) return;
     for (const key of sourceKeysOf(object)) {
-      const fieldPath = joinPath(path, key);
-      recordOrder(keyOrder, fieldKey(segments, key));
-      const child = effective.fields[key];
-      if (!Object.prototype.hasOwnProperty.call(effective.fields, key)) {
+      if (recordOrder) {
+        record(fieldKey(segments, key));
+      }
+      if (!Object.prototype.hasOwnProperty.call(fields, key)) {
         if (!effective.retainExtra) {
           losses.push({
-            path: fieldPath,
+            path: joinPath(pathOfSegments(), key),
             field: key,
             reason: effective.standard?.includes(key)
               ? "unmapped-standard-field"
@@ -99,10 +120,12 @@ export function auditWire(
         }
         continue;
       }
-      visit(object[key], child, fieldPath, [...segments, key]);
+      segments.push(key);
+      visit(object[key], fields[key], emptyPath && key === "");
+      segments.pop();
     }
   };
-  visit(root, spec, "", []);
+  visit(root, spec, true);
   return { losses, keyOrder };
 }
 
