@@ -1347,9 +1347,26 @@ inline bool is_additional_tools(const json::Value& item) {
     return true;
 }
 
+static bool has_dotted_prefix(std::string_view raw_name, std::string_view prefix) {
+    return !prefix.empty() && raw_name.size() > prefix.size() && raw_name.starts_with(prefix) &&
+           raw_name[prefix.size()] == '.';
+}
+
+static std::string qualify_tool_name(std::string_view raw_name, std::string_view prefix) {
+    if (prefix.empty() || has_dotted_prefix(raw_name, prefix)) return std::string(raw_name);
+    std::string out;
+    out.reserve(prefix.size() + 1 + raw_name.size());
+    out.append(prefix);
+    out.push_back('.');
+    out.append(raw_name);
+    return out;
+}
+
 Status decode_responses_tool_item(
     const json::Value& t,
     const std::vector<ContainerEntry>& path_stack,
+    std::string_view prefix,
+    std::string_view serialized_path,
     const std::string& path,
     std::unordered_set<std::string>& seen_names,
     std::vector<ir::Tool>& tools,
@@ -1372,24 +1389,28 @@ Status decode_responses_tool_item(
         if (const auto* dv = t.find("description"); dv && dv->is_string()) {
             desc = dv->as_string();
         }
+        std::string next_prefix;
+        next_prefix.reserve(prefix.empty() ? name.size() : prefix.size() + 1 + name.size());
+        if (!prefix.empty()) {
+            next_prefix.append(prefix);
+            next_prefix.push_back('.');
+        }
+        next_prefix += name;
         std::vector<ContainerEntry> next_stack = path_stack;
-        next_stack.push_back(ContainerEntry{kind, name, std::move(desc)});
+        next_stack.push_back(ContainerEntry{std::move(kind), std::move(name), std::move(desc)});
+        const std::string next_serialized = serialize_container_path(next_stack);
         for (std::size_t idx = 0; idx < tools_arr->as_array().size(); ++idx) {
             OXA_RETURN_IF_ERROR(decode_responses_tool_item(
                 tools_arr->as_array()[idx],
                 next_stack,
+                next_prefix,
+                next_serialized,
                 path + ".tools[" + std::to_string(idx) + "]",
                 seen_names,
                 tools,
                 losses));
         }
         return ok_status();
-    }
-
-    std::string prefix;
-    for (std::size_t i = 0; i < path_stack.size(); ++i) {
-        if (i > 0) prefix += ".";
-        prefix += path_stack[i].name;
     }
 
     if (kind == "apply_patch") {
@@ -1403,7 +1424,7 @@ Status decode_responses_tool_item(
         const auto* nv = t.find("name");
         std::string raw_name = nv && nv->is_string() ? nv->as_string() : "";
         if (raw_name.empty()) return invalid_argument("responses: " + path + ".name is required for custom tool");
-        std::string final_name = (!prefix.empty() && !raw_name.starts_with(prefix + ".")) ? prefix + "." + raw_name : raw_name;
+        std::string final_name = qualify_tool_name(raw_name, prefix);
         if (seen_names.count(final_name)) {
             return invalid_argument("responses: duplicate tool name \"" + final_name + "\"");
         }
@@ -1435,7 +1456,7 @@ Status decode_responses_tool_item(
             tool.native.push_back(ir::NativeAnnotation{
                 std::string(ir::NATIVE_SOURCE_OPENAI),
                 std::string(ir::NATIVE_KIND_CONTAINER),
-                serialize_container_path(path_stack),
+                std::string(serialized_path),
                 ir::NativeOmission{"type", std::string(ir::LOSS_DEGRADED), "tool container grouping was flattened into dotted tool names"},
                 std::nullopt,
             });
@@ -1462,7 +1483,7 @@ Status decode_responses_tool_item(
         const auto* nv = t.find("name");
         std::string raw_name = nv && nv->is_string() ? nv->as_string() : "";
         if (raw_name.empty()) return invalid_argument("responses: " + path + ".name is required for function tool");
-        std::string final_name = (!prefix.empty() && !raw_name.starts_with(prefix + ".")) ? prefix + "." + raw_name : raw_name;
+        std::string final_name = qualify_tool_name(raw_name, prefix);
         if (seen_names.count(final_name)) {
             return invalid_argument("responses: duplicate tool name \"" + final_name + "\"");
         }
@@ -1487,7 +1508,7 @@ Status decode_responses_tool_item(
             tool.native.push_back(ir::NativeAnnotation{
                 std::string(ir::NATIVE_SOURCE_OPENAI),
                 std::string(ir::NATIVE_KIND_CONTAINER),
-                serialize_container_path(path_stack),
+                std::string(serialized_path),
                 ir::NativeOmission{"type", std::string(ir::LOSS_DEGRADED), "tool container grouping was flattened into dotted tool names"},
                 std::nullopt,
             });
@@ -1577,6 +1598,8 @@ static StatusOr<Conversion<ir::Request>> decode_request_unchecked(const json::Va
             OXA_RETURN_IF_ERROR(decode_responses_tool_item(
                 tools_val->as_array()[i],
                 {},
+                "",
+                "",
                 "tools[" + std::to_string(i) + "]",
                 seen_names,
                 tools,
@@ -1711,7 +1734,7 @@ static StatusOr<Conversion<ir::Request>> decode_request_unchecked(const json::Va
             std::unordered_set<std::string> names;
             std::vector<ir::Tool> added;
             for (std::size_t j = 0; j < item_tools->as_array().size(); ++j) {
-                OXA_RETURN_IF_ERROR(decode_responses_tool_item(item_tools->as_array()[j], {}, "input[" + std::to_string(source) + "].tools[" + std::to_string(j) + "]", names, added, losses));
+                OXA_RETURN_IF_ERROR(decode_responses_tool_item(item_tools->as_array()[j], {}, "", "", "input[" + std::to_string(source) + "].tools[" + std::to_string(j) + "]", names, added, losses));
             }
             for (auto& tool : added) {
                 ir::ToolChange change; change.op = "add"; change.tool = std::move(tool);
