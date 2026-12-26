@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <charconv>
 #include <cstdio>
+#include <deque>
 #include <limits>
 #include <map>
 #include <unordered_set>
@@ -2317,14 +2318,14 @@ static json::Value build_nested_container(
     const std::string& prefix,
     std::size_t depth,
     const std::vector<ir::Tool>& tools,
-    const std::vector<std::optional<std::vector<ContainerEntry>>>& paths,
+    const std::vector<const std::vector<ContainerEntry>*>& paths,
     std::size_t start,
     std::size_t count) {
     json::Value child_tools = json::Value::array();
     std::size_t k = 0;
     while (k < count) {
-        const auto& sub_path = paths[start + k];
-        if (!sub_path.has_value() || sub_path->size() <= depth + 1) {
+        const auto* sub_path = paths[start + k];
+        if (sub_path == nullptr || sub_path->size() <= depth + 1) {
             child_tools.push_back(container_child(tools[start + k], prefix));
             k++;
             continue;
@@ -2332,8 +2333,8 @@ static json::Value build_nested_container(
         const ContainerEntry& next_entry = (*sub_path)[depth + 1];
         std::size_t m = k;
         while (m < count) {
-            const auto& p = paths[start + m];
-            if (!p.has_value() || p->size() <= depth + 1 || !same_container_entry((*p)[depth + 1], next_entry)) break;
+            const auto* p = paths[start + m];
+            if (p == nullptr || p->size() <= depth + 1 || !same_container_entry((*p)[depth + 1], next_entry)) break;
             m++;
         }
         const std::string next_prefix = prefix + next_entry.name + ".";
@@ -2354,11 +2355,39 @@ static json::Value build_nested_container(
 static json::Value encode_responses_grouped_tools(
     const std::vector<ir::Tool>& tools,
     std::vector<ir::Loss>& losses) {
-    std::vector<std::optional<std::vector<ContainerEntry>>> paths(tools.size());
+    // Tools nested in the same container share one identical annotation
+    // payload; parse each distinct payload once and point at the cached path.
+    std::deque<std::vector<ContainerEntry>> cached_paths;
+    std::map<std::string_view, const std::vector<ContainerEntry>*> path_cache;
+    std::vector<const std::vector<ContainerEntry>*> paths(tools.size(), nullptr);
     for (std::size_t idx = 0; idx < tools.size(); ++idx) {
         const auto& candidate = tools[idx];
         if (candidate.type == "native" || candidate.type == ir::TOOL_TYPE_APPLY_PATCH) continue;
-        paths[idx] = parse_container_path(candidate);
+        for (const auto& ann : candidate.native) {
+            if (ann.source == "openai" && ann.kind == "container") {
+                if (!ann.value.empty()) {
+                    if (auto it = path_cache.find(ann.value); it != path_cache.end()) {
+                        paths[idx] = it->second;
+                        break;
+                    }
+                    if (auto fast = parse_container_path_fast(ann.value); fast.has_value()) {
+                        cached_paths.push_back(std::move(*fast));
+                        const auto* stored = &cached_paths.back();
+                        path_cache.emplace(ann.value, stored);
+                        paths[idx] = stored;
+                        break;
+                    }
+                }
+                break;
+            }
+        }
+        if (paths[idx] == nullptr) {
+            auto parsed = parse_container_path(candidate);
+            if (parsed.has_value() && !parsed->empty()) {
+                cached_paths.push_back(std::move(*parsed));
+                paths[idx] = &cached_paths.back();
+            }
+        }
     }
     json::Value out = json::Value::array();
     std::size_t i = 0;
@@ -2390,16 +2419,16 @@ static json::Value encode_responses_grouped_tools(
             continue;
         }
 
-        const auto& container_path = paths[i];
+        const auto* container_path = paths[i];
         auto dot_idx = tool.name.find('.');
-        if (container_path.has_value() && !container_path->empty()) {
+        if (container_path != nullptr && !container_path->empty()) {
             const ContainerEntry& root = (*container_path)[0];
             std::size_t j = i;
             while (j < tools.size()) {
                 const auto& next_tool = tools[j];
                 if (next_tool.type == "native" || next_tool.type == "apply_patch") break;
-                const auto& next_path = paths[j];
-                if (!next_path.has_value() || next_path->empty() || !same_container_entry((*next_path)[0], root)) break;
+                const auto* next_path = paths[j];
+                if (next_path == nullptr || next_path->empty() || !same_container_entry((*next_path)[0], root)) break;
                 j++;
             }
             const std::string root_prefix = root.name + ".";
