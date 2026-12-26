@@ -199,12 +199,21 @@ def _validate_native_request_collect(
     compaction_blocks: list[tuple[str, Any]] = []
     for m_idx, msg in enumerate(getattr(req, "messages", ()) or ()):
         for c_idx, blk in enumerate(getattr(msg, "content", ()) or ()):
-            if _block_has_native_or_children(blk):
+            native = getattr(blk, "native", ())
+            blk_type = getattr(blk, "type", None)
+            needs_validation = bool(native)
+            if not needs_validation:
+                if blk_type == BLOCK_TYPE_TOOL_RESULT:
+                    needs_validation = bool(getattr(blk, "content", ()))
+                elif blk_type == BLOCK_TYPE_CUSTOM_TOOL_RESULT:
+                    output = getattr(blk, "output", None)
+                    needs_validation = isinstance(output, list) and bool(output)
+            if needs_validation:
                 validate_block_native(
                     blk, HostType.CONTENT, f"messages[{m_idx}].content[{c_idx}]"
                 )
                 message_blocks.append((m_idx, c_idx, blk))
-            if getattr(blk, "type", None) == "compaction":
+            if blk_type == "compaction":
                 compaction_blocks.append((f"messages[{m_idx}].content[{c_idx}]", blk))
 
     tools: list[tuple[int, Any]] = []
