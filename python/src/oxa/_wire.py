@@ -530,10 +530,10 @@ def _audit(
                 return
             return visit(value, target, path)
         for key, child in value.items():
-            child_path = path + (key,)
-            if track_positions and child_path not in positions:
-                positions[child_path] = len(positions)
             if key == "$standard":
+                child_path = path + (key,)
+                if track_positions and child_path not in positions:
+                    positions[child_path] = len(positions)
                 # Positional tool-change extras are retained, not dropped.
                 if shape == "additional_tools_item":
                     continue
@@ -543,15 +543,27 @@ def _audit(
                 continue
             child_shape = fields.get(key)
             if child_shape is not None:
-                if track_positions or child_shape:
+                if track_positions:
+                    child_path = path + (key,)
+                    if child_path not in positions:
+                        positions[child_path] = len(positions)
                     visit(child, child_shape, child_path)
-            elif shape != "additional_tools_item":
+                elif child_shape and isinstance(child, (dict, list)):
+                    visit(child, child_shape, path + (key,))
+                continue
+            if track_positions:
+                child_path = path + (key,)
+                if child_path not in positions:
+                    positions[child_path] = len(positions)
+            if shape != "additional_tools_item":
                 reason = (
                     LOSS_UNMAPPED_STANDARD_FIELD
                     if key in fields.get("$standard", ())
                     else "unmapped-field"
                 )
-                losses.append(Loss(path=format_path(child_path), field=key, reason=reason))
+                losses.append(
+                    Loss(path=format_path(path + (key,)), field=key, reason=reason)
+                )
 
     visit(wire, kind, ())
     if not track_positions and losses:
