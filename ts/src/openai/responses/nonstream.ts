@@ -32,6 +32,7 @@ import {
   terminalNotEncodableLoss,
   validateTerminal,
 } from "../../ir/index.js";
+import { collectOmittedNativeRequestLosses } from "../../ir/native.js";
 import type { ToolChangeGroup, ToolChangePart } from "../../ir/types.js";
 import { mapModel, type ModelMapper } from "../../modelmap.js";
 import {
@@ -42,7 +43,6 @@ import {
   validateRequest,
   validateWebCitation,
   validateWebCitations,
-  omittedNativeRequestLosses,
   ENCRYPTED_CONTENT_LOSS_DETAIL,
   DEFER_LOADING_LOSS_DETAIL,
   PROMPT_CACHE_KEY_LOSS_DETAIL,
@@ -2108,7 +2108,10 @@ export function encodeRequest(
     }
   }
 
-  const omissionLosses = omittedNativeRequestLosses(request, "responses");
+  const omissionLosses = collectOmittedNativeRequestLosses(
+    request,
+    "responses",
+  );
   for (const l of omissionLosses) {
     if (
       l.field === "disable_parallel_tool_use" &&

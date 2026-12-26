@@ -318,8 +318,10 @@ function validateAnnotations(
   host: HostType,
   path: string,
 ): void {
-  const seen = new Set<string>();
-  for (let i = 0; i < annotations.length; i++) {
+  const checkDuplicates = annotations.length > 1;
+  const seen =
+    checkDuplicates && annotations.length > 8 ? new Set<string>() : undefined;
+  for (let i = 0; i < annotations.length; i += 1) {
     const ann = annotations[i]!;
     if (!ann.source) {
       throw new OxaError(
@@ -362,14 +364,28 @@ function validateAnnotations(
         );
       }
     }
-    const key = `${ann.source}:${ann.kind}`;
-    if (seen.has(key)) {
-      throw new OxaError(
-        "invalid-input",
-        `${path}: duplicate native annotation for ${key}`,
-      );
+    if (checkDuplicates) {
+      const key = `${ann.source}:${ann.kind}`;
+      if (seen !== undefined) {
+        if (seen.has(key)) {
+          throw new OxaError(
+            "invalid-input",
+            `${path}: duplicate native annotation for ${key}`,
+          );
+        }
+        seen.add(key);
+      } else {
+        for (let j = 0; j < i; j += 1) {
+          const prev = annotations[j]!;
+          if (prev.source === ann.source && prev.kind === ann.kind) {
+            throw new OxaError(
+              "invalid-input",
+              `${path}: duplicate native annotation for ${key}`,
+            );
+          }
+        }
+      }
     }
-    seen.add(key);
 
     if (ann.source === NATIVE_SOURCE_ANTHROPIC) {
       switch (ann.kind) {
@@ -793,7 +809,14 @@ export function omittedNativeRequestLosses(
   target: string,
 ): readonly Loss[] {
   validateNativeRequest(request);
+  return collectOmittedNativeRequestLosses(request, target);
+}
 
+/** Collects omission losses for a request already validated by the caller. */
+export function collectOmittedNativeRequestLosses(
+  request: Request,
+  target: string,
+): readonly Loss[] {
   const losses: Loss[] = [];
   const hasActiveBudgetProj =
     request.native?.some(
