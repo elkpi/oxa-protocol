@@ -113,6 +113,9 @@ interface MessagePhaseState {
   lateReported: boolean;
 }
 
+const NO_LOSSES: readonly Loss[] = [];
+const NO_STRINGS: readonly string[] = [];
+
 function emptyMessagePhaseState(): MessagePhaseState {
   return { phase: "", set: false, unknownReported: false, lateReported: false };
 }
@@ -226,21 +229,31 @@ export class ResponsesStreamDecoder {
   Feed(event: ResponsesStreamEvent): readonly Event[] {
     const before = this.#losses.length;
     const events = this.#feed(event);
-    const added = this.#losses.slice(before);
-    const dropped = droppedUnits(added);
+    const added =
+      this.#losses.length === before ? NO_LOSSES : this.#losses.slice(before);
+    let dropped: string[] | undefined =
+      added.length === 0 ? undefined : droppedUnits(added);
     // A skipped unit stays open across its done and snapshot events; absorb
     // its source members wherever this event carries them, without absorbing
     // a later supported part (spec/20 N-S-3).
-    dropped.push(...this.#absorbedEventPaths(event));
+    const absorbed = this.#absorbedEventPaths(event);
+    if (absorbed !== undefined) {
+      dropped ??= [];
+      for (const path of absorbed) dropped.push(path);
+    }
     const audit = auditWire(
       event,
       RESPONSES_STREAM_EVENT,
-      dropped,
+      dropped ?? NO_STRINGS,
       undefined,
       added.length > 0,
     );
-    const produced = mergeWireLosses(added, audit);
-    this.#losses = this.#losses.slice(0, before).concat(produced);
+    const produced =
+      added.length === 0 && audit.losses.length === 0
+        ? NO_LOSSES
+        : mergeWireLosses(added, audit);
+    this.#losses.length = before;
+    for (const loss of produced) this.#losses.push(loss);
     return events;
   }
 
@@ -1928,14 +1941,16 @@ export class ResponsesStreamDecoder {
   // Absorption is scoped to the unit's own payload and verified against the
   // snapshot identity and part type: a reused position or an event-level
   // extension still reports its own losses.
-  #absorbedEventPaths(event: ResponsesStreamEvent): string[] {
+  #absorbedEventPaths(
+    event: ResponsesStreamEvent,
+  ): readonly string[] | undefined {
     switch (event.type) {
       case "response.output_item.added":
       case "response.output_item.done": {
         const outputIndex = this.#outputIndexOf(event);
         if (this.#skippedItems.has(outputIndex)) return ["item"];
         const parts = this.#skippedParts.get(outputIndex);
-        if (parts === undefined) return [];
+        if (parts === undefined) return undefined;
         const paths: string[] = [];
         for (const part of parts.values()) {
           if (
@@ -1944,7 +1959,7 @@ export class ResponsesStreamDecoder {
           )
             paths.push(`item.${part.member}[${part.index}]`);
         }
-        return paths;
+        return paths.length === 0 ? undefined : paths;
       }
       case "response.content_part.added":
       case "response.content_part.done":
@@ -1961,7 +1976,7 @@ export class ResponsesStreamDecoder {
           ?.get(`${member}\u0000${contentIndex}`);
         return part !== undefined && event.part?.type === part.partType
           ? ["part"]
-          : [];
+          : undefined;
       }
       case "response.completed":
       case "response.incomplete":
@@ -1971,7 +1986,7 @@ export class ResponsesStreamDecoder {
           response === undefined ||
           (this.#skippedItems.size === 0 && this.#skippedParts.size === 0)
         )
-          return [];
+          return undefined;
         const { identities, snapshotCounts } =
           this.#terminalSnapshotLookup(response);
         const paths: string[] = [];
@@ -1997,10 +2012,10 @@ export class ResponsesStreamDecoder {
               );
           }
         });
-        return paths;
+        return paths.length === 0 ? undefined : paths;
       }
       default:
-        return [];
+        return undefined;
     }
   }
 
