@@ -2181,9 +2181,66 @@ StatusOr<Conversion<ir::Request>> decode_request(std::string_view wire_json,
     return decode_request(v, opts);
 }
 
+inline bool parse_container_json_string(std::string_view text, std::size_t& pos, std::string& out) {
+    if (pos >= text.size() || text[pos] != '"') return false;
+    ++pos;
+    const std::size_t start = pos;
+    while (pos < text.size()) {
+        const unsigned char c = static_cast<unsigned char>(text[pos]);
+        if (c == '"') {
+            out.assign(text.substr(start, pos - start));
+            ++pos;
+            return true;
+        }
+        if (c == '\\' || c < 0x20) return false;
+        ++pos;
+    }
+    return false;
+}
+
+// Fast path for the canonical annotation text produced by
+// serialize_container_path; any other shape or escaping falls back to the
+// general JSON parser.
+inline std::optional<std::vector<ContainerEntry>> parse_container_path_fast(std::string_view value) {
+    constexpr std::string_view kPrefix = "{\"path\":[";
+    constexpr std::string_view kTypeKey = "{\"type\":";
+    constexpr std::string_view kNameKey = ",\"name\":";
+    constexpr std::string_view kDescKey = ",\"description\":";
+    if (!value.starts_with(kPrefix) || !value.ends_with("]}")) return std::nullopt;
+    std::size_t pos = kPrefix.size();
+    const std::size_t limit = value.size() - 2;
+    std::vector<ContainerEntry> res;
+    while (pos < limit) {
+        if (value.substr(pos, kTypeKey.size()) != kTypeKey) return std::nullopt;
+        pos += kTypeKey.size();
+        std::string typ;
+        std::string nm;
+        if (!parse_container_json_string(value, pos, typ)) return std::nullopt;
+        if (value.substr(pos, kNameKey.size()) != kNameKey) return std::nullopt;
+        pos += kNameKey.size();
+        if (!parse_container_json_string(value, pos, nm)) return std::nullopt;
+        std::optional<std::string> desc;
+        if (value.substr(pos, kDescKey.size()) == kDescKey) {
+            pos += kDescKey.size();
+            std::string text;
+            if (!parse_container_json_string(value, pos, text)) return std::nullopt;
+            desc = std::move(text);
+        }
+        if (pos >= limit || value[pos] != '}') return std::nullopt;
+        ++pos;
+        res.push_back(ContainerEntry{std::move(typ), std::move(nm), std::move(desc)});
+        if (pos == limit) break;
+        if (value[pos] != ',') return std::nullopt;
+        ++pos;
+    }
+    if (res.empty()) return std::nullopt;
+    return res;
+}
+
 inline std::optional<std::vector<ContainerEntry>> parse_container_path(const ir::Tool& tool) {
     for (const auto& ann : tool.native) {
         if (ann.source == "openai" && ann.kind == "container") {
+            if (auto fast = parse_container_path_fast(ann.value); fast.has_value()) return fast;
             auto parsed = json::parse(ann.value);
             if (parsed.ok() && parsed->is_object() && parsed->find("path") && parsed->find("path")->is_array()) {
                 std::vector<ContainerEntry> res;

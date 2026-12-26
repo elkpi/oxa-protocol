@@ -584,7 +584,7 @@ int main() {
         const std::string wire =
             R"({"model":"m","input":[{"role":"user","content":"hi"},{"type":"additional_tools","role":"developer","tools":[)" +
             group_tool + R"(]}],"tools":[)" + deep + "," +
-            sibling_container("first", "a") + "," + sibling_container("second", "b") + "]}";
+            sibling_container("first", "a") + "," + sibling_container("second \"quoted\"\\path", "b") + "]}";
 
         auto decoded = oxa::openai::responses::decode_request(std::string_view(wire));
         CHECK_MSG(decoded.ok(), decoded.status().to_string());
@@ -633,7 +633,7 @@ int main() {
         CHECK(first.find("tools")->as_array()[0].find("name")->as_string() == "a");
         CHECK(second.find("type")->as_string() == "namespace");
         CHECK(second.find("name")->as_string() == "same");
-        CHECK(second.find("description")->as_string() == "second");
+        CHECK(second.find("description")->as_string() == "second \"quoted\"\\path");
         CHECK(second.find("tools")->as_array().size() == 1);
         CHECK(second.find("tools")->as_array()[0].find("name")->as_string() == "b");
 
