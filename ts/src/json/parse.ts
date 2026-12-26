@@ -47,6 +47,18 @@ function isArrayIndexKey(key: string): boolean {
   );
 }
 
+function skipWhitespaceFrom(source: string, pos: number): number {
+  while (pos < source.length) {
+    const code = source.charCodeAt(pos);
+    if (code === 0x20 || code === 0x0a || code === 0x0d || code === 0x09) {
+      pos += 1;
+    } else {
+      break;
+    }
+  }
+  return pos;
+}
+
 class Parser {
   #position = 0;
 
@@ -56,9 +68,9 @@ class Parser {
   ) {}
 
   parse(): JsonValue {
-    this.skipWhitespace();
+    this.#position = skipWhitespaceFrom(this.source, 0);
     const value = this.parseValue();
-    this.skipWhitespace();
+    this.#position = skipWhitespaceFrom(this.source, this.#position);
     if (this.#position !== this.source.length) {
       this.fail("unexpected trailing JSON input");
     }
@@ -67,12 +79,12 @@ class Parser {
 
   private parseValue(): JsonValue {
     const source = this.source;
-    const code = source.charCodeAt(this.#position);
+    const start = this.#position;
+    const code = source.charCodeAt(start);
     if (code === QUOTE) return this.parseString();
     if (code === LEFT_BRACE) return this.parseObject();
     if (code === LEFT_BRACKET) {
       if (!this.retainSource) return this.parseArray();
-      const start = this.#position;
       const value = this.parseArray();
       return withArraySourceText(
         value,
@@ -99,12 +111,11 @@ class Parser {
   private parseObject(): JsonObject {
     const source = this.source;
     const start = this.#position;
-    this.#position += 1;
-    this.skipWhitespace();
+    let pos = skipWhitespaceFrom(source, start + 1);
     const object: Record<string, JsonValue> = {};
     let keys: string[] | undefined;
-    if (source.charCodeAt(this.#position) === RIGHT_BRACE) {
-      this.#position += 1;
+    if (source.charCodeAt(pos) === RIGHT_BRACE) {
+      this.#position = pos + 1;
       if (this.retainSource)
         return withSourceObject(
           object,
@@ -113,20 +124,26 @@ class Parser {
       return object;
     }
     for (;;) {
-      if (source.charCodeAt(this.#position) !== QUOTE) {
+      if (source.charCodeAt(pos) !== QUOTE) {
+        this.#position = pos;
         this.fail("object key must be a string");
       }
+      this.#position = pos;
       const key = this.parseString();
+      pos = this.#position;
       if (Object.prototype.hasOwnProperty.call(object, key)) {
+        this.#position = pos;
         this.fail("duplicate object key");
       }
-      this.skipWhitespace();
-      if (source.charCodeAt(this.#position) !== COLON) {
+      pos = skipWhitespaceFrom(source, pos);
+      if (source.charCodeAt(pos) !== COLON) {
+        this.#position = pos;
         this.fail("expected :");
       }
-      this.#position += 1;
-      this.skipWhitespace();
+      pos = skipWhitespaceFrom(source, pos + 1);
+      this.#position = pos;
       const value = this.parseValue();
+      pos = this.#position;
       if (keys === undefined && isArrayIndexKey(key)) {
         keys = Object.keys(object);
       }
@@ -141,10 +158,10 @@ class Parser {
         object[key] = value;
       }
       if (keys !== undefined) keys.push(key);
-      this.skipWhitespace();
-      const next = source.charCodeAt(this.#position);
+      pos = skipWhitespaceFrom(source, pos);
+      const next = source.charCodeAt(pos);
       if (next === RIGHT_BRACE) {
-        this.#position += 1;
+        this.#position = pos + 1;
         if (this.retainSource)
           return withSourceObject(
             object,
@@ -159,32 +176,36 @@ class Parser {
         }
         return object;
       }
-      if (next !== COMMA) this.fail("expected ,");
-      this.#position += 1;
-      this.skipWhitespace();
+      if (next !== COMMA) {
+        this.#position = pos;
+        this.fail("expected ,");
+      }
+      pos = skipWhitespaceFrom(source, pos + 1);
     }
   }
 
   private parseArray(): JsonValue[] {
     const source = this.source;
-    this.#position += 1;
-    this.skipWhitespace();
+    let pos = skipWhitespaceFrom(source, this.#position + 1);
     const array: JsonValue[] = [];
-    if (source.charCodeAt(this.#position) === RIGHT_BRACKET) {
-      this.#position += 1;
+    if (source.charCodeAt(pos) === RIGHT_BRACKET) {
+      this.#position = pos + 1;
       return array;
     }
     for (;;) {
+      this.#position = pos;
       array.push(this.parseValue());
-      this.skipWhitespace();
-      const code = source.charCodeAt(this.#position);
+      pos = skipWhitespaceFrom(source, this.#position);
+      const code = source.charCodeAt(pos);
       if (code === RIGHT_BRACKET) {
-        this.#position += 1;
+        this.#position = pos + 1;
         return array;
       }
-      if (code !== COMMA) this.fail("expected ,");
-      this.#position += 1;
-      this.skipWhitespace();
+      if (code !== COMMA) {
+        this.#position = pos;
+        this.fail("expected ,");
+      }
+      pos = skipWhitespaceFrom(source, pos + 1);
     }
   }
 
@@ -263,20 +284,6 @@ class Parser {
     const token = match[0];
     this.#position += token.length;
     return { kind: "number", token, isInteger: !/[.eE]/.test(token) };
-  }
-
-  private skipWhitespace(): void {
-    const source = this.source;
-    let pos = this.#position;
-    while (pos < source.length) {
-      const code = source.charCodeAt(pos);
-      if (code === 0x20 || code === 0x0a || code === 0x0d || code === 0x09) {
-        pos += 1;
-      } else {
-        break;
-      }
-    }
-    this.#position = pos;
   }
 
   private peek(): string | undefined {
