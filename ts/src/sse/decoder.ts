@@ -5,41 +5,73 @@ export interface SseEvent {
   readonly event?: string;
 }
 
+const utf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+
 /** Incrementally frames opaque SSE event/data records from bytes. */
 export class SseDecoder {
-  #buffer: Uint8Array<ArrayBufferLike> = new Uint8Array();
+  #buffer: Uint8Array<ArrayBufferLike> = new Uint8Array(0);
+  #start = 0;
+  #end = 0;
   #data: string[] = [];
   #event = "";
   #haveFields = false;
 
   feed(chunk: Uint8Array): readonly SseEvent[] {
-    this.#buffer = append(this.#buffer, chunk);
+    this.#append(chunk);
     const output: SseEvent[] = [];
-    let start = 0;
-    for (let index = 0; index < this.#buffer.length; index += 1) {
-      if (this.#buffer[index] !== 10) continue;
-      let end = index;
-      if (end > start && this.#buffer[end - 1] === 13) end -= 1;
-      const event = this.#line(this.#buffer.slice(start, end));
+    const view = this.#buffer.subarray(0, this.#end);
+    let scan = this.#start;
+    for (;;) {
+      const newline = view.indexOf(10, scan);
+      if (newline === -1) break;
+      let end = newline;
+      if (end > scan && view[end - 1] === 13) end -= 1;
+      const event = this.#line(view.subarray(scan, end));
       if (event !== undefined) output.push(event);
-      start = index + 1;
+      scan = newline + 1;
     }
-    this.#buffer = this.#buffer.slice(start);
+    this.#start = scan;
+    if (this.#start === this.#end) {
+      this.#start = 0;
+      this.#end = 0;
+    }
     return output;
   }
 
   flush(): readonly SseEvent[] {
     const output: SseEvent[] = [];
-    if (this.#buffer.length > 0) {
-      let end = this.#buffer.length;
+    if (this.#end > this.#start) {
+      let end = this.#end;
       if (this.#buffer[end - 1] === 13) end -= 1;
-      const event = this.#line(this.#buffer.slice(0, end));
+      const event = this.#line(this.#buffer.subarray(this.#start, end));
       if (event !== undefined) output.push(event);
-      this.#buffer = new Uint8Array();
+      this.#start = 0;
+      this.#end = 0;
     }
     const event = this.#dispatch();
     if (event !== undefined) output.push(event);
     return output;
+  }
+
+  #append(chunk: Uint8Array): void {
+    if (chunk.length === 0) return;
+    if (this.#end + chunk.length > this.#buffer.length) {
+      const pending = this.#end - this.#start;
+      const needed = pending + chunk.length;
+      if (needed <= this.#buffer.length) {
+        this.#buffer.copyWithin(0, this.#start, this.#end);
+      } else {
+        let capacity = Math.max(64, this.#buffer.length * 2);
+        while (capacity < needed) capacity *= 2;
+        const grown = new Uint8Array(capacity);
+        grown.set(this.#buffer.subarray(this.#start, this.#end));
+        this.#buffer = grown;
+      }
+      this.#start = 0;
+      this.#end = pending;
+    }
+    this.#buffer.set(chunk, this.#end);
+    this.#end += chunk.length;
   }
 
   #line(bytes: Uint8Array): SseEvent | undefined {
@@ -73,22 +105,9 @@ export class SseDecoder {
   }
 }
 
-function append(
-  left: Uint8Array<ArrayBufferLike>,
-  right: Uint8Array<ArrayBufferLike>,
-): Uint8Array<ArrayBufferLike> {
-  if (left.length === 0) return right.slice();
-  const result = new Uint8Array(left.length + right.length);
-  result.set(left);
-  result.set(right, left.length);
-  return result;
-}
-
-function decode(bytes: Uint8Array<ArrayBufferLike>): string {
+function decode(bytes: Uint8Array): string {
   try {
-    return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(
-      bytes,
-    );
+    return utf8.decode(bytes);
   } catch {
     throw new OxaError("invalid-json", "invalid UTF-8 in SSE field line");
   }
