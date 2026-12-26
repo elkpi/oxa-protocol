@@ -146,7 +146,8 @@ private:
         bool id_seen = false;
         std::string name;
         std::string arguments;
-        std::vector<std::string> fragments;
+        // Fragment spans [offset, length) inside `arguments`, in arrival order.
+        std::vector<std::pair<std::size_t, std::size_t>> fragment_ranges;
         // Empty means the slot has not bound a tool variant yet (spec/20
         // N-S-10).
         std::string tool_type;

@@ -2706,22 +2706,20 @@ StatusOr<std::vector<ir::Event>> StreamDecoder::feed_unchecked(const json::Value
                 record.dirty = true;
                 resolution_queue_.push_back(idx);
             }
+            auto append_fragment = [&](const json::Value& value) {
+                const std::string& fragment = value.as_string();
+                const std::size_t offset = record.arguments.size();
+                record.arguments.append(fragment);
+                record.fragment_ranges.emplace_back(offset, fragment.size());
+            };
             if (record.tool_type == "custom" && custom_object) {
                 if (const auto* nv = cu->find("name"); nv && nv->is_string()) record.name += nv->as_string();
-                if (const auto* iv = cu->find("input"); iv && iv->is_string()) {
-                    std::string a = iv->as_string();
-                    record.arguments += a;
-                    record.fragments.push_back(std::move(a));
-                }
+                if (const auto* iv = cu->find("input"); iv && iv->is_string()) append_fragment(*iv);
             }
             if (record.tool_type != "custom") {
                 if (const auto* fn = tc.find("function"); fn && fn->is_object()) {
                     if (const auto* nv = fn->find("name"); nv && nv->is_string()) record.name += nv->as_string();
-                    if (const auto* av = fn->find("arguments"); av && av->is_string()) {
-                        std::string a = av->as_string();
-                        record.arguments += a;
-                        record.fragments.push_back(std::move(a));
-                    }
+                    if (const auto* av = fn->find("arguments"); av && av->is_string()) append_fragment(*av);
                 }
             }
             if (const auto* ec = tc.find("extra_content"); ec != nullptr) {
@@ -2826,18 +2824,18 @@ StatusOr<std::vector<ir::Event>> StreamDecoder::flush() {
         if (call.tool_type == "custom") {
             events.push_back(ir::ContentBlockStart{
                 idx, ir::CustomToolUseBlock{call.id, call.name, call.arguments}});
-            for (const auto& frag : call.fragments) {
+            for (const auto& [offset, length] : call.fragment_ranges) {
                 events.push_back(ir::ContentBlockDelta{
-                    idx, ir::CustomToolInputDelta{frag}});
+                    idx, ir::CustomToolInputDelta{call.arguments.substr(offset, length)}});
             }
             events.push_back(ir::ContentBlockStop{idx});
         } else {
             ir::ToolUseBlock tub{call.id, call.name, call.arguments};
             tub.signature = call.signature;
             events.push_back(ir::ContentBlockStart{idx, std::move(tub)});
-            for (const auto& frag : call.fragments) {
+            for (const auto& [offset, length] : call.fragment_ranges) {
                 events.push_back(ir::ContentBlockDelta{
-                    idx, ir::InputJsonDelta{frag}});
+                    idx, ir::InputJsonDelta{call.arguments.substr(offset, length)}});
             }
             events.push_back(ir::ContentBlockStop{idx});
         }
