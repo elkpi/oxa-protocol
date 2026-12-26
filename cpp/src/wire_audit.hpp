@@ -82,6 +82,91 @@ inline std::vector<ir::Loss> audit_wire(
     const auto position = [&](const json::Value& node) {
         return node.source() ? std::size_t(node.span_begin()) : fallback++;
     };
+    if (existing.empty() && absorbed_paths.empty() && shape_overrides.empty()) {
+        // No earlier losses need source positions, so a lightweight walk finds
+        // unknown-field losses without building the position/member tables.
+        // Each audit loss already carries its own member offset.
+        std::string path;
+        path.reserve(64);
+        const auto walk_extra = [&](const auto& self, const json::Value& node,
+                                    std::string_view name) -> void {
+            if (name.empty()) return;
+            if (name.ends_with("[]")) {
+                if (!node.is_array()) return;
+                for (std::size_t index = 0; index < node.as_array().size(); ++index) {
+                    const std::size_t saved = path.size();
+                    path += '[';
+                    path += std::to_string(index);
+                    path += ']';
+                    self(self, node.as_array()[index], name.substr(0, name.size() - 2));
+                    path.resize(saved);
+                }
+                return;
+            }
+            if (!node.is_object()) return;
+            if (auto variant = profile.variants.find(name); variant != profile.variants.end()) {
+                const auto* tag = node.find(variant->second.tag);
+                std::string_view next = variant->second.default_shape;
+                if (tag != nullptr) {
+                    if (!tag->is_string()) return;
+                    auto entry = variant->second.cases.find(tag->as_string());
+                    if (entry == variant->second.cases.end()) return;
+                    next = entry->second;
+                }
+                if (!next.empty()) self(self, node, next);
+                return;
+            }
+            if (name == "tool") {
+                const auto* type_val = node.find("type");
+                if (type_val != nullptr && type_val->is_string() && !type_val->as_string().empty() &&
+                    type_val->as_string() != "function" && type_val->as_string() != "custom" &&
+                    type_val->as_string() != "apply_patch" && type_val->as_string() != "namespace" &&
+                    type_val->as_string() != "toolbox") {
+                    return;
+                }
+            }
+            auto fields = profile.fields.find(name);
+            if (fields == profile.fields.end()) return;
+            for (const auto& [key, value] : node.as_object()) {
+                const std::size_t saved = path.size();
+                if (!path.empty()) path += '.';
+                path += key;
+                auto found = fields->second.find(key);
+                if (found == fields->second.end()) {
+                    if (name != "additional_tools_item") {
+                        auto std_row = profile.standard.find(name);
+                        const bool standard =
+                            std_row != profile.standard.end() && std_row->second.contains(key);
+                        extra.emplace_back(
+                            ir::make_loss(path, key,
+                                          standard ? ir::LOSS_UNMAPPED_STANDARD_FIELD
+                                                   : ir::LOSS_UNMAPPED_FIELD,
+                                          ""),
+                            position(value));
+                    }
+                } else {
+                    self(self, value, found->second);
+                }
+                path.resize(saved);
+            }
+        };
+        walk_extra(walk_extra, root, kind);
+        std::map<std::tuple<std::string, std::string, std::string>, std::size_t> audit_order;
+        for (auto& [loss, offset] : extra) {
+            audit_order.emplace(std::make_tuple(loss.path, loss.field, loss.reason), offset);
+            existing.push_back(std::move(loss));
+        }
+        if (existing.size() > 1) {
+            std::stable_sort(existing.begin(), existing.end(),
+                             [&](const ir::Loss& left, const ir::Loss& right) {
+                                 return audit_order.at(std::make_tuple(
+                                            left.path, left.field, left.reason)) <
+                                        audit_order.at(std::make_tuple(
+                                            right.path, right.field, right.reason));
+                             });
+        }
+        return existing;
+    }
     const auto walk = [&](const auto& self, const json::Value& node, std::string_view name,
                           const std::string& path) -> void {
         positions[path] = position(node);
