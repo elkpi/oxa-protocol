@@ -15,7 +15,9 @@ public:
     explicit Parser(std::string_view text, bool allow_raw_numbers = false,
                     std::vector<std::vector<std::string_view>> raw_number_paths = {})
         : source_(std::make_shared<std::string>(text)), text_(*source_),
-          allow_raw_numbers_(allow_raw_numbers), raw_number_paths_(std::move(raw_number_paths)) {}
+          allow_raw_numbers_(allow_raw_numbers), raw_number_paths_(std::move(raw_number_paths)) {
+        track_paths_ = allow_raw_numbers_ && !raw_number_paths_.empty();
+    }
 
     StatusOr<Value> parse_document() {
         skip_ws();
@@ -33,6 +35,7 @@ private:
     std::shared_ptr<const std::string> source_;
     std::string_view text_;
     bool allow_raw_numbers_ = false;
+    bool track_paths_ = false;
     std::vector<std::vector<std::string_view>> raw_number_paths_;
     std::vector<std::string_view> path_;
     std::size_t pos_ = 0;
@@ -123,9 +126,9 @@ private:
             skip_ws();
             OXA_RETURN_IF_ERROR(expect(':'));
             skip_ws();
-            path_.push_back(key);
+            if (track_paths_) path_.push_back(key);
             OXA_ASSIGN_OR_RETURN(Value v, parse_value(depth + 1));
-            path_.pop_back();
+            if (track_paths_) path_.pop_back();
             auto inserted = obj.try_emplace(std::move(key), std::move(v));
             if (!inserted.second) {
                 return invalid_argument("json: duplicate object key: " + key);
