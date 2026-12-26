@@ -82,7 +82,7 @@ inline std::vector<ir::Loss> audit_wire(
     const auto position = [&](const json::Value& node) {
         return node.source() ? std::size_t(node.span_begin()) : fallback++;
     };
-    if (existing.empty() && absorbed_paths.empty() && shape_overrides.empty()) {
+    if (existing.empty() && absorbed_paths.empty()) {
         // No earlier losses need source positions, so a lightweight walk finds
         // unknown-field losses without building the position/member tables.
         // Each audit loss already carries its own member offset.
@@ -104,6 +104,9 @@ inline std::vector<ir::Loss> audit_wire(
                 return;
             }
             if (!node.is_object()) return;
+            if (auto override = shape_overrides.find(path); override != shape_overrides.end()) {
+                name = override->second;
+            }
             if (auto variant = profile.variants.find(name); variant != profile.variants.end()) {
                 const auto* tag = node.find(variant->second.tag);
                 std::string_view next = variant->second.default_shape;
