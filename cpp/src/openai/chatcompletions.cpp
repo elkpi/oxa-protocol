@@ -131,6 +131,7 @@ StatusOr<std::pair<std::vector<ir::Block>, std::vector<ir::Loss>>> decode_conten
         std::vector<ir::Block> blocks;
         std::vector<ir::Loss> losses;
         const auto& arr = content->as_array();
+        blocks.reserve(arr.size());
         for (std::size_t i = 0; i < arr.size(); ++i) {
             const auto& part = arr[i];
             std::optional<ir::NativeAnnotation> pcb_ann;
@@ -348,6 +349,7 @@ std::pair<std::vector<ir::Block>, std::vector<ir::Loss>> decode_tool_calls(
     if (!tool_calls || !tool_calls->is_array()) return {blocks, losses};
 
     const auto& arr = tool_calls->as_array();
+    blocks.reserve(arr.size());
     for (std::size_t i = 0; i < arr.size(); ++i) {
         const auto& tc = arr[i];
         const auto* type_val = tc.find("type");
@@ -528,6 +530,7 @@ static StatusOr<Conversion<ir::Request>> decode_request_unchecked(const json::Va
     if (const auto* tools_val = wire.find("tools"); tools_val && tools_val->is_array()) {
         std::vector<ir::Tool> tools;
         const auto& tarr = tools_val->as_array();
+        tools.reserve(tarr.size());
         for (std::size_t i = 0; i < tarr.size(); ++i) {
             const auto& t = tarr[i];
             const auto* type_val = t.find("type");
@@ -614,6 +617,7 @@ static StatusOr<Conversion<ir::Request>> decode_request_unchecked(const json::Va
         return invalid_argument("chatcompletions: request missing messages array");
     }
     const auto& marr = msgs_val->as_array();
+    req.messages.reserve(marr.size());
 
     std::set<std::string> custom_call_ids;
     for (const auto& m : marr) {
@@ -667,6 +671,7 @@ static StatusOr<Conversion<ir::Request>> decode_request_unchecked(const json::Va
                         ctr.output = cv->as_string();
                     } else {
                         std::vector<ir::BlockHolder> holders;
+                        holders.reserve(c_res.first.size());
                         for (auto& b : c_res.first) holders.push_back(ir::BlockHolder{std::move(b)});
                         ctr.output = std::move(holders);
                     }
@@ -674,6 +679,7 @@ static StatusOr<Conversion<ir::Request>> decode_request_unchecked(const json::Va
                 } else {
                     ir::ToolResultBlock tr;
                     tr.tool_use_id = std::move(cid);
+                    tr.content.reserve(c_res.first.size());
                     for (auto& b : c_res.first) {
                         tr.content.push_back(ir::BlockHolder{std::move(b)});
                     }
