@@ -635,10 +635,12 @@ def encode_request_blocks(
         if mapped and encoded is not None:
             out.append(encoded)
         losses.extend(b_losses)
-        for b_ann_idx, ann in enumerate(getattr(block, "native", ())):
-            if ann.source == "openai" and ann.kind == "prompt_cache_breakpoint":
-                from oxa.ir.native import _breakpoint_translation_losses
-                losses.extend(_breakpoint_translation_losses(ann.value, f"{path}[{index}].native[{b_ann_idx}]"))
+        native = getattr(block, "native", ())
+        if native:
+            for b_ann_idx, ann in enumerate(native):
+                if ann.source == "openai" and ann.kind == "prompt_cache_breakpoint":
+                    from oxa.ir.native import _breakpoint_translation_losses
+                    losses.extend(_breakpoint_translation_losses(ann.value, f"{path}[{index}].native[{b_ann_idx}]"))
     return out, losses
 
 
@@ -1164,28 +1166,35 @@ def encode_tool_result_block(
     losses: list[Loss] = []
 
     for index, inner in enumerate(block.content):
-        content_path = f"{path}.content[{index}]"
-        if isinstance(inner, RedactedThinkingBlock):
-            raise ValueError(f"anthropic: {content_path}: redacted_thinking is not permitted in tool_result")
         if isinstance(inner, TextBlock):
             if inner.citations:
-                raise ValueError(f"anthropic: {content_path}.citations: citations are not permitted in tool_result")
+                raise ValueError(
+                    f"anthropic: {path}.content[{index}].citations: citations are not permitted in tool_result"
+                )
+            item: dict[str, Any] = {"type": BLOCK_TYPE_TEXT, "text": inner.text}
             if inner.signature:
                 losses.append(
                     loss(
-                        f"{content_path}.signature",
+                        f"{path}.content[{index}].signature",
                         "signature",
                         LOSS_UNMAPPED_FIELD,
                         "Anthropic carries no signature field on text or tool_use blocks",
                     )
                 )
-            losses.extend(phase_omissions(f"{content_path}.phase", inner.phase))
-            item: dict[str, Any] = {"type": BLOCK_TYPE_TEXT, "text": inner.text}
-            cc = get_block_cache_control(inner.native)
-            if cc is not None:
-                item["cache_control"] = cc
+            if inner.phase:
+                losses.extend(
+                    phase_omissions(f"{path}.content[{index}].phase", inner.phase)
+                )
+            if inner.native:
+                cc = get_block_cache_control(inner.native)
+                if cc is not None:
+                    item["cache_control"] = cc
             wire_content.append(item)
-        elif isinstance(inner, ImageBlock):
+            continue
+        content_path = f"{path}.content[{index}]"
+        if isinstance(inner, RedactedThinkingBlock):
+            raise ValueError(f"anthropic: {content_path}: redacted_thinking is not permitted in tool_result")
+        if isinstance(inner, ImageBlock):
             img_wire, img_losses, mapped = encode_image_block(
                 inner.media_type, inner.data, inner.url, content_path, inner.native
             )
