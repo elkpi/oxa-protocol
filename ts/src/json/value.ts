@@ -14,7 +14,11 @@ import {
 } from "./types.js";
 
 export function sourceKeysOf(value: object): readonly string[] {
-  return jsonValueMeta(value)?.keys ?? Object.keys(value);
+  const meta = jsonValueMeta(value);
+  if (meta?.keys !== undefined) return meta.keys;
+  const keys = Object.keys(value);
+  if (meta?.source === true) meta.keys = keys;
+  return keys;
 }
 
 export function withSourceKeys(
