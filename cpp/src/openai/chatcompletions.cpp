@@ -633,6 +633,8 @@ static StatusOr<Conversion<ir::Request>> decode_request_unchecked(const json::Va
     }
 
     std::size_t index = 0;
+    std::string message_content_path;
+    message_content_path.reserve(32);
     while (index < marr.size()) {
         const auto& m = marr[index];
         const auto* role_val = m.find("role");
@@ -647,8 +649,10 @@ static StatusOr<Conversion<ir::Request>> decode_request_unchecked(const json::Va
                 std::string cr = cr_val && cr_val->is_string() ? cr_val->as_string() : "";
                 if (cr != "tool") break;
 
-                std::string content_path = "messages[" + std::to_string(index) + "].content";
-                OXA_ASSIGN_OR_RETURN(auto c_res, decode_content(cur.find("content"), content_path, false));
+                message_content_path.assign("messages[");
+                message_content_path += std::to_string(index);
+                message_content_path += "].content";
+                OXA_ASSIGN_OR_RETURN(auto c_res, decode_content(cur.find("content"), message_content_path, false));
                 losses.insert(losses.end(), c_res.second.begin(), c_res.second.end());
 
                 std::string cid;
@@ -687,8 +691,10 @@ static StatusOr<Conversion<ir::Request>> decode_request_unchecked(const json::Va
             continue;
         }
 
-        std::string content_path = "messages[" + std::to_string(index) + "].content";
-        OXA_ASSIGN_OR_RETURN(auto c_res, decode_content(m.find("content"), content_path, role == "user"));
+        message_content_path.assign("messages[");
+        message_content_path += std::to_string(index);
+        message_content_path += "].content";
+        OXA_ASSIGN_OR_RETURN(auto c_res, decode_content(m.find("content"), message_content_path, role == "user"));
         losses.insert(losses.end(), c_res.second.begin(), c_res.second.end());
         auto content = std::move(c_res.first);
 
@@ -699,7 +705,7 @@ static StatusOr<Conversion<ir::Request>> decode_request_unchecked(const json::Va
                     req.system.push_back(std::move(*tb));
                 } else {
                     losses.push_back(make_cc_loss(
-                        content_path, "content", ir::LOSS_UNSUPPORTED_SEMANTIC,
+                        message_content_path, "content", ir::LOSS_UNSUPPORTED_SEMANTIC,
                         "non-text content in Chat Completions system message has no IR equivalent"));
                 }
             }
@@ -716,8 +722,14 @@ static StatusOr<Conversion<ir::Request>> decode_request_unchecked(const json::Va
                 }
                 content.insert(content.begin(), ir::ThinkingBlock{reasoning->as_string(), std::nullopt});
             }
-            auto [tc_blocks, tc_losses] =
-                decode_tool_calls(m.find("tool_calls"), "messages[" + std::to_string(index) + "].tool_calls");
+            std::vector<ir::Block> tc_blocks;
+            std::vector<ir::Loss> tc_losses;
+            if (const auto* tcs = m.find("tool_calls"); tcs && tcs->is_array()) {
+                auto decoded =
+                    decode_tool_calls(tcs, "messages[" + std::to_string(index) + "].tool_calls");
+                tc_blocks = std::move(decoded.first);
+                tc_losses = std::move(decoded.second);
+            }
             const auto* refusal_val = m.find("refusal");
             if (refusal_val && !refusal_val->is_null() && !refusal_val->is_string()) {
                 return invalid_argument("chatcompletions: refusal must be a string");
