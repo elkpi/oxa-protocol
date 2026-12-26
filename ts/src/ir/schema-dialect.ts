@@ -1051,19 +1051,25 @@ function commonIssues(
 
 /** Prepares one site for a target (spec/24 §7). Throws an OxaError on a
  * structural error of N-SC-12; violations come back in `issues`. */
-function assertContainerDepth(value: JsonValue, depth: number): void {
-  if (!isObject(value) && !Array.isArray(value)) return;
+function assertContainerDepth(value: JsonValue, depth: number): boolean {
+  if (!isObject(value) && !Array.isArray(value)) return false;
   if (depth > SCHEMA_MAX_DEPTH)
     throw new OxaError(
       "invalid-input",
       `ir: schema nesting exceeds ${SCHEMA_MAX_DEPTH} levels`,
     );
+  let hasRef = false;
   if (Array.isArray(value)) {
-    for (const child of value) assertContainerDepth(child, depth + 1);
-    return;
+    for (const child of value) {
+      if (assertContainerDepth(child, depth + 1)) hasRef = true;
+    }
+    return hasRef;
   }
-  for (const name of sourceKeysOf(value))
-    assertContainerDepth(value[name]!, depth + 1);
+  for (const name of sourceKeysOf(value)) {
+    if (name === "$ref") hasRef = true;
+    if (assertContainerDepth(value[name]!, depth + 1)) hasRef = true;
+  }
+  return hasRef;
 }
 
 /** Plans one site for a target with the host check of N-SC-18 off. */
@@ -1082,7 +1088,7 @@ export function planSchemaHosted(
 ): SchemaPlan {
   if (!isObject(site.schema))
     throw new OxaError("type-violation", "ir: schema must be a JSON object");
-  assertContainerDepth(site.schema, 1);
+  const hasRef = assertContainerDepth(site.schema, 1);
   const geminiSource = site.source === SCHEMA_DIALECT_GEMINI_SCHEMA;
   switch (target) {
     case SCHEMA_TARGET_JSON_SCHEMA: {
@@ -1102,7 +1108,7 @@ export function planSchemaHosted(
         // sees the rewritten schema.
         const cycle =
           host === SCHEMA_HOST_ANTHROPIC
-            ? cycleNodeSet(schema, false)
+            ? cycleNodeSet(schema, false, hasRef)
             : new Set<JsonObject>();
         const validator = new HostValidator(host, cycle);
         validator.walk(schema, [], true);
@@ -1130,7 +1136,7 @@ export function planSchemaHosted(
         false,
         false,
         true,
-        cycleNodeSet(site.schema, true),
+        cycleNodeSet(site.schema, true, hasRef),
       );
       preferred.walk(site.schema, [], 1);
       if (preferred.issues.length === 0)
@@ -1791,68 +1797,16 @@ function cycleMembers(
   return members;
 }
 
-const GROUP_SCHEMA_KEYWORDS = new Set([
-  "$defs",
-  "definitions",
-  "patternProperties",
-  "dependentSchemas",
-]);
-const SINGLE_SCHEMA_KEYWORDS = new Set([
-  "items",
-  "contains",
-  "propertyNames",
-  "unevaluatedItems",
-  "unevaluatedProperties",
-  "not",
-  "if",
-  "then",
-  "else",
-  "contentSchema",
-  "additionalProperties",
-]);
-const ARRAY_SCHEMA_KEYWORDS = new Set([
-  "prefixItems",
-  "anyOf",
-  "allOf",
-  "oneOf",
-]);
-
-/** Structural child edges form a tree after the container depth check, so a
- * cycle can only involve a $ref; skip building the graph when none exists. */
-function hasRefKeyword(root: JsonObject): boolean {
-  const seen = new Set<JsonObject>();
-  const stack: JsonObject[] = [root];
-  while (stack.length > 0) {
-    const object = stack.pop()!;
-    if (seen.has(object)) continue;
-    seen.add(object);
-    for (const keyword of sourceKeysOf(object)) {
-      if (keyword === "$ref") return true;
-      const value = object[keyword]!;
-      if (keyword === "properties" || GROUP_SCHEMA_KEYWORDS.has(keyword)) {
-        if (isObject(value))
-          for (const name of sourceKeysOf(value)) {
-            const child = value[name]!;
-            if (isObject(child)) stack.push(child);
-          }
-      } else if (SINGLE_SCHEMA_KEYWORDS.has(keyword)) {
-        if (isObject(value)) stack.push(value);
-      } else if (ARRAY_SCHEMA_KEYWORDS.has(keyword)) {
-        if (Array.isArray(value))
-          for (const item of value) if (isObject(item)) stack.push(item);
-      }
-    }
-  }
-  return false;
-}
+const EMPTY_CYCLE: ReadonlySet<JsonObject> = new Set();
 
 /** Returns the subschemas on a cycle of the graph: Table GJ passes
  * requiredOnly true, Table A passes false (N-SC-21). */
 function cycleNodeSet(
   root: JsonObject,
   requiredOnly: boolean,
+  hasRef: boolean,
 ): ReadonlySet<JsonObject> {
-  if (!hasRefKeyword(root)) return new Set();
+  if (!hasRef) return EMPTY_CYCLE;
   const { nodes, order } = refGraph(root);
   const keep = requiredOnly
     ? (edge: RefEdge) => edge.ref || !edge.property || edge.required
