@@ -52,6 +52,9 @@ export interface AnthropicStreamDecoderOptions {
   readonly expectedSignatureOrigin?: SignatureOrigin;
 }
 
+const NO_LOSSES: readonly Loss[] = [];
+const NO_STRINGS: readonly string[] = [];
+
 /** Incrementally converts Anthropic Messages event objects to IR events. */
 export class AnthropicStreamDecoder {
   readonly #modelMapper: ModelMapper | undefined;
@@ -90,16 +93,21 @@ export class AnthropicStreamDecoder {
   Feed(event: AnthropicStreamEvent): readonly Event[] {
     const before = this.#losses.length;
     const events = this.#feed(event);
-    const added = this.#losses.slice(before);
+    const added =
+      this.#losses.length === before ? NO_LOSSES : this.#losses.slice(before);
     const audit = auditWire(
       event,
       ANTHROPIC_STREAM_EVENT,
-      droppedUnits(added),
+      added.length === 0 ? NO_STRINGS : droppedUnits(added),
       undefined,
       added.length > 0,
     );
-    const produced = mergeWireLosses(added, audit);
-    this.#losses = this.#losses.slice(0, before).concat(produced);
+    const produced =
+      added.length === 0 && audit.losses.length === 0
+        ? NO_LOSSES
+        : mergeWireLosses(added, audit);
+    this.#losses.length = before;
+    for (const loss of produced) this.#losses.push(loss);
     this.#signatures?.observe(events);
     return events;
   }
