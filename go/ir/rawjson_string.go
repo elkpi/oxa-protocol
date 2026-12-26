@@ -159,6 +159,57 @@ func JSONStringEnd(raw []byte, pos int) (int, bool) {
 	return 0, false
 }
 
+// JSONStringToken scans the string token that starts at raw[pos], which must
+// be its opening quote. It returns the index just past the token and whether
+// the body between the quotes is plain printable ASCII: no escape, no control
+// byte and no byte at or above 0x80, so the body bytes are the decoded string.
+// ok is false when raw[pos] is not a quote or the token never closes; a
+// non-plain token that closes still reports ok, and JSONStringValue then
+// decides whether its escapes are valid.
+func JSONStringToken(raw []byte, pos int) (end int, plain bool, ok bool) {
+	if pos < 0 || pos >= len(raw) || raw[pos] != '"' {
+		return 0, false, false
+	}
+	const (
+		ones      = 0x0101010101010101
+		high      = 0x8080808080808080
+		quote     = 0x2222222222222222
+		backslash = 0x5C5C5C5C5C5C5C5C
+		space     = 0x2020202020202020
+	)
+	for index := pos + 1; index < len(raw); {
+		if len(raw)-index >= 8 {
+			word := binary.LittleEndian.Uint64(raw[index:])
+			quoted := word ^ quote
+			escaped := word ^ backslash
+			// All eight bytes plain: no high bit, no quote, no backslash,
+			// no byte below 0x20. Only valid when no byte is >= 0x80, which
+			// word&high == 0 establishes, so word-space&^word&high catches
+			// control bytes here.
+			if word&high == 0 && (quoted-ones)&^quoted&high == 0 &&
+				(escaped-ones)&^escaped&high == 0 && (word-space)&^word&high == 0 {
+				index += 8
+				continue
+			}
+		}
+		// Confirm byte by byte up to the first byte that is not plain.
+		for index < len(raw) {
+			b := raw[index]
+			switch {
+			case b == '"':
+				return index + 1, true, true
+			case b == '\\' || b < 0x20 || b >= 0x80:
+				// Not plain: the token end still follows the escape rules.
+				end, ok := JSONStringEnd(raw, pos)
+				return end, false, ok
+			default:
+				index++
+			}
+		}
+	}
+	return 0, false, false
+}
+
 // jsonUnicodeEscape reads the \uXXXX escape at the start of s.
 func jsonUnicodeEscape(s []byte) (rune, bool) {
 	if len(s) < 6 || s[0] != '\\' || s[1] != 'u' {
