@@ -91,7 +91,13 @@ export class AnthropicStreamDecoder {
     const before = this.#losses.length;
     const events = this.#feed(event);
     const added = this.#losses.slice(before);
-    const audit = auditWire(event, ANTHROPIC_STREAM_EVENT, droppedUnits(added));
+    const audit = auditWire(
+      event,
+      ANTHROPIC_STREAM_EVENT,
+      droppedUnits(added),
+      undefined,
+      added.length > 0,
+    );
     const produced = mergeWireLosses(added, audit);
     this.#losses = this.#losses.slice(0, before).concat(produced);
     this.#signatures?.observe(events);

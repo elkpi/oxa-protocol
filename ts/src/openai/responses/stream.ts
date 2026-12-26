@@ -232,7 +232,13 @@ export class ResponsesStreamDecoder {
     // its source members wherever this event carries them, without absorbing
     // a later supported part (spec/20 N-S-3).
     dropped.push(...this.#absorbedEventPaths(event));
-    const audit = auditWire(event, RESPONSES_STREAM_EVENT, dropped);
+    const audit = auditWire(
+      event,
+      RESPONSES_STREAM_EVENT,
+      dropped,
+      undefined,
+      added.length > 0,
+    );
     const produced = mergeWireLosses(added, audit);
     this.#losses = this.#losses.slice(0, before).concat(produced);
     return events;

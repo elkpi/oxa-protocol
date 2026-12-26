@@ -332,7 +332,13 @@ export function decodeRequest(
   options: NonstreamOptions = {},
 ): ConversionResult<Request> {
   const result = decodeRequestObject(wire, options);
-  const audit = auditWire(wire, ANTHROPIC_REQUEST, droppedUnits(result.losses));
+  const audit = auditWire(
+    wire,
+    ANTHROPIC_REQUEST,
+    droppedUnits(result.losses),
+    undefined,
+    result.losses.length > 0,
+  );
   return { value: result.value, losses: mergeWireLosses(result.losses, audit) };
 }
 
@@ -782,6 +788,8 @@ export function decodeResponse(
     wire,
     ANTHROPIC_RESPONSE,
     droppedUnits(result.losses),
+    undefined,
+    result.losses.length > 0,
   );
   return { value: result.value, losses: mergeWireLosses(result.losses, audit) };
 }
