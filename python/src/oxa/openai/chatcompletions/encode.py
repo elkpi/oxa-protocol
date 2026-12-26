@@ -57,6 +57,7 @@ from oxa.openai.chatcompletions.constants import (
     FINISH_REASON_STOP,
     FINISH_REASON_TOOL_CALLS,
     OBJECT_CHAT_COMPLETION,
+    ROLE_ASSISTANT,
     ROLE_DEVELOPER,
     ROLE_SYSTEM,
     ROLE_USER,
@@ -366,6 +367,19 @@ def _encode_request(
 
     for index, message in enumerate(req.messages):
         if message.role == IR_ROLE_ASSISTANT:
+            simple_assistant = False
+            if len(message.content) == 1 and isinstance(message.content[0], TextBlock):
+                block = message.content[0]
+                if not block.signature and not block.phase and not block.citations:
+                    validate_block_standard_fields(
+                        block, f"messages[{index}].content[0]"
+                    )
+                    out["messages"].append(
+                        {"role": ROLE_ASSISTANT, "content": block.text}
+                    )
+                    simple_assistant = True
+            if simple_assistant:
+                continue
             msg, msg_losses = encode_assistant_message(
                 message.content,
                 f"messages[{index}].content",
@@ -376,6 +390,20 @@ def _encode_request(
             out["messages"].append(msg)
             losses.extend(msg_losses)
         elif message.role == IR_ROLE_USER:
+            if (
+                len(message.content) == 1
+                and isinstance(message.content[0], TextBlock)
+                and not message.content[0].signature
+                and not message.content[0].phase
+                and not message.content[0].citations
+                and not message.content[0].native
+            ):
+                block = message.content[0]
+                validate_block_standard_fields(
+                    block, f"messages[{index}].content[0]"
+                )
+                out["messages"].append({"role": ROLE_USER, "content": block.text})
+                continue
             normal: list[Block] = []
             normal_positions: list[int] = []
             results: list[tuple[int, Block]] = []
