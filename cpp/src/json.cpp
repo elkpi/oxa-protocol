@@ -70,17 +70,6 @@ private:
         }
     }
 
-    Status expect(char c) {
-        if (pos_ >= text_.size() || text_[pos_] != c) {
-            std::string msg = "json: expected '";
-            msg += c;
-            msg += "'";
-            return invalid_argument(std::move(msg));
-        }
-        ++pos_;
-        return ok_status();
-    }
-
     StatusOr<Value> parse_value(std::size_t depth) {
         if (depth > kMaxDepth) {
             return resource_exhausted("json: nesting too deep");
@@ -113,7 +102,10 @@ private:
 
     StatusOr<Value> parse_object(std::size_t depth) {
         const std::size_t start = pos_;
-        OXA_RETURN_IF_ERROR(expect('{'));
+        if (pos_ >= text_.size() || text_[pos_] != '{') {
+            return invalid_argument("json: expected '{'");
+        }
+        ++pos_;
         Object obj;
         skip_ws();
         if (peek() == '}') {
@@ -124,7 +116,10 @@ private:
             skip_ws();
             OXA_ASSIGN_OR_RETURN(std::string key, parse_string_body());
             skip_ws();
-            OXA_RETURN_IF_ERROR(expect(':'));
+            if (pos_ >= text_.size() || text_[pos_] != ':') {
+                return invalid_argument("json: expected ':'");
+            }
+            ++pos_;
             skip_ws();
             if (track_paths_) path_.push_back(key);
             OXA_ASSIGN_OR_RETURN(Value v, parse_value(depth + 1));
@@ -150,7 +145,10 @@ private:
 
     StatusOr<Value> parse_array(std::size_t depth) {
         const std::size_t start = pos_;
-        OXA_RETURN_IF_ERROR(expect('['));
+        if (pos_ >= text_.size() || text_[pos_] != '[') {
+            return invalid_argument("json: expected '['");
+        }
+        ++pos_;
         Array arr;
         skip_ws();
         if (peek() == ']') {
@@ -177,7 +175,10 @@ private:
     }
 
     StatusOr<std::string> parse_string_body() {
-        OXA_RETURN_IF_ERROR(expect('"'));
+        if (pos_ >= text_.size() || text_[pos_] != '"') {
+            return invalid_argument("json: expected '\"'");
+        }
+        ++pos_;
         // Most strings have no escapes; scan to the closing quote and copy
         // the whole run in one allocation.
         const std::size_t run_start = pos_;
