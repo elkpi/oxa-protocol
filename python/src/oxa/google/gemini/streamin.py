@@ -111,6 +111,21 @@ class StreamDecoder:
         self._feed_added_skipped_calls: list[str] = []
         self._feed_added_used_call_ids: list[str] = []
         self._feed_added_loss_seen: list[str] = []
+        self._snapshot_state = _GeminiSnapshot(
+            id="",
+            model="",
+            started=False,
+            done=False,
+            next_index=0,
+            open_index=-1,
+            open_kind="",
+            buffered_len=0,
+            losses_len=0,
+            usage=self._usage,
+            pending_metadata_len=0,
+            text_block_seen=False,
+            stream_text_len=0,
+        )
         self._signature_collector = (
             SignatureCollector(SIGNATURE_ORIGIN_GENERATE_CONTENT)
             if signature_bindings
@@ -130,26 +145,26 @@ class StreamDecoder:
         return self._feed_document(document.data, document)
 
     def _snapshot(self) -> _GeminiSnapshot:
-        return _GeminiSnapshot(
-            id=self._id,
-            model=self._model,
-            started=self._started,
-            done=self._done,
-            next_index=self._next_index,
-            open_index=self._open_index,
-            open_kind=self._open_kind,
-            buffered_len=len(self._buffered),
-            losses_len=len(self._losses),
-            usage=self._usage,
-            pending_metadata_len=len(self._pending_metadata),
-            text_block_seen=self._text_block_seen,
-            stream_text_len=len(self._stream_text),
-        )
+        snapshot = self._snapshot_state
+        snapshot.id = self._id
+        snapshot.model = self._model
+        snapshot.started = self._started
+        snapshot.done = self._done
+        snapshot.next_index = self._next_index
+        snapshot.open_index = self._open_index
+        snapshot.open_kind = self._open_kind
+        snapshot.buffered_len = len(self._buffered)
+        snapshot.losses_len = len(self._losses)
+        snapshot.usage = self._usage
+        snapshot.pending_metadata_len = len(self._pending_metadata)
+        snapshot.text_block_seen = self._text_block_seen
+        snapshot.stream_text_len = len(self._stream_text)
+        return snapshot
 
     def _reset_feed_additions(self) -> None:
-        self._feed_added_skipped_calls = []
-        self._feed_added_used_call_ids = []
-        self._feed_added_loss_seen = []
+        self._feed_added_skipped_calls.clear()
+        self._feed_added_used_call_ids.clear()
+        self._feed_added_loss_seen.clear()
 
     def _restore(self, snapshot: _GeminiSnapshot) -> None:
         self._id = snapshot.id
@@ -476,7 +491,7 @@ class StreamDecoder:
                 )
             )
             return
-        if any(k in part for k in ("inlineData", "fileData")):
+        if "inlineData" in part or "fileData" in part:
             self._add(
                 Loss(
                     path=path,
@@ -486,9 +501,11 @@ class StreamDecoder:
                 )
             )
             return
-        if any(
-            k in part
-            for k in ("toolCall", "toolResponse", "executableCode", "codeExecutionResult")
+        if (
+            "toolCall" in part
+            or "toolResponse" in part
+            or "executableCode" in part
+            or "codeExecutionResult" in part
         ):
             self._add(
                 Loss(
