@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import re
 from functools import wraps
+from json.decoder import scanstring
 from typing import Any, Literal
 
 from oxa.ir import Loss
@@ -15,12 +16,12 @@ def _reject_constant(value: str) -> None:
 
 
 def _reject_duplicate_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
-    seen: set[str] = set()
-    for key, _ in pairs:
-        if key in seen:
+    result: dict[str, Any] = {}
+    for key, value in pairs:
+        if key in result:
             raise ValueError(f"duplicate object key: {key}")
-        seen.add(key)
-    return dict(pairs)
+        result[key] = value
+    return result
 
 
 def reject_duplicate_keys(raw_text: str) -> None:
@@ -58,53 +59,121 @@ def format_path(path: tuple[str | int, ...]) -> str:
 
 class RawDocument:
     def __init__(self, text: str):
-        reject_duplicate_keys(text)
         self.text = text
         self.decoder = json.JSONDecoder(parse_constant=_reject_constant)
-        self.data = json.loads(text, parse_constant=_reject_constant)
+        try:
+            self.data = json.loads(
+                text,
+                object_pairs_hook=_reject_duplicate_keys,
+                parse_constant=_reject_constant,
+            )
+        except ValueError as exc:
+            # A duplicate key must keep winning over a later or earlier
+            # non-standard constant, as it did when duplicate rejection ran
+            # as a separate pass before parsing.
+            if str(exc).startswith("invalid JSON constant:"):
+                reject_duplicate_keys(text)
+            raise
         self.tokens: dict[tuple[str | int, ...], tuple[int, int]] = {}
         self.key_positions: dict[tuple[str | int, ...], int] = {}
-        self._locate(self._space(0), ())
+        self._locate()
 
     def _space(self, position: int) -> int:
         while position < len(self.text) and self.text[position] in " \t\r\n":
             position += 1
         return position
 
-    def _locate(self, position: int, path: tuple[str | int, ...]) -> int:
-        start = position
-        token = self.text[position]
-        if token == "{":
-            position = self._space(position + 1)
-            while self.text[position] != "}":
-                key_start = position
-                key, position = self.decoder.raw_decode(self.text, position)
-                child_path = path + (key,)
-                self.key_positions[child_path] = key_start
-                position = self._space(position)
-                position = self._space(position + 1)  # colon
-                position = self._locate(position, child_path)
-                position = self._space(position)
-                if self.text[position] == "}":
+    def _locate(self) -> None:
+        text = self.text
+        tokens = self.tokens
+        key_positions = self.key_positions
+        n = len(text)
+        scan = scanstring
+        pos = 0
+        while pos < n and text[pos] in " \t\r\n":
+            pos += 1
+        # Each frame is [container path, start offset, is_object, next index].
+        stack: list[list[Any]] = []
+        path: tuple[str | int, ...] = ()
+        while True:
+            start = pos
+            token = text[pos]
+            if token == "{" or token == "[":
+                is_object = token == "{"
+                stack.append([path, start, is_object, 1])
+                pos += 1
+                while pos < n and text[pos] in " \t\r\n":
+                    pos += 1
+                if is_object:
+                    if text[pos] == "}":
+                        end = pos + 1
+                        frame = stack.pop()
+                        tokens[frame[0]] = (frame[1], end)
+                        path = frame[0]
+                        pos = end
+                    else:
+                        key_start = pos
+                        key, pos = scan(text, pos + 1)
+                        child = path + (key,)
+                        key_positions[child] = key_start
+                        while pos < n and text[pos] in " \t\r\n":
+                            pos += 1
+                        pos += 1  # colon
+                        while pos < n and text[pos] in " \t\r\n":
+                            pos += 1
+                        path = child
+                        continue
+                else:
+                    if text[pos] == "]":
+                        end = pos + 1
+                        frame = stack.pop()
+                        tokens[frame[0]] = (frame[1], end)
+                        path = frame[0]
+                        pos = end
+                    else:
+                        path = path + (0,)
+                        continue
+            elif token == '"':
+                _, end = scan(text, pos + 1)
+                tokens[path] = (start, end)
+                pos = end
+            else:
+                end = pos
+                while end < n and text[end] not in " \t\r\n,}]":
+                    end += 1
+                tokens[path] = (start, end)
+                pos = end
+            while stack:
+                frame = stack[-1]
+                while pos < n and text[pos] in " \t\r\n":
+                    pos += 1
+                if text[pos] == ",":
+                    pos += 1
+                    while pos < n and text[pos] in " \t\r\n":
+                        pos += 1
+                    if frame[2]:
+                        key_start = pos
+                        key, pos = scan(text, pos + 1)
+                        child = frame[0] + (key,)
+                        key_positions[child] = key_start
+                        while pos < n and text[pos] in " \t\r\n":
+                            pos += 1
+                        pos += 1  # colon
+                        while pos < n and text[pos] in " \t\r\n":
+                            pos += 1
+                        path = child
+                    else:
+                        index = frame[3]
+                        frame[3] = index + 1
+                        path = frame[0] + (index,)
                     break
-                position = self._space(position + 1)  # comma
-            end = position + 1
-        elif token == "[":
-            position = self._space(position + 1)
-            index = 0
-            while self.text[position] != "]":
-                child_path = path + (index,)
-                position = self._locate(position, child_path)
-                index += 1
-                position = self._space(position)
-                if self.text[position] == "]":
-                    break
-                position = self._space(position + 1)  # comma
-            end = position + 1
-        else:
-            _, end = self.decoder.raw_decode(self.text, position)
-        self.tokens[path] = (start, end)
-        return end
+                top = stack.pop()
+                end = pos + 1
+                tokens[top[0]] = (top[1], end)
+                path = top[0]
+                pos = end
+            if not stack:
+                return
 
     def field(self, path: str | tuple[str | int, ...]) -> str | None:
         p = path if isinstance(path, tuple) else parse_path(path)
