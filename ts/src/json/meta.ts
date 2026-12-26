@@ -8,21 +8,34 @@ export interface JsonValueMeta {
   source?: boolean;
 }
 
-const metas = new WeakMap<object, JsonValueMeta>();
+/** Hidden symbol property for metadata on extensible parser-owned values. */
+const META = Symbol("oxa.jsonMeta");
+const fallbackMetas = new WeakMap<object, JsonValueMeta>();
+
+type WithMeta = { [META]?: JsonValueMeta };
 
 export function jsonValueMeta(value: object): JsonValueMeta | undefined {
-  return metas.get(value);
+  return (value as WithMeta)[META] ?? fallbackMetas.get(value);
 }
 
 export function setJsonValueMeta(value: object, meta: JsonValueMeta): void {
-  metas.set(value, meta);
+  if (Object.isExtensible(value)) {
+    Object.defineProperty(value, META, {
+      value: meta,
+      enumerable: false,
+      writable: true,
+      configurable: true,
+    });
+  } else {
+    fallbackMetas.set(value, meta);
+  }
 }
 
 export function ensureJsonValueMeta(value: object): JsonValueMeta {
-  let meta = metas.get(value);
+  let meta = jsonValueMeta(value);
   if (meta === undefined) {
     meta = {};
-    metas.set(value, meta);
+    setJsonValueMeta(value, meta);
   }
   return meta;
 }
