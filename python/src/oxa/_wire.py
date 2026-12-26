@@ -451,26 +451,29 @@ def _audit(
     positions: dict[tuple[str | int, ...], int] = {}
     if track_positions and document:
         positions.update(document.key_positions)
-    dropped = {loss.path for loss in existing if loss.reason == "unsupported-semantic"}
-    # A parent-level extra_content loss covers the whole extension unit; do not
-    # additionally audit its child keys (spec/10 N-CC-18).
-    dropped.update(
-        f"{loss.path}.extra_content"
-        for loss in existing
-        if loss.field == "extra_content"
-    )
-    # A skipped part is carried as the event's `part` member; absorb its
-    # children so an unmodeled field inside the dropped unit does not produce
-    # a second loss (spec/02 §4, spec/20 N-S-3).
-    for path in list(dropped):
-        part_source = part_source_path(path)
-        if part_source is not None:
-            dropped.add(part_source)
+    dropped: set[str] = set()
+    if existing:
+        dropped = {loss.path for loss in existing if loss.reason == "unsupported-semantic"}
+        # A parent-level extra_content loss covers the whole extension unit; do
+        # not additionally audit its child keys (spec/10 N-CC-18).
+        dropped.update(
+            f"{loss.path}.extra_content"
+            for loss in existing
+            if loss.field == "extra_content"
+        )
+        # A skipped part is carried as the event's `part` member; absorb its
+        # children so an unmodeled field inside the dropped unit does not produce
+        # a second loss (spec/02 §4, spec/20 N-S-3).
+        for path in list(dropped):
+            part_source = part_source_path(path)
+            if part_source is not None:
+                dropped.add(part_source)
     # Chunk array positions of native units already reported unsupported are
     # absorbed too, so their later deltas add no audit losses (spec/20 N-S-10).
-    for path in absorbed_paths:
-        dropped.add(path)
-        dropped.add(f"{path}.extra_content")
+    if absorbed_paths:
+        for path in absorbed_paths:
+            dropped.add(path)
+            dropped.add(f"{path}.extra_content")
     fallback = 1 << 60
 
     def visit(value: Any, shape: str, path: tuple[str | int, ...]):
@@ -631,7 +634,9 @@ def audit_decode(face: str, kind: str):
                     raise ValueError(f"{face}: raw text does not match the input object")
             value, losses = function(wire, document or "", table)
             audited, positions = _audit(wire, face, kind, document, losses)
-            return value, _merge(losses, audited, positions)
+            if losses or audited:
+                return value, _merge(losses, audited, positions)
+            return value, []
         return convert
     return decorate
 
@@ -656,21 +661,27 @@ def audit_feed(face: str):
             snapshot = begin_feed() if begin_feed is not None else None
             try:
                 events = function(self, wire, document or "")
-                absorbed = tuple(getattr(self, "_skipped_tool_positions", ()))
-                if hasattr(self, "_absorbed_event_paths"):
-                    absorbed += tuple(self._absorbed_event_paths(wire))
+                skipped_positions = getattr(self, "_skipped_tool_positions", ())
+                absorbed = tuple(skipped_positions) if skipped_positions else ()
+                absorbed_event_paths = getattr(self, "_absorbed_event_paths", None)
+                if absorbed_event_paths is not None:
+                    extra = absorbed_event_paths(wire)
+                    if extra:
+                        absorbed += extra
+                existing = self._losses[before:]
                 audited, positions = _audit(
                     wire,
                     face,
                     "event",
                     document,
-                    self._losses[before:],
+                    existing,
                     absorbed_paths=absorbed,
                     shape_overrides=getattr(self, "_tool_call_shapes", None),
                 )
                 if is_skipped:
                     audited = [l for l in audited if l.path in ("type", "index", "item_id", "output_index", "content_index")]
-                self._losses[before:] = _merge(self._losses[before:], audited, positions)
+                if existing or audited:
+                    self._losses[before:] = _merge(existing, audited, positions)
             except Exception:
                 if begin_feed is not None:
                     restore_feed = getattr(self, "_restore_feed", None)

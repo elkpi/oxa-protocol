@@ -462,6 +462,8 @@ class StreamDecoder:
         losses (spec/20 N-S-3).
         """
         kind = ev.get("type")
+        if not self._skipped_items and not self._skipped_parts:
+            return ()
         output_index = ev.get("output_index")
         if not isinstance(output_index, int):
             output_index = -1
