@@ -1,10 +1,5 @@
 import { isJsonNumber, parseJson, type JsonObject } from "./index.js";
-import {
-  sourceKeysOf,
-  sourceTextOf,
-  withSourceKeys,
-  withSourceText,
-} from "./value.js";
+import { sourceKeysOf } from "./value.js";
 import { OxaError } from "../error.js";
 import type { Loss } from "../loss.js";
 import { parsePath, type PathSegment } from "./path.js";
@@ -284,6 +279,8 @@ function joinPath(base: string, key: string): string {
   return base === "" ? key : `${base}.${key}`;
 }
 
+const INDEX_KEYS = new Set(["index", "output_index", "content_index"]);
+
 export function parseWireEvent(raw: string, spec: WireAuditSpec): unknown {
   const root = parseJson(raw);
   if (
@@ -294,48 +291,35 @@ export function parseWireEvent(raw: string, spec: WireAuditSpec): unknown {
   ) {
     throw new OxaError("type-violation", "stream event must be an object");
   }
-  const native = (node: unknown, shape: WireAuditSpec | undefined): unknown => {
+  const normalize = (node: unknown, shape: WireAuditSpec | undefined): void => {
     if (node === null || typeof node !== "object" || shape === undefined)
-      return node;
-    if (Array.isArray(node))
-      return shape.items === undefined
-        ? node
-        : node.map((item) => native(item, shape.items));
+      return;
+    if (Array.isArray(node)) {
+      const items = shape.items;
+      if (items === undefined) return;
+      for (let index = 0; index < node.length; index += 1) {
+        if (index in node) normalize(node[index], items);
+      }
+      return;
+    }
     const object = node as JsonObject;
     const effective =
       shape.variant === undefined ? shape : shape.variant(object);
-    if (effective?.fields === undefined) return node;
-    const copy: Record<string, unknown> = {};
+    const fields = effective?.fields;
+    if (fields === undefined) return;
     for (const key of sourceKeysOf(object)) {
+      if (!Object.prototype.hasOwnProperty.call(fields, key)) continue;
       const value = object[key];
-      let mapped: unknown = value;
-      if (Object.prototype.hasOwnProperty.call(effective.fields, key)) {
-        if (
-          ["index", "output_index", "content_index"].includes(key) &&
-          isJsonNumber(value)
-        ) {
-          if (!value.isInteger || !Number.isSafeInteger(Number(value.token))) {
-            throw new OxaError(
-              "type-violation",
-              `${key} must be a safe integer`,
-            );
-          }
-          mapped = Number(value.token);
-        } else {
-          mapped = native(value, effective.fields[key]);
+      if (INDEX_KEYS.has(key) && isJsonNumber(value)) {
+        if (!value.isInteger || !Number.isSafeInteger(Number(value.token))) {
+          throw new OxaError("type-violation", `${key} must be a safe integer`);
         }
+        (object as Record<string, unknown>)[key] = Number(value.token);
+      } else {
+        normalize(value, fields[key]);
       }
-      Object.defineProperty(copy, key, {
-        value: mapped,
-        enumerable: true,
-        writable: true,
-        configurable: true,
-      });
     }
-    withSourceKeys(copy as JsonObject, sourceKeysOf(object));
-    const source = sourceTextOf(object);
-    if (source !== undefined) withSourceText(copy as JsonObject, source);
-    return copy;
   };
-  return native(root, spec);
+  normalize(root, spec);
+  return root;
 }
