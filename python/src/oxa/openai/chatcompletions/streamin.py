@@ -446,6 +446,13 @@ class StreamDecoder:
         return events
 
     def _finish_tool_extensions(self, before: int) -> None:
+        if (
+            not self._staged_extensions
+            and not self._dropped_paths
+            and not self._resolution_queue
+            and before == len(self._losses)
+        ):
+            return
         if self._staged_extensions:
             index = before
             occurrences: list[tuple[_StreamToolCall, _ToolExtensionOccurrence]] = []

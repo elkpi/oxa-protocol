@@ -126,6 +126,9 @@ class _PendingSkippedPart:
 class StreamDecoder:
     """Incrementally converts an OpenAI Responses event stream into IR events."""
 
+    _skipped_tool_positions: tuple[str, ...] = ()
+    _tool_call_shapes: dict[tuple[str | int, ...], str] | None = None
+
     __slots__ = (
         "_table",
         "_losses",

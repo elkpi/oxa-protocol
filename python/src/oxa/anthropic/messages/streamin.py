@@ -61,6 +61,9 @@ from oxa.modelmap import Table
 
 
 class StreamDecoder:
+    _skipped_tool_positions: tuple[str, ...] = ()
+    _tool_call_shapes: dict[tuple[str | int, ...], str] | None = None
+
     """Incrementally converts an Anthropic Messages event stream into IR events."""
 
     __slots__ = (
