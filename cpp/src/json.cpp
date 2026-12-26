@@ -34,7 +34,7 @@ private:
     std::string_view text_;
     bool allow_raw_numbers_ = false;
     std::vector<std::vector<std::string_view>> raw_number_paths_;
-    std::vector<std::string> path_;
+    std::vector<std::string_view> path_;
     std::size_t pos_ = 0;
 
     bool raw_number_allowed() const noexcept {
@@ -126,10 +126,10 @@ private:
             path_.push_back(key);
             OXA_ASSIGN_OR_RETURN(Value v, parse_value(depth + 1));
             path_.pop_back();
-            if (obj.find(key) != obj.end()) {
+            auto inserted = obj.try_emplace(std::move(key), std::move(v));
+            if (!inserted.second) {
                 return invalid_argument("json: duplicate object key: " + key);
             }
-            obj.insert_or_assign(std::move(key), std::move(v));
             skip_ws();
             char c = peek();
             if (c == ',') {
@@ -175,7 +175,20 @@ private:
 
     StatusOr<std::string> parse_string_body() {
         OXA_RETURN_IF_ERROR(expect('"'));
-        std::string out;
+        // Most strings have no escapes; scan to the closing quote and copy
+        // the whole run in one allocation.
+        const std::size_t run_start = pos_;
+        while (pos_ < text_.size()) {
+            const unsigned char c = static_cast<unsigned char>(text_[pos_]);
+            if (c == '"') {
+                std::string out(text_.substr(run_start, pos_ - run_start));
+                ++pos_;
+                return out;
+            }
+            if (c == '\\' || c < 0x20) break;
+            ++pos_;
+        }
+        std::string out(text_.substr(run_start, pos_ - run_start));
         while (true) {
             if (pos_ >= text_.size()) {
                 return invalid_argument("json: unterminated string");
