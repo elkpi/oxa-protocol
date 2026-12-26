@@ -113,8 +113,8 @@ class _StreamEncodeBlock:
     index: int
     kind: str
     content_index: int
-    text: str = ""
     tool_input: str = ""
+    text_fragments: list[str] = field(default_factory=list)
     fragments: list[str] = field(default_factory=list)
     signature: str = ""
     reasoning_content: bool = False
@@ -372,7 +372,7 @@ class StreamEncoder:
                     return [], []
                 if not isinstance(ev.delta, TextDelta):
                     raise ValueError("responses: TextBlock received non-text delta")
-                self._active_block.text += ev.delta.text
+                self._active_block.text_fragments.append(ev.delta.text)
                 return [
                     {
                         "type": EVENT_TYPE_RESPONSE_OUTPUT_TEXT_DELTA,
@@ -385,7 +385,7 @@ class StreamEncoder:
 
             if self._active_block.kind == "reasoning":
                 if isinstance(ev.delta, ThinkingDelta):
-                    self._active_block.text += ev.delta.text
+                    self._active_block.text_fragments.append(ev.delta.text)
                     event_type = (
                         EVENT_TYPE_RESPONSE_REASONING_TEXT_DELTA
                         if self._active_block.reasoning_content
@@ -528,7 +528,7 @@ class StreamEncoder:
             index=index,
             kind="message",
             content_index=content_index,
-            text=text,
+            text_fragments=[text] if text else [],
         )
         out.append(
             {
@@ -608,7 +608,7 @@ class StreamEncoder:
             index=index,
             kind="reasoning",
             content_index=content_index,
-            text=block.thinking,
+            text_fragments=[block.thinking] if block.thinking else [],
             signature=block.signature or "",
             reasoning_content=reasoning_content,
         )
@@ -656,9 +656,10 @@ class StreamEncoder:
         self._active_block = None
 
         content_idx = block.content_index
+        text = "".join(block.text_fragments)
         part = {
             "type": PART_TYPE_OUTPUT_TEXT,
-            "text": block.text,
+            "text": text,
             "annotations": [],
         }
         self._active_item.content[content_idx] = part
@@ -671,7 +672,7 @@ class StreamEncoder:
                 "item_id": item_id,
                 "output_index": output_index,
                 "content_index": block.content_index,
-                "text": block.text,
+                "text": text,
             },
             {
                 "type": EVENT_TYPE_RESPONSE_CONTENT_PART_DONE,
@@ -688,8 +689,9 @@ class StreamEncoder:
         assert self._active_block is not None
         block = self._active_block
         active = self._active_item
+        text = "".join(block.text_fragments)
         if block.reasoning_content:
-            active.content[block.content_index]["text"] = block.text
+            active.content[block.content_index]["text"] = text
             part = dict(active.content[block.content_index])
             self._active_block = None
             return [
@@ -698,7 +700,7 @@ class StreamEncoder:
                     "item_id": active.id,
                     "output_index": active.output_index,
                     "content_index": block.content_index,
-                    "text": block.text,
+                    "text": text,
                 },
                 {
                     "type": EVENT_TYPE_RESPONSE_CONTENT_PART_DONE,
@@ -708,7 +710,7 @@ class StreamEncoder:
                     "part": part,
                 },
             ], []
-        active.summary[block.content_index]["text"] = block.text
+        active.summary[block.content_index]["text"] = text
         part = dict(active.summary[block.content_index])
         losses: list[Loss] = []
         self._active_block = None
