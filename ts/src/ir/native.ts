@@ -313,6 +313,25 @@ function validatePositionalAnnotations(
   }
 }
 
+const annotationValueCache = new Map<string, unknown>();
+const ANNOTATION_CACHE_LIMIT = 64;
+const ANNOTATION_CACHE_MAX_LENGTH = 4096;
+
+/** Validation only reads the parsed value, so identical annotation payloads
+ * (such as one container path repeated by every flattened tool) can share it. */
+function parseAnnotationValue(value: string): unknown {
+  const cached = annotationValueCache.get(value);
+  if (cached !== undefined) return cached;
+  const parsed = JSON.parse(value);
+  if (value.length <= ANNOTATION_CACHE_MAX_LENGTH) {
+    if (annotationValueCache.size >= ANNOTATION_CACHE_LIMIT) {
+      annotationValueCache.clear();
+    }
+    annotationValueCache.set(value, parsed);
+  }
+  return parsed;
+}
+
 function validateAnnotations(
   annotations: readonly NativeAnnotation[],
   host: HostType,
@@ -337,7 +356,7 @@ function validateAnnotations(
     }
     let parsedJson: any;
     try {
-      parsedJson = JSON.parse(ann.value);
+      parsedJson = parseAnnotationValue(ann.value);
     } catch {
       throw new OxaError(
         "invalid-input",
