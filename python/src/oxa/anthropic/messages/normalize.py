@@ -156,6 +156,16 @@ def decode_content(
         for index, block in enumerate(content):
             if not isinstance(block, dict):
                 raise ValueError(f"anthropic: {path}[{index}] must be a block object")
+            if (
+                block.get("type") == BLOCK_TYPE_TEXT
+                and "citations" not in block
+                and not (is_request and "cache_control" in block)
+            ):
+                text_val = block.get("text")
+                if not isinstance(text_val, str):
+                    raise ValueError(f"anthropic: {path}[{index}].text must be a string")
+                out.append(TextBlock(text=text_val))
+                continue
             decoded, b_losses, mapped = decode_block(
                 block, f"{path}[{index}]", raw_text, custom_tools, custom_call_ids, declared_tools, is_request=is_request
             )
