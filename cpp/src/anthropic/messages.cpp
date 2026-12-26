@@ -2255,13 +2255,13 @@ StatusOr<ir::StrictWire> encode_request_strict_schema(const ir::Request& req, co
     OXA_ASSIGN_OR_RETURN(auto signature_gate,
                          ir::request_signature_gate(req, ir::SIGNATURE_ORIGIN_ANTHROPIC,
                                                     "anthropic", opts.signatures));
-    auto probe = encode_request_with_gate(req, opts, &signature_gate);
     ir::StrictOptions strict;
     strict.host_schema = opts.host_schema_validation
                               ? std::string(oxa::ir::kSchemaHostAnthropic)
                               : std::string();
     OXA_ASSIGN_OR_RETURN(auto plan, ir::plan_strict_request(req, ir::kSchemaTargetJsonSchema, strict));
     if (!plan.request) {
+        auto probe = encode_request_with_gate(req, opts, &signature_gate);
         if (!probe.ok()) return probe.status();
         return ir::StrictWire{std::nullopt, std::move(plan.losses)};
     }
