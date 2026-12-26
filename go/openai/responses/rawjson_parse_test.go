@@ -71,3 +71,50 @@ func FuzzParseRawJSON(f *testing.F) {
 		}
 	})
 }
+
+// refScanRawJSONString is the byte-at-a-time scan the parser used before long
+// strings switched to the word-at-a-time scanner.
+func refScanRawJSONString(raw []byte, start int) int {
+	if start >= len(raw) || raw[start] != '"' {
+		return -1
+	}
+	for index := start + 1; index < len(raw); index++ {
+		switch raw[index] {
+		case '\\':
+			index++
+		case '"':
+			return index + 1
+		}
+	}
+	return -1
+}
+
+func TestScanRawJSONStringBoundaries(t *testing.T) {
+	for body := 0; body <= 80; body++ {
+		for _, tail := range []string{"", "x", `\"`, `\\`} {
+			raw := []byte(`"` + strings.Repeat("a", body) + tail + `" trailing`)
+			if got, want := scanRawJSONString(raw, 0), refScanRawJSONString(raw, 0); got != want {
+				t.Fatalf("body=%d tail=%q: got %d want %d", body, tail, got, want)
+			}
+		}
+		for _, pos := range []int{22, 23, 24, 25, 26, 27} {
+			if pos >= body {
+				continue
+			}
+			text := []byte(strings.Repeat("a", body))
+			text[pos] = '\\'
+			raw := append([]byte{'"'}, text...)
+			raw = append(raw, '"', 'x')
+			if got, want := scanRawJSONString(raw, 0), refScanRawJSONString(raw, 0); got != want {
+				t.Fatalf("backslash at %d of %d: got %d want %d", pos, body, got, want)
+			}
+		}
+	}
+	long := append([]byte{'"'}, []byte(strings.Repeat("a", 100))...)
+	if scanRawJSONString(long, 0) != -1 {
+		t.Fatalf("unterminated long string was not rejected")
+	}
+	if got, want := scanRawJSONString([]byte("not a string"), 0), refScanRawJSONString([]byte("not a string"), 0); got != want {
+		t.Fatalf("non-string start: got %d want %d", got, want)
+	}
+}

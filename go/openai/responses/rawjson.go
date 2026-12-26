@@ -912,17 +912,36 @@ func parseRawJSONNode(raw []byte, position *int, duplicate *rawJSONDuplicate, ar
 	}
 }
 
+// scanRawJSONStringPrefix is how far past the opening quote the inline byte
+// scan looks before the word-at-a-time scanner takes over. Member names and
+// short values finish inside the prefix; long text values switch scanners.
+const scanRawJSONStringPrefix = 24
+
 func scanRawJSONString(raw []byte, start int) int {
 	if start >= len(raw) || raw[start] != '"' {
 		return -1
 	}
-	for index := start + 1; index < len(raw); index++ {
+	index := start + 1
+	limit := index + scanRawJSONStringPrefix
+	if limit > len(raw) {
+		limit = len(raw)
+	}
+	for index < limit {
 		switch raw[index] {
-		case '\\':
-			index++
 		case '"':
 			return index + 1
+		case '\\':
+			// The next byte is skipped whatever it is, including a quote.
+			index += 2
+		default:
+			index++
 		}
+	}
+	if index >= len(raw) {
+		return -1
+	}
+	if end, ok := ir.JSONStringEndFrom(raw, index); ok {
+		return end
 	}
 	return -1
 }
