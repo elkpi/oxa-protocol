@@ -541,8 +541,8 @@ def _audit(
                     Loss(path=format_path(child_path), field=key, reason="unmapped-field")
                 )
                 continue
-            if key in fields:
-                child_shape = fields[key]
+            child_shape = fields.get(key)
+            if child_shape is not None:
                 if track_positions or child_shape:
                     visit(child, child_shape, child_path)
             elif shape != "additional_tools_item":
@@ -653,6 +653,8 @@ def audit_decode(face: str, kind: str):
 
 
 def audit_feed(face: str):
+    hooks_by_type: dict[type, tuple[Any, ...]] = {}
+
     def decorate(function):
         @wraps(function)
         def feed(self, wire, raw_text=""):
@@ -668,17 +670,35 @@ def audit_feed(face: str):
             is_skipped = idx in getattr(self, "_skipped", ()) if idx is not None else False
             before = len(self._losses)
             feed_type = type(self)
-            begin_feed = getattr(feed_type, "_begin_feed", None)
+            hooks = hooks_by_type.get(feed_type)
+            if hooks is None:
+                hooks = (
+                    getattr(feed_type, "_begin_feed", None),
+                    getattr(feed_type, "_restore_feed", None),
+                    getattr(feed_type, "_absorbed_event_paths", None),
+                    getattr(feed_type, "_finish_tool_extensions", None),
+                    getattr(feed_type, "_observe_feed", None),
+                )
+                hooks_by_type[feed_type] = hooks
+            (
+                begin_feed,
+                restore_feed,
+                absorbed_event_paths,
+                finish_extensions,
+                observe_feed,
+            ) = hooks
             snapshot = begin_feed(self) if begin_feed is not None else None
             try:
                 events = function(self, wire, document or "")
                 skipped_positions = getattr(self, "_skipped_tool_positions", ())
                 absorbed = tuple(skipped_positions) if skipped_positions else ()
-                absorbed_event_paths = getattr(feed_type, "_absorbed_event_paths", None)
                 if absorbed_event_paths is not None:
                     extra = absorbed_event_paths(self, wire)
                     if extra:
                         absorbed += extra
+                overrides = getattr(self, "_tool_call_shapes", None)
+                if not overrides:
+                    overrides = None
                 existing = self._losses[before:]
                 audited, positions = _audit(
                     wire,
@@ -687,24 +707,20 @@ def audit_feed(face: str):
                     document,
                     existing,
                     absorbed_paths=absorbed,
-                    shape_overrides=getattr(self, "_tool_call_shapes", None),
+                    shape_overrides=overrides,
                 )
                 if is_skipped:
                     audited = [l for l in audited if l.path in ("type", "index", "item_id", "output_index", "content_index")]
                 if existing or audited:
                     self._losses[before:] = _merge(existing, audited, positions)
             except Exception:
-                if begin_feed is not None:
-                    restore_feed = getattr(feed_type, "_restore_feed", None)
-                    if restore_feed is not None:
-                        restore_feed(self, snapshot)
+                if restore_feed is not None:
+                    restore_feed(self, snapshot)
                 raise
             # Post-commit steps run after the rollback scope, matching Go's
             # Feed: the snapshot only has to cover the feed body itself.
-            finish_extensions = getattr(feed_type, "_finish_tool_extensions", None)
             if finish_extensions is not None:
                 finish_extensions(self, before)
-            observe_feed = getattr(feed_type, "_observe_feed", None)
             if observe_feed is not None:
                 observe_feed(self, events)
             return events
