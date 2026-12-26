@@ -39,6 +39,21 @@ export interface WireAudit {
   readonly keyOrder: ReadonlyMap<string, number>;
 }
 
+const EMPTY_ORDER: ReadonlyMap<string, number> = new Map();
+
+function recordKey(keyOrder: Map<string, number>, key: string): void {
+  if (!keyOrder.has(key)) keyOrder.set(key, keyOrder.size);
+}
+
+function pathOfSegments(segments: readonly PathSegment[]): string {
+  let path = "";
+  for (const segment of segments) {
+    if (typeof segment === "number") path += `[${segment}]`;
+    else path = path === "" ? segment : `${path}.${segment}`;
+  }
+  return path;
+}
+
 /**
  * Walks a parsed wire document and reports every unrecognized property as one
  * `unmapped-field` loss. Presence alone triggers a loss; values are never
@@ -53,31 +68,24 @@ export function auditWire(
   recordOrder = true,
 ): WireAudit {
   const losses: Loss[] = [];
-  const keyOrder = new Map<string, number>();
+  const keyOrder = recordOrder ? new Map<string, number>() : undefined;
   const dropped = droppedUnits.length === 0 ? undefined : new Set(droppedUnits);
   const segments: PathSegment[] = [];
-  const pathOfSegments = (): string => {
-    let path = "";
-    for (const segment of segments) {
-      if (typeof segment === "number") path += `[${segment}]`;
-      else path = path === "" ? segment : `${path}.${segment}`;
-    }
-    return path;
-  };
-  const record = (key: string): void => {
-    if (!keyOrder.has(key)) keyOrder.set(key, keyOrder.size);
-  };
   const visit = (
     node: unknown,
     shape: WireAuditSpec | undefined,
     emptyPath: boolean,
   ): void => {
-    if (!emptyPath && recordOrder) {
-      record(nodeKey(segments));
+    if (!emptyPath && keyOrder !== undefined) {
+      recordKey(keyOrder, nodeKey(segments));
     }
     if (node === null || typeof node !== "object" || shape === undefined)
       return;
-    if (!emptyPath && dropped !== undefined && dropped.has(pathOfSegments()))
+    if (
+      !emptyPath &&
+      dropped !== undefined &&
+      dropped.has(pathOfSegments(segments))
+    )
       return;
     shape = overrides?.get(node) ?? shape;
     if (Array.isArray(node)) {
@@ -101,13 +109,13 @@ export function auditWire(
     const fields = effective.fields;
     if (fields === undefined) return;
     for (const key of sourceKeysOf(object)) {
-      if (recordOrder) {
-        record(fieldKey(segments, key));
+      if (keyOrder !== undefined) {
+        recordKey(keyOrder, fieldKey(segments, key));
       }
       if (!Object.prototype.hasOwnProperty.call(fields, key)) {
         if (!effective.retainExtra) {
           losses.push({
-            path: joinPath(pathOfSegments(), key),
+            path: joinPath(pathOfSegments(segments), key),
             field: key,
             reason: effective.standard?.includes(key)
               ? "unmapped-standard-field"
@@ -122,7 +130,7 @@ export function auditWire(
     }
   };
   visit(root, spec, true);
-  return { losses, keyOrder };
+  return { losses, keyOrder: keyOrder ?? EMPTY_ORDER };
 }
 
 const nodeKey = (segments: readonly PathSegment[]): string =>
@@ -282,7 +290,36 @@ function joinPath(base: string, key: string): string {
   return base === "" ? key : `${base}.${key}`;
 }
 
-const INDEX_KEYS = new Set(["index", "output_index", "content_index"]);
+function normalizeEvent(node: unknown, shape: WireAuditSpec | undefined): void {
+  if (node === null || typeof node !== "object" || shape === undefined) return;
+  if (Array.isArray(node)) {
+    const items = shape.items;
+    if (items === undefined) return;
+    for (let index = 0; index < node.length; index += 1) {
+      if (index in node) normalizeEvent(node[index], items);
+    }
+    return;
+  }
+  const object = node as JsonObject;
+  const effective = shape.variant === undefined ? shape : shape.variant(object);
+  const fields = effective?.fields;
+  if (fields === undefined) return;
+  for (const key of sourceKeysOf(object)) {
+    if (!Object.prototype.hasOwnProperty.call(fields, key)) continue;
+    const value = object[key];
+    if (
+      (key === "index" || key === "output_index" || key === "content_index") &&
+      isJsonNumber(value)
+    ) {
+      if (!value.isInteger || !Number.isSafeInteger(Number(value.token))) {
+        throw new OxaError("type-violation", `${key} must be a safe integer`);
+      }
+      (object as Record<string, unknown>)[key] = Number(value.token);
+    } else {
+      normalizeEvent(value, fields[key]);
+    }
+  }
+}
 
 export function parseWireEvent(
   raw: string,
@@ -298,35 +335,6 @@ export function parseWireEvent(
   ) {
     throw new OxaError("type-violation", "stream event must be an object");
   }
-  const normalize = (node: unknown, shape: WireAuditSpec | undefined): void => {
-    if (node === null || typeof node !== "object" || shape === undefined)
-      return;
-    if (Array.isArray(node)) {
-      const items = shape.items;
-      if (items === undefined) return;
-      for (let index = 0; index < node.length; index += 1) {
-        if (index in node) normalize(node[index], items);
-      }
-      return;
-    }
-    const object = node as JsonObject;
-    const effective =
-      shape.variant === undefined ? shape : shape.variant(object);
-    const fields = effective?.fields;
-    if (fields === undefined) return;
-    for (const key of sourceKeysOf(object)) {
-      if (!Object.prototype.hasOwnProperty.call(fields, key)) continue;
-      const value = object[key];
-      if (INDEX_KEYS.has(key) && isJsonNumber(value)) {
-        if (!value.isInteger || !Number.isSafeInteger(Number(value.token))) {
-          throw new OxaError("type-violation", `${key} must be a safe integer`);
-        }
-        (object as Record<string, unknown>)[key] = Number(value.token);
-      } else {
-        normalize(value, fields[key]);
-      }
-    }
-  };
-  normalize(root, spec);
+  normalizeEvent(root, spec);
   return root;
 }
