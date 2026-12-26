@@ -33,33 +33,21 @@ func skipFastJSONSpace(raw []byte, pos int) int {
 	return pos
 }
 
-// fastStringEnd returns the index just past the string token at raw[pos].
-// Stream events carry long text values, which the word-at-a-time scan reads
-// faster than the byte loop the raw parsers use for short member names.
-func fastStringEnd(raw []byte, pos int) int {
-	if end, ok := ir.JSONStringEnd(raw, pos); ok {
-		return end
-	}
-	return -1
-}
-
 func (c *chatFastCursor) stringValue() (string, bool) {
 	c.pos = skipFastJSONSpace(c.raw, c.pos)
-	if c.pos >= len(c.raw) || c.raw[c.pos] != '"' {
+	start := c.pos
+	if start >= len(c.raw) || c.raw[start] != '"' {
 		return "", false
 	}
-	end := fastStringEnd(c.raw, c.pos)
-	if end < 0 {
+	end, plain, ok := ir.JSONStringToken(c.raw, start)
+	if !ok {
 		return "", false
 	}
-	body := c.raw[c.pos+1 : end-1]
-	for _, b := range body {
-		if b < 0x20 || b >= 0x80 || b == '\\' {
-			return c.decodeEscapedString(end)
-		}
+	if !plain {
+		return c.decodeEscapedString(end)
 	}
 	c.pos = end
-	return string(body), true
+	return string(c.raw[start+1 : end-1]), true
 }
 
 // keyValue reads a string token exactly like stringValue and returns the
@@ -73,21 +61,14 @@ func (c *chatFastCursor) keyValue() (string, bool) {
 	if start >= len(c.raw) || c.raw[start] != '"' {
 		return "", false
 	}
-	end := fastStringEnd(c.raw, start)
-	if end < 0 {
+	end, plain, ok := ir.JSONStringToken(c.raw, start)
+	if !ok {
 		return "", false
-	}
-	body := c.raw[start+1 : end-1]
-	plain := true
-	for _, b := range body {
-		if b < 0x20 || b >= 0x80 || b == '\\' {
-			plain = false
-			break
-		}
 	}
 	if !plain {
 		return c.decodeEscapedString(end)
 	}
+	body := c.raw[start+1 : end-1]
 	c.pos = end
 	// switch on the bytes compares against literals without allocating.
 	switch len(body) {
