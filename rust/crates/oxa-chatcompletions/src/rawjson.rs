@@ -22,21 +22,33 @@ pub fn decode_request_json(raw: &str, config: &Config) -> Result<(IrRequest, Vec
     }
     // Keep each function tool's schema source so a later strict encode can
     // write it back verbatim (N-SC-13). Chat decode keeps tool order, so the
-    // IR index names the same wire slot.
+    // IR index names the same wire slot. Parse the wire `tools` array once and
+    // navigate each entry directly: re-resolving `tools[index]` per tool with
+    // `raw_json_at_wire` re-parsed the whole array every time (O(n^2) over the
+    // function tools).
     if let Some(tools) = value.tools.as_mut() {
+        let entries: Vec<&RawValue> = match oxa_ir::raw_json_at(raw, &["tools"])
+            .map_err(|error| Error::new(error.to_string()))?
+        {
+            Some(tools_text) => {
+                serde_json::from_str(tools_text).map_err(|error| Error::new(error.to_string()))?
+            }
+            None => Vec::new(),
+        };
         for (index, tool) in tools.iter_mut().enumerate() {
             if (tool.tool_type.is_some() && tool.tool_type != Some(oxa_ir::ToolType::Function))
                 || tool.input_schema.is_none()
             {
                 continue;
             }
+            let Some(entry) = entries.get(index) else {
+                continue;
+            };
             let path = [
-                oxa_ir::WirePath::key("tools"),
-                oxa_ir::WirePath::Index(index),
                 oxa_ir::WirePath::key("function"),
                 oxa_ir::WirePath::key("parameters"),
             ];
-            if let Some(text) = oxa_ir::raw_json_at_wire(raw, &path)
+            if let Some(text) = oxa_ir::raw_json_at_wire(entry.get(), &path)
                 .map_err(|error| Error::new(error.to_string()))?
             {
                 tool.input_schema_raw = Some(text.to_owned());
