@@ -72,6 +72,67 @@ class RawJSONTest(unittest.TestCase):
         self.assertEqual(losses, [])
 
 
+class RawDocumentIndexTest(unittest.TestCase):
+    def test_tokens_and_key_positions_follow_escapes_and_scalars(self):
+        from oxa._wire import RawDocument
+
+        raw = (
+            ' \n{ "a\\"b" : [ {"s":"x\\"y","n":-1.25e+3,"b":true,"z":null}'
+            ' , 1, [], {} ] , "empty":{} }\t '
+        )
+        document = RawDocument(raw)
+        self.assertEqual(
+            document.data,
+            {
+                'a"b': [
+                    {"s": 'x"y', "n": -1250.0, "b": True, "z": None},
+                    1,
+                    [],
+                    {},
+                ],
+                "empty": {},
+            },
+        )
+        self.assertEqual(document.field(('a"b', 0, "s")), '"x\\"y"')
+        self.assertEqual(document.field(('a"b', 0, "n")), "-1.25e+3")
+        self.assertEqual(document.field(('a"b', 0, "b")), "true")
+        self.assertEqual(document.field(('a"b', 0, "z")), "null")
+        self.assertEqual(document.field(('a"b', 1)), "1")
+        self.assertEqual(document.field(('a"b', 2)), "[]")
+        self.assertEqual(document.field(('a"b', 3)), "{}")
+        self.assertEqual(document.field(("empty",)), "{}")
+        self.assertEqual(document.key_positions[('a"b',)], raw.index('"a\\"b"'))
+
+    def test_duplicate_key_wins_over_nonstandard_constant(self):
+        from oxa._wire import RawDocument
+
+        with self.assertRaisesRegex(ValueError, "duplicate object key"):
+            RawDocument('{"a":NaN,"a":1}')
+        with self.assertRaisesRegex(ValueError, "invalid JSON constant: NaN"):
+            RawDocument('{"a":NaN}')
+
+    def test_bind_raw_object_rejects_mismatched_source(self):
+        from oxa._wire import RawDocument, bind_raw_object
+
+        document = RawDocument('{"schema":{"type":"object","n":1.0}}')
+        with self.assertRaisesRegex(ValueError, "source no longer matches its value"):
+            bind_raw_object(
+                document,
+                ("schema",),
+                {"type": "object", "n": 2},
+                "tool parameters",
+            )
+        bound = bind_raw_object(
+            document,
+            ("schema",),
+            document.data["schema"],
+            "tool parameters",
+            default_mode="value",
+        )
+        self.assertEqual(bound.raw, '{"type":"object","n":1.0}')
+        self.assertEqual(bound.default_mode, "value")
+
+
 class RawCarrierModeTest(unittest.TestCase):
     """A raw carrier's serialization mode is a closed set; a typo must fail
     instead of silently selecting another mode (spec/24 §13)."""
