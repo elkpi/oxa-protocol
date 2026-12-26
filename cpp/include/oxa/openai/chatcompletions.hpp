@@ -173,9 +173,11 @@ private:
         std::vector<std::string> dropped_paths;
         std::size_t tools_size = 0;
         std::int64_t next_block_index = 0;
+        bool capture_identity = false;
+        bool capture_usage = false;
     };
     ToolAccum& touch_tool(std::int64_t idx);
-    FeedSnapshot take_feed_snapshot();
+    FeedSnapshot take_feed_snapshot(const json::Value& event);
     void restore_feed(const FeedSnapshot& snapshot);
 
     std::map<std::string, std::int64_t> staged_extensions_;
