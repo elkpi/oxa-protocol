@@ -437,6 +437,9 @@ def part_source_path(path: str) -> str | None:
     return "part" + tail[part_close + 1 :]
 
 
+_EMPTY_DROPPED: frozenset[str] = frozenset()
+
+
 def _audit(
     wire: dict[str, Any],
     face: str,
@@ -455,7 +458,7 @@ def _audit(
     positions: dict[tuple[str | int, ...], int] = {}
     if track_positions and document:
         positions.update(document.key_positions)
-    dropped: set[str] = set()
+    dropped: set[str] | frozenset[str] = _EMPTY_DROPPED
     if existing:
         dropped = {loss.path for loss in existing if loss.reason == "unsupported-semantic"}
         # A parent-level extra_content loss covers the whole extension unit; do
@@ -475,6 +478,8 @@ def _audit(
     # Chunk array positions of native units already reported unsupported are
     # absorbed too, so their later deltas add no audit losses (spec/20 N-S-10).
     if absorbed_paths:
+        if not isinstance(dropped, set):
+            dropped = set()
         for path in absorbed_paths:
             dropped.add(path)
             dropped.add(f"{path}.extra_content")
@@ -537,7 +542,9 @@ def _audit(
                 )
                 continue
             if key in fields:
-                visit(child, fields[key], child_path)
+                child_shape = fields[key]
+                if track_positions or child_shape:
+                    visit(child, child_shape, child_path)
             elif shape != "additional_tools_item":
                 reason = (
                     LOSS_UNMAPPED_STANDARD_FIELD
@@ -657,19 +664,19 @@ def audit_feed(face: str):
 
                 if not _same_value(document.data, wire):
                     raise ValueError(f"{face}: raw text does not match the input object")
-            skipped_indexes = getattr(self, "_skipped", ())
             idx = wire.get("index")
-            is_skipped = idx in skipped_indexes if idx is not None else False
+            is_skipped = idx in getattr(self, "_skipped", ()) if idx is not None else False
             before = len(self._losses)
-            begin_feed = getattr(self, "_begin_feed", None)
-            snapshot = begin_feed() if begin_feed is not None else None
+            feed_type = type(self)
+            begin_feed = getattr(feed_type, "_begin_feed", None)
+            snapshot = begin_feed(self) if begin_feed is not None else None
             try:
                 events = function(self, wire, document or "")
                 skipped_positions = getattr(self, "_skipped_tool_positions", ())
                 absorbed = tuple(skipped_positions) if skipped_positions else ()
-                absorbed_event_paths = getattr(self, "_absorbed_event_paths", None)
+                absorbed_event_paths = getattr(feed_type, "_absorbed_event_paths", None)
                 if absorbed_event_paths is not None:
-                    extra = absorbed_event_paths(wire)
+                    extra = absorbed_event_paths(self, wire)
                     if extra:
                         absorbed += extra
                 existing = self._losses[before:]
@@ -688,18 +695,18 @@ def audit_feed(face: str):
                     self._losses[before:] = _merge(existing, audited, positions)
             except Exception:
                 if begin_feed is not None:
-                    restore_feed = getattr(self, "_restore_feed", None)
+                    restore_feed = getattr(feed_type, "_restore_feed", None)
                     if restore_feed is not None:
-                        restore_feed(snapshot)
+                        restore_feed(self, snapshot)
                 raise
             # Post-commit steps run after the rollback scope, matching Go's
             # Feed: the snapshot only has to cover the feed body itself.
-            finish_extensions = getattr(self, "_finish_tool_extensions", None)
+            finish_extensions = getattr(feed_type, "_finish_tool_extensions", None)
             if finish_extensions is not None:
-                finish_extensions(before)
-            observe_feed = getattr(self, "_observe_feed", None)
+                finish_extensions(self, before)
+            observe_feed = getattr(feed_type, "_observe_feed", None)
             if observe_feed is not None:
-                observe_feed(events)
+                observe_feed(self, events)
             return events
         return feed
     return decorate
