@@ -87,11 +87,11 @@ class _ChatSnapshot:
     """Feed-path state only: the finish step and its hidden/fresh bookkeeping
     run after a successful feed, so they can never need rolling back."""
     losses_len: int
-    skipped_tool_positions: list[str]
-    tool_call_shapes: dict[tuple[str | int, ...], str]
-    staged_extensions: dict[str, _StreamToolCall]
+    skipped_tool_positions: tuple[str, ...]
+    tool_call_shapes: dict[tuple[str | int, ...], str] | None
+    staged_extensions: dict[str, _StreamToolCall] | None
     resolution_queue_len: int
-    dropped_paths: list[str]
+    dropped_paths: tuple[str, ...]
     started: bool
     role: str
     thinking_open: bool
@@ -139,6 +139,7 @@ class StreamDecoder:
         "_tool_calls",
         "_feed_record_snapshots",
         "_feed_record_saved",
+        "_feed_snapshot",
         "_collect_signature_bindings",
         "_expected_signature_origin",
         "_signature_collector",
@@ -186,6 +187,27 @@ class StreamDecoder:
         self._collect_signature_bindings = signature_bindings
         self._expected_signature_origin = expected_signature_origin
         self._signature_collector: SignatureCollector | None = None
+        self._feed_snapshot = _ChatSnapshot(
+            losses_len=0,
+            skipped_tool_positions=(),
+            tool_call_shapes=None,
+            staged_extensions=None,
+            resolution_queue_len=0,
+            dropped_paths=(),
+            started=False,
+            role="",
+            thinking_open=False,
+            thinking_index=0,
+            text_open=False,
+            text_index=0,
+            next_ir_index=0,
+            id="",
+            model="",
+            finish_seen=False,
+            stop=None,
+            usage=None,
+            tool_calls_len=0,
+        )
 
     def signature_bindings(self) -> list[SignatureBinding]:
         if self._signature_collector is None:
@@ -203,36 +225,52 @@ class StreamDecoder:
             self._signature_collector.observe(events)
 
     def _begin_feed(self) -> _ChatSnapshot:
-        self._feed_record_snapshots = []
-        self._feed_record_saved = set()
-        return _ChatSnapshot(
-            losses_len=len(self._losses),
-            skipped_tool_positions=list(self._skipped_tool_positions),
-            tool_call_shapes=dict(self._tool_call_shapes),
-            staged_extensions=dict(self._staged_extensions),
-            resolution_queue_len=len(self._resolution_queue),
-            dropped_paths=list(self._dropped_paths),
-            started=self._started,
-            role=self._role,
-            thinking_open=self._thinking_open,
-            thinking_index=self._thinking_index,
-            text_open=self._text_open,
-            text_index=self._text_index,
-            next_ir_index=self._next_ir_index,
-            id=self._id,
-            model=self._model,
-            finish_seen=self._finish_seen,
-            stop=self._stop,
-            usage=self._usage,
-            tool_calls_len=len(self._tool_calls),
+        self._feed_record_snapshots.clear()
+        self._feed_record_saved.clear()
+        snapshot = self._feed_snapshot
+        snapshot.losses_len = len(self._losses)
+        snapshot.skipped_tool_positions = (
+            tuple(self._skipped_tool_positions) if self._skipped_tool_positions else ()
         )
+        snapshot.tool_call_shapes = (
+            dict(self._tool_call_shapes) if self._tool_call_shapes else None
+        )
+        snapshot.staged_extensions = (
+            dict(self._staged_extensions) if self._staged_extensions else None
+        )
+        snapshot.resolution_queue_len = len(self._resolution_queue)
+        snapshot.dropped_paths = (
+            tuple(self._dropped_paths) if self._dropped_paths else ()
+        )
+        snapshot.started = self._started
+        snapshot.role = self._role
+        snapshot.thinking_open = self._thinking_open
+        snapshot.thinking_index = self._thinking_index
+        snapshot.text_open = self._text_open
+        snapshot.text_index = self._text_index
+        snapshot.next_ir_index = self._next_ir_index
+        snapshot.id = self._id
+        snapshot.model = self._model
+        snapshot.finish_seen = self._finish_seen
+        snapshot.stop = self._stop
+        snapshot.usage = self._usage
+        snapshot.tool_calls_len = len(self._tool_calls)
+        return snapshot
 
     def _restore_feed(self, snapshot: _ChatSnapshot | None) -> None:
         assert snapshot is not None
         del self._losses[snapshot.losses_len:]
         self._skipped_tool_positions = list(snapshot.skipped_tool_positions)
-        self._tool_call_shapes = dict(snapshot.tool_call_shapes)
-        self._staged_extensions = dict(snapshot.staged_extensions)
+        self._tool_call_shapes = (
+            dict(snapshot.tool_call_shapes)
+            if snapshot.tool_call_shapes is not None
+            else {}
+        )
+        self._staged_extensions = (
+            dict(snapshot.staged_extensions)
+            if snapshot.staged_extensions is not None
+            else {}
+        )
         del self._resolution_queue[snapshot.resolution_queue_len:]
         self._dropped_paths = list(snapshot.dropped_paths)
         self._started = snapshot.started
@@ -259,8 +297,8 @@ class StreamDecoder:
             record.signature = saved.signature
             record.extensions = saved.extensions
             record.dirty = saved.dirty
-        self._feed_record_snapshots = []
-        self._feed_record_saved = set()
+        self._feed_record_snapshots.clear()
+        self._feed_record_saved.clear()
         self._visible = None
 
     def _observe_feed(self, events: list[Event]) -> None:
