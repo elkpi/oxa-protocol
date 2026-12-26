@@ -2195,15 +2195,6 @@ static bool same_container_entry(const ContainerEntry& a, const ContainerEntry& 
     return a.type == b.type && a.name == b.name && a.description == b.description;
 }
 
-static std::string container_prefix(const std::vector<ContainerEntry>& path_stack, std::size_t depth) {
-    std::string prefix;
-    for (std::size_t idx = 0; idx <= depth && idx < path_stack.size(); ++idx) {
-        prefix += path_stack[idx].name;
-        prefix += '.';
-    }
-    return prefix;
-}
-
 static json::Value container_child(const ir::Tool& sub, const std::string& prefix) {
     std::string stripped_name;
     if (sub.name.starts_with(prefix)) {
@@ -2239,18 +2230,20 @@ static json::Value container_child(const ir::Tool& sub, const std::string& prefi
 // path ends at `depth` renders as a direct child of that container, and tools
 // sharing the next entry recurse into a nested container built from their
 // full path. Every tool renders exactly once, in encounter order (N-R-15).
+// Container paths are parsed once per tool at the entry point and looked up
+// by index here, so nesting depth never re-parses annotations.
 static json::Value build_nested_container(
-    const std::vector<ContainerEntry>& path_stack,
+    const ContainerEntry& curr,
+    const std::string& prefix,
     std::size_t depth,
     const std::vector<ir::Tool>& tools,
+    const std::vector<std::optional<std::vector<ContainerEntry>>>& paths,
     std::size_t start,
     std::size_t count) {
-    const auto& curr = path_stack[depth];
-    const std::string prefix = container_prefix(path_stack, depth);
     json::Value child_tools = json::Value::array();
     std::size_t k = 0;
     while (k < count) {
-        auto sub_path = parse_container_path(tools[start + k]);
+        const auto& sub_path = paths[start + k];
         if (!sub_path.has_value() || sub_path->size() <= depth + 1) {
             child_tools.push_back(container_child(tools[start + k], prefix));
             k++;
@@ -2259,11 +2252,13 @@ static json::Value build_nested_container(
         const ContainerEntry& next_entry = (*sub_path)[depth + 1];
         std::size_t m = k;
         while (m < count) {
-            auto p = parse_container_path(tools[start + m]);
+            const auto& p = paths[start + m];
             if (!p.has_value() || p->size() <= depth + 1 || !same_container_entry((*p)[depth + 1], next_entry)) break;
             m++;
         }
-        child_tools.push_back(build_nested_container(*sub_path, depth + 1, tools, start + k, m - k));
+        const std::string next_prefix = prefix + next_entry.name + ".";
+        child_tools.push_back(build_nested_container(
+            next_entry, next_prefix, depth + 1, tools, paths, start + k, m - k));
         k = m;
     }
     json::Value obj = json::Value::object();
@@ -2279,6 +2274,12 @@ static json::Value build_nested_container(
 static json::Value encode_responses_grouped_tools(
     const std::vector<ir::Tool>& tools,
     std::vector<ir::Loss>& losses) {
+    std::vector<std::optional<std::vector<ContainerEntry>>> paths(tools.size());
+    for (std::size_t idx = 0; idx < tools.size(); ++idx) {
+        const auto& candidate = tools[idx];
+        if (candidate.type == "native" || candidate.type == ir::TOOL_TYPE_APPLY_PATCH) continue;
+        paths[idx] = parse_container_path(candidate);
+    }
     json::Value out = json::Value::array();
     std::size_t i = 0;
     while (i < tools.size()) {
@@ -2309,7 +2310,7 @@ static json::Value encode_responses_grouped_tools(
             continue;
         }
 
-        auto container_path = parse_container_path(tool);
+        const auto& container_path = paths[i];
         auto dot_idx = tool.name.find('.');
         if (container_path.has_value() && !container_path->empty()) {
             const ContainerEntry& root = (*container_path)[0];
@@ -2317,11 +2318,12 @@ static json::Value encode_responses_grouped_tools(
             while (j < tools.size()) {
                 const auto& next_tool = tools[j];
                 if (next_tool.type == "native" || next_tool.type == "apply_patch") break;
-                auto next_path = parse_container_path(next_tool);
+                const auto& next_path = paths[j];
                 if (!next_path.has_value() || next_path->empty() || !same_container_entry((*next_path)[0], root)) break;
                 j++;
             }
-            out.push_back(build_nested_container(*container_path, 0, tools, i, j - i));
+            const std::string root_prefix = root.name + ".";
+            out.push_back(build_nested_container(root, root_prefix, 0, tools, paths, i, j - i));
             i = j;
             continue;
         } else if (dot_idx != std::string::npos) {
@@ -2333,8 +2335,9 @@ static json::Value encode_responses_grouped_tools(
                 if (!next_tool.name.starts_with(prefix + ".")) break;
                 j++;
             }
-            std::vector<ContainerEntry> synth{ContainerEntry{"namespace", prefix, std::nullopt}};
-            out.push_back(build_nested_container(synth, 0, tools, i, j - i));
+            const ContainerEntry synth{"namespace", prefix, std::nullopt};
+            const std::string root_prefix = prefix + ".";
+            out.push_back(build_nested_container(synth, root_prefix, 0, tools, paths, i, j - i));
             i = j;
             continue;
         }
