@@ -130,12 +130,13 @@ func JSONStringEnd(raw []byte, pos int) (int, bool) {
 	return JSONStringEndFrom(raw, pos+1)
 }
 
-// JSONStringEndFrom continues the scan for the end of a string token from
-// index, which is a byte inside the token after its opening quote (or the
-// byte after an escaped pair). It applies the same rules as JSONStringEnd: a
-// backslash skips the byte after it; the first other quote ends the token.
-// ok is false when no closing quote follows.
+// JSONStringEndFrom 从 index 继续扫描 JSON 字符串，返回闭引号之后的位置。
+// index 必须位于开引号之后，且不能从转义对中间恢复扫描。
+// 起始位置越界或找不到闭引号时返回 (0, false)。
 func JSONStringEndFrom(raw []byte, index int) (int, bool) {
+	if index < 0 {
+		return 0, false
+	}
 	const (
 		ones      = 0x0101010101010101
 		high      = 0x8080808080808080

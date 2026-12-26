@@ -39,6 +39,8 @@ func TestJSONStringEndFrom(t *testing.T) {
 		{Q + "abc" + B, 1, 0, false},
 		{"", 0, 0, false},
 		{Q + Q, 5, 0, false},
+		{Q + Q, -1, 0, false},
+		{Q + "abcdefgh" + Q, -1, 0, false},
 	}
 	for _, tc := range cases {
 		got, ok := ir.JSONStringEndFrom([]byte(tc.raw), tc.index)
@@ -53,10 +55,13 @@ func FuzzJSONStringEndFrom(f *testing.F) {
 		f.Add([]byte(seed), int32(0))
 	}
 	f.Fuzz(func(t *testing.T, raw []byte, index int32) {
-		if index < 0 || int(index) > len(raw) {
+		got, ok := ir.JSONStringEndFrom(raw, int(index))
+		if index < 0 || int(index) >= len(raw) {
+			if got != 0 || ok {
+				t.Fatalf("out of bounds index %d: got (%d, %v)", index, got, ok)
+			}
 			return
 		}
-		got, ok := ir.JSONStringEndFrom(raw, int(index))
 		want, wantOK := refStringEndFrom(raw, int(index))
 		if got != want || ok != wantOK {
 			t.Fatalf("JSONStringEndFrom(%q, %d) = (%d, %v), want (%d, %v)", raw, index, got, ok, want, wantOK)
