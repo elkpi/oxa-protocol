@@ -28,45 +28,49 @@ const PROMPT_CACHE_OPTIONS: WireAuditSpec = {
   },
 };
 
+const PART_TEXT: WireAuditSpec = {
+  fields: {
+    type: undefined,
+    text: undefined,
+    prompt_cache_breakpoint: PROMPT_CACHE_BREAKPOINT,
+  },
+};
+
+const PART_IMAGE_URL: WireAuditSpec = {
+  fields: {
+    type: undefined,
+    image_url: { fields: { url: undefined } },
+    prompt_cache_breakpoint: PROMPT_CACHE_BREAKPOINT,
+  },
+};
+
+const PART_INPUT_AUDIO: WireAuditSpec = {
+  fields: {
+    type: undefined,
+    input_audio: { fields: { data: undefined, format: undefined } },
+  },
+};
+
+const PART_FILE: WireAuditSpec = {
+  fields: {
+    type: undefined,
+    file: {
+      fields: {
+        file_id: undefined,
+        file_data: undefined,
+        filename: undefined,
+      },
+    },
+    prompt_cache_breakpoint: PROMPT_CACHE_BREAKPOINT,
+  },
+};
+
 const PART: WireAuditSpec = {
   variant: (part) => {
-    if (part.type === "text")
-      return {
-        fields: {
-          type: undefined,
-          text: undefined,
-          prompt_cache_breakpoint: PROMPT_CACHE_BREAKPOINT,
-        },
-      };
-    if (part.type === "image_url")
-      return {
-        fields: {
-          type: undefined,
-          image_url: { fields: { url: undefined } },
-          prompt_cache_breakpoint: PROMPT_CACHE_BREAKPOINT,
-        },
-      };
-    if (part.type === "input_audio")
-      return {
-        fields: {
-          type: undefined,
-          input_audio: { fields: { data: undefined, format: undefined } },
-        },
-      };
-    if (part.type === "file")
-      return {
-        fields: {
-          type: undefined,
-          file: {
-            fields: {
-              file_id: undefined,
-              file_data: undefined,
-              filename: undefined,
-            },
-          },
-          prompt_cache_breakpoint: PROMPT_CACHE_BREAKPOINT,
-        },
-      };
+    if (part.type === "text") return PART_TEXT;
+    if (part.type === "image_url") return PART_IMAGE_URL;
+    if (part.type === "input_audio") return PART_INPUT_AUDIO;
+    if (part.type === "file") return PART_FILE;
     return undefined;
   },
 };
@@ -111,29 +115,29 @@ const EXTRA_CONTENT: WireAuditSpec = {
   },
 };
 
-const TOOL_CALL: WireAuditSpec = {
-  variant: (call) => {
-    if (customVariant(call)) {
-      // N-CC-18: extra_content on a custom tool call reports one parent-level
-      // loss in the decoder; its children are not audited separately.
-      return {
-        fields: {
-          id: undefined,
-          type: undefined,
-          custom: CUSTOM,
-          extra_content: undefined,
-        },
-      };
-    }
-    return {
-      fields: {
-        id: undefined,
-        type: undefined,
-        function: FUNCTION_CALL,
-        extra_content: EXTRA_CONTENT,
-      },
-    };
+const TOOL_CALL_CUSTOM: WireAuditSpec = {
+  // N-CC-18: extra_content on a custom tool call reports one parent-level
+  // loss in the decoder; its children are not audited separately.
+  fields: {
+    id: undefined,
+    type: undefined,
+    custom: CUSTOM,
+    extra_content: undefined,
   },
+};
+
+const TOOL_CALL_FUNCTION: WireAuditSpec = {
+  fields: {
+    id: undefined,
+    type: undefined,
+    function: FUNCTION_CALL,
+    extra_content: EXTRA_CONTENT,
+  },
+};
+
+const TOOL_CALL: WireAuditSpec = {
+  variant: (call) =>
+    customVariant(call) ? TOOL_CALL_CUSTOM : TOOL_CALL_FUNCTION,
 };
 
 const MESSAGE: WireAuditSpec = {
@@ -147,14 +151,18 @@ const MESSAGE: WireAuditSpec = {
   },
 };
 
+const TOOL_FUNCTION: WireAuditSpec = {
+  fields: { type: undefined, function: FUNCTION },
+};
+
+const TOOL_CUSTOM: WireAuditSpec = {
+  fields: { type: undefined, custom: CUSTOM },
+};
+
 const TOOL: WireAuditSpec = {
   variant: (tool) => {
-    if (tool.type === "function") {
-      return { fields: { type: undefined, function: FUNCTION } };
-    }
-    if (tool.type === "custom") {
-      return { fields: { type: undefined, custom: CUSTOM } };
-    }
+    if (tool.type === "function") return TOOL_FUNCTION;
+    if (tool.type === "custom") return TOOL_CUSTOM;
     return undefined;
   },
 };
@@ -167,15 +175,33 @@ const CUSTOM_CHOICE: WireAuditSpec = {
   fields: { name: undefined },
 };
 
+const TOOL_CHOICE_FUNCTION: WireAuditSpec = {
+  fields: { type: undefined, function: FUNCTION_CHOICE },
+};
+
+const TOOL_CHOICE_CUSTOM: WireAuditSpec = {
+  fields: { type: undefined, custom: CUSTOM_CHOICE },
+};
+
 const TOOL_CHOICE: WireAuditSpec = {
   variant: (choice) => {
-    if (choice.type === "function") {
-      return { fields: { type: undefined, function: FUNCTION_CHOICE } };
-    }
-    if (choice.type === "custom") {
-      return { fields: { type: undefined, custom: CUSTOM_CHOICE } };
-    }
+    if (choice.type === "function") return TOOL_CHOICE_FUNCTION;
+    if (choice.type === "custom") return TOOL_CHOICE_CUSTOM;
     return undefined;
+  },
+};
+
+const RESPONSE_FORMAT_SPEC: WireAuditSpec = {
+  fields: {
+    type: undefined,
+    json_schema: {
+      fields: {
+        name: undefined,
+        description: undefined,
+        schema: undefined,
+        strict: undefined,
+      },
+    },
   },
 };
 
@@ -183,19 +209,7 @@ const RESPONSE_FORMAT: WireAuditSpec = {
   variant: (format) => {
     if (format === null || typeof format !== "object" || Array.isArray(format))
       return undefined;
-    return {
-      fields: {
-        type: undefined,
-        json_schema: {
-          fields: {
-            name: undefined,
-            description: undefined,
-            schema: undefined,
-            strict: undefined,
-          },
-        },
-      },
-    };
+    return RESPONSE_FORMAT_SPEC;
   },
 };
 
