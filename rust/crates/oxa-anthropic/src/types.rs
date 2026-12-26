@@ -456,6 +456,16 @@ pub enum ContentValue {
     Null,
 }
 
+/// Reads only a block element's `type` to decide whether an array is a content
+/// block list or opaque JSON. Parsing the whole element into `Value` just for
+/// this check doubled the work per block; a one-field probe skips every other
+/// member through `IgnoredAny`.
+#[derive(serde::Deserialize)]
+struct BlockKindProbe {
+    #[serde(rename = "type", default)]
+    kind: Option<String>,
+}
+
 impl<'de> Deserialize<'de> for ContentValue {
     fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
     where
@@ -509,21 +519,18 @@ impl<'de> Deserialize<'de> for ContentValue {
                 // whole-block loss. Only opaque result shapes are JSON.
                 let mut all_blocks = !raw.is_empty();
                 for value in &raw {
-                    let parsed: Value =
-                        serde_json::from_str(value.get()).map_err(serde::de::Error::custom)?;
-                    let known = parsed
-                        .get("type")
-                        .and_then(Value::as_str)
-                        .is_some_and(|kind| KNOWN_BLOCK_TYPES.contains(&kind));
+                    let kind = match serde_json::from_str::<BlockKindProbe>(value.get()) {
+                        Ok(probe) => probe.kind,
+                        Err(_) => None,
+                    };
+                    let kind = kind.as_deref();
+                    let known = kind.is_some_and(|kind| KNOWN_BLOCK_TYPES.contains(&kind));
                     // Result-shaped objects (any `*_search_result` type,
                     // including result kinds a newer server revision may add)
                     // are opaque content, never content blocks. The element
                     // shape decides because web_search_tool_result.content is
                     // the only array field that carries them (N-AN-23).
-                    let opaque_result = parsed
-                        .get("type")
-                        .and_then(Value::as_str)
-                        .is_some_and(|kind| kind.ends_with("_search_result"));
+                    let opaque_result = kind.is_some_and(|kind| kind.ends_with("_search_result"));
                     if !known && !opaque_result {
                         continue;
                     }
