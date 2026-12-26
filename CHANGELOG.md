@@ -5,6 +5,30 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v4.4.1] - 2026-12-26
+
+### Changed
+
+- Cross-language performance release across Go, TypeScript, Rust, Python, and
+  C++ with no protocol behavior, wire format, loss, IR contract (`0.3.0`), or
+  public API changes; the shared suite remains 1132 vectors.
+  - Go: pre-parsed Responses container tool paths, faster Anthropic nested
+    content decoding, raw JSON parse/audit filtering, and streaming text/tool
+    buffering with duplicate-key and position-map fast paths.
+  - TypeScript: faster JSON parsing/lite decode, streaming text/tool/Responses/
+    Gemini decoders, chunked SSE framing, Anthropic nested decode, and strict
+    schema encoding.
+  - Rust: Responses container grouping, Chat tool schema raw binding,
+    Anthropic nested decode/audit, request/response audit position-map skips,
+    borrowed duplicate-key scanning, and Gemini streaming.
+  - Python: request decode/audit, Responses container encoding, Anthropic
+    nested decode, streaming text/tool/Responses/Gemini decoders, and strict
+    schema encoding.
+  - C++: Responses container path pre-parse/cache and annotation fast path,
+    shared wire-audit lightweight walk and hash lookups, JSON parser fast
+    paths, Gemini/Chat/Responses streaming copies, decode path/vector
+    allocations, and schema no-`$ref` fast path.
+
 ## [v4.4.0] - 2026-12-25
 
 ### Added

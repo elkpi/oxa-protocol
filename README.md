@@ -6,8 +6,8 @@ in-process libraries.
 [![CI](https://github.com/elkpi/oxa-protocol/actions/workflows/ci.yml/badge.svg)](https://github.com/elkpi/oxa-protocol/actions/workflows/ci.yml)
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
 
-**Latest coordinated release: v4.4.0** (1132 shared golden vectors). The source
-tree targets Spec **4.4.0** across Go, TypeScript, Rust, Python, and C++.
+**Latest coordinated release: v4.4.1** (1132 shared golden vectors). The source
+tree targets Spec **4.4.1** across Go, TypeScript, Rust, Python, and C++.
 The Google Gemini
 face, the Gemini Interactions face, and request-side audio input
 ship in all five implementations; see [spec/18](spec/18-mapping-google-gemini.md),
@@ -62,29 +62,29 @@ without a corresponding vector update.
 
 | Language   | Directory | Source | Latest published |
 | ---------- | --------- | ------ | ---------------- |
-| Go         | `go/`     | 4.4.0  | 4.4.0            |
-| TypeScript | `ts/`     | 4.4.0  | 4.4.0            |
-| Rust       | `rust/`   | 4.4.0  | 4.4.0            |
-| Python     | `python/` | 4.4.0  | 4.4.0            |
-| C++        | `cpp/`    | 4.4.0  | 4.4.0            |
+| Go         | `go/`     | 4.4.1  | 4.4.1            |
+| TypeScript | `ts/`     | 4.4.1  | 4.4.1            |
+| Rust       | `rust/`   | 4.4.1  | 4.4.1            |
+| Python     | `python/` | 4.4.1  | 4.4.1            |
+| C++        | `cpp/`    | 4.4.1  | 4.4.1            |
 
 ## Directory overview
 
 ```
 spec/      Protocol-conversion specification
 vectors/   Golden test vectors generated from the spec
-go/        Go reference implementation (v4.4.0)
-ts/        TypeScript implementation (v4.4.0)
+go/        Go reference implementation (v4.4.1)
+ts/        TypeScript implementation (v4.4.1)
 docs/      Non-normative design decisions, research, and release docs
-rust/      Rust implementation (v4.4.0)
-python/    Python implementation (v4.4.0)
-cpp/       C++ implementation (v4.4.0)
+rust/      Rust implementation (v4.4.1)
+python/    Python implementation (v4.4.1)
+cpp/       C++ implementation (v4.4.1)
 ```
 
 ## Current capabilities
 
 All five implementations (the Go reference implementation, TypeScript, Rust,
-Python, and C++) implement Spec 4.4.0, converting each protocol face through a
+Python, and C++) implement Spec 4.4.1, converting each protocol face through a
 shared intermediate representation (IR). The IR document contract is 0.3.0. The SystemOne Jev
 face ([spec/17](spec/17-systemone-jev.md)) ships in all five implementations:
 the Go reference implementation, the TypeScript package, the Rust crates,
