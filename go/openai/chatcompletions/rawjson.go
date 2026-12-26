@@ -1109,7 +1109,7 @@ func (d *StreamDecoder) FeedJSON(raw []byte) ([]ir.Event, error) {
 		}
 	}
 	before := len(d.losses)
-	s := d.snapshot()
+	s := d.snapshot(&chunk)
 	events, err := d.feed(&chunk)
 	if err != nil {
 		d.restore(s)
