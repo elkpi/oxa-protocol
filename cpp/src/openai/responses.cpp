@@ -4048,7 +4048,7 @@ static std::optional<std::string> snapshot_part_type(const json::Value& item,
 std::vector<std::string> StreamDecoder::absorbed_event_paths(const json::Value& event) const {
     std::vector<std::string> paths;
     const auto* t = event.find("type");
-    const std::string type = t && t->is_string() ? t->as_string() : "";
+    const std::string_view type = t && t->is_string() ? std::string_view(t->as_string()) : std::string_view();
     std::int64_t output_index = -1;
     if (const auto* oi = event.find("output_index"); oi && oi->is_int())
         output_index = oi->as_int();
@@ -4297,7 +4297,7 @@ StatusOr<std::vector<ir::Event>> StreamDecoder::feed_unchecked(const json::Value
     if (!chunk.is_object()) return invalid_argument("responses: event must be an object");
 
     const auto* t = chunk.find("type");
-    std::string type = t && t->is_string() ? t->as_string() : "";
+    std::string_view type = t && t->is_string() ? std::string_view(t->as_string()) : std::string_view();
 
     if ((apply_patch_call_.has_value() || apply_patch_result_.has_value()) &&
         (type.rfind("response.content_part.", 0) == 0 ||
@@ -5011,10 +5011,10 @@ StatusOr<std::vector<ir::Event>> StreamDecoder::feed_unchecked(const json::Value
     if (type == "response.completed" || type == "response.incomplete" || type == "response.failed") {
         OXA_RETURN_IF_ERROR(require_started(type));
         if (item_open_ || block_open_ || skipped_part_) {
-            return invalid_argument("responses: " + type + " before output lifecycle completed");
+            return invalid_argument("responses: " + std::string(type) + " before output lifecycle completed");
         }
         const auto* resp = chunk.find("response");
-        if (!resp || !resp->is_object()) return invalid_argument("responses: " + type + " without response");
+        if (!resp || !resp->is_object()) return invalid_argument("responses: " + std::string(type) + " without response");
         OXA_RETURN_IF_ERROR(validate_response_terminal_types(*resp, "response."));
 
         if (opts_.terminal_facts) {
@@ -5027,7 +5027,7 @@ StatusOr<std::vector<ir::Event>> StreamDecoder::feed_unchecked(const json::Value
                     (type == "response.incomplete" && status == "incomplete") ||
                     (type == "response.failed" && status == "failed");
                 if (!valid) {
-                    return invalid_argument("responses: " + type + " with status \"" +
+                    return invalid_argument("responses: " + std::string(type) + " with status \"" +
                                             status + "\"");
                 }
             }
@@ -5181,7 +5181,7 @@ StatusOr<std::vector<ir::Event>> StreamDecoder::feed_unchecked(const json::Value
             if (skipped_part_ && !skipped_item_) {
                 const std::int64_t content_index = content_index_of();
                 if (content_index != content_index_)
-                    return invalid_argument("responses: " + type +
+                    return invalid_argument("responses: " + std::string(type) +
                                             " does not match the skipped content part");
             }
             return events;  // absorbed
@@ -5190,16 +5190,16 @@ StatusOr<std::vector<ir::Event>> StreamDecoder::feed_unchecked(const json::Value
         if (auto st = require_active_item(chunk, type); !st.ok()) return st;
         if (block_open_) {
             if (content_index_of() != content_index_)
-                return invalid_argument("responses: " + type +
+                return invalid_argument("responses: " + std::string(type) +
                                         " does not match the open content part");
         } else if (chunk.find("content_index") != nullptr) {
-            return invalid_argument("responses: " + type + " has no open content part");
+            return invalid_argument("responses: " + std::string(type) + " has no open content part");
         }
     }
 
     losses_.push_back(make_resp_loss(
         "type", "type", ir::LOSS_UNSUPPORTED_SEMANTIC,
-        "Responses stream event type \"" + type + "\" is not decoded in the Responses stream profile"));
+        "Responses stream event type \"" + std::string(type) + "\" is not decoded in the Responses stream profile"));
     return events;
 }
 
