@@ -76,7 +76,7 @@ class _GeminiSnapshot:
     usage: Usage
     pending_metadata_len: int
     text_block_seen: bool
-    stream_text: str
+    stream_text_len: int
 
 
 class StreamDecoder:
@@ -105,7 +105,7 @@ class StreamDecoder:
         self._usage = Usage()
         self._pending_metadata: list[PendingCitationMetadata] = []
         self._text_block_seen = False
-        self._stream_text = ""
+        self._stream_text: list[str] = []
         self._losses: list[Loss] = []
         self._loss_seen: set[str] = set()
         self._feed_added_skipped_calls: list[str] = []
@@ -143,7 +143,7 @@ class StreamDecoder:
             usage=self._usage,
             pending_metadata_len=len(self._pending_metadata),
             text_block_seen=self._text_block_seen,
-            stream_text=self._stream_text,
+            stream_text_len=len(self._stream_text),
         )
 
     def _reset_feed_additions(self) -> None:
@@ -168,7 +168,7 @@ class StreamDecoder:
         self._usage = snapshot.usage
         del self._pending_metadata[snapshot.pending_metadata_len:]
         self._text_block_seen = snapshot.text_block_seen
-        self._stream_text = snapshot.stream_text
+        del self._stream_text[snapshot.stream_text_len:]
 
     def feed(self, chunk: dict[str, Any], raw_text: str = "") -> list[Event]:
         """Pushes one parsed chunk. A failed chunk commits nothing so the
@@ -251,7 +251,7 @@ class StreamDecoder:
         clone._usage = self._usage
         clone._pending_metadata = list(self._pending_metadata)
         clone._text_block_seen = self._text_block_seen
-        clone._stream_text = self._stream_text
+        clone._stream_text = list(self._stream_text)
         clone._losses = list(self._losses)
         clone._loss_seen = set(self._loss_seen)
         clone._feed_added_skipped_calls = list(self._feed_added_skipped_calls)
@@ -379,7 +379,7 @@ class StreamDecoder:
                     parts.append(
                         CitationPart(
                             block_index=0,
-                            text=self._stream_text,
+                            text="".join(self._stream_text),
                             is_text=True,
                         )
                     )
@@ -544,7 +544,7 @@ class StreamDecoder:
             )
             events.append(ContentBlockDelta(index=self._open_index, delta=delta))
             if not thought and self._citations:
-                self._stream_text += text
+                self._stream_text.append(text)
         if signature != "":
             if self._open_kind == "":
                 self._add(
