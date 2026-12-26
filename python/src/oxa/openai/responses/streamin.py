@@ -190,7 +190,7 @@ class StreamDecoder:
         self._item_phase = ""
         self._item_phases: dict[int, _PhaseState] = {}
         self._reasoning_parts_seen = False
-        self._reasoning_parts: dict[int, dict[tuple[str, int], str]] = {}
+        self._reasoning_parts: dict[int, dict[tuple[str, int], list[str]]] = {}
         self._function_call: _StreamFunctionCall | None = None
         self._custom_tool_call: _StreamCustomToolCall | None = None
         self._apply_patch_call: _StreamApplyPatchCall | None = None
@@ -252,7 +252,7 @@ class StreamDecoder:
     ) -> None:
         self._reasoning_parts.setdefault(output_index, {})[
             (member, content_index)
-        ] = text
+        ] = [text] if text else []
 
     def _append_reasoning_part_text(
         self, output_index: int, content_index: int, member: str, delta: str
@@ -261,9 +261,9 @@ class StreamDecoder:
         if parts is None:
             return
         key = (member, content_index)
-        if key not in parts:
-            return
-        parts[key] += delta
+        segments = parts.get(key)
+        if segments is not None:
+            segments.append(delta)
 
     def _reasoning_part_text(
         self, output_index: int, content_index: int, member: str
@@ -271,7 +271,8 @@ class StreamDecoder:
         parts = self._reasoning_parts.get(output_index)
         if parts is None:
             return None
-        return parts.get((member, content_index))
+        segments = parts.get((member, content_index))
+        return None if segments is None else "".join(segments)
 
     def _phase_state(self, output_index: int) -> _PhaseState:
         return self._item_phases.get(output_index, _PhaseState())
@@ -329,7 +330,7 @@ class StreamDecoder:
                 if key in delivered:
                     if (
                         not self._reasoning_part_type_recognized(member, part_type)
-                        or part.get("text", "") != delivered[key]
+                        or part.get("text", "") != "".join(delivered[key])
                     ):
                         raise ValueError(
                             f"responses: {prefix}.{member}[{index}] does not match the streamed reasoning {member}"
