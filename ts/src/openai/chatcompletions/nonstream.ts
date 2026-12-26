@@ -32,10 +32,10 @@ import {
   validateTerminal,
   validateWebCitations,
 } from "../../ir/index.js";
+import { collectOmittedNativeRequestLosses } from "../../ir/native.js";
 import {
   parseUsageInteger,
   validateRequest,
-  omittedNativeRequestLosses,
   ENCRYPTED_CONTENT_LOSS_DETAIL,
   STREAM_OPTIONS_LOSS_DETAIL,
   PROMPT_CACHE_KEY_LOSS_DETAIL,
@@ -1161,7 +1161,10 @@ export function encodeRequest(
       : {}),
     ...(request.metadata === undefined ? {} : { metadata: request.metadata }),
   };
-  const omissionLosses = omittedNativeRequestLosses(request, "chatcompletions");
+  const omissionLosses = collectOmittedNativeRequestLosses(
+    request,
+    "chatcompletions",
+  );
   for (const l of omissionLosses) {
     if (
       l.field === "disable_parallel_tool_use" &&
