@@ -52,6 +52,7 @@ fn join(path: &str, key: &str) -> String {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn walk(
     raw: &RawValue,
     name: &str,
