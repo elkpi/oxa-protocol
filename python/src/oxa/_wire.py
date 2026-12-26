@@ -265,13 +265,22 @@ def dump_json(value: Any, *, verbatim: bool = False) -> str:
     if not replacements:
         return text
     document = RawDocument(text)
-    for path, raw in sorted(replacements, key=lambda pair: document.tokens.get(pair[0], (-1, -1))[0], reverse=True):
+    spans: list[tuple[int, int, str]] = []
+    for path, raw in replacements:
         token = document.tokens.get(path)
         if token is None:
             raise ValueError("raw JSON path not found in serialized document")
-        start, end = token
-        text = text[:start] + raw + text[end:]
-    return text
+        spans.append((token[0], token[1], raw))
+    spans.sort(key=lambda span: span[0], reverse=True)
+    chunks: list[str] = []
+    cursor = len(text)
+    for start, end, raw in spans:
+        chunks.append(text[end:cursor])
+        chunks.append(raw)
+        cursor = start
+    chunks.append(text[:cursor])
+    chunks.reverse()
+    return "".join(chunks)
 
 
 def compact_json(raw: str) -> str:

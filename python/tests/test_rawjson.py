@@ -132,6 +132,18 @@ class RawDocumentIndexTest(unittest.TestCase):
         self.assertEqual(bound.raw, '{"type":"object","n":1.0}')
         self.assertEqual(bound.default_mode, "value")
 
+    def test_dump_json_splices_multiple_raw_carriers(self):
+        from oxa._wire import RawJSONObject, dump_json
+
+        value = {
+            "b": RawJSONObject('{ "x" : 1 }', default_mode="verbatim"),
+            "a": RawJSONObject('{ "y" : 2 }', default_mode="compact"),
+        }
+        self.assertEqual(
+            dump_json(value),
+            '{"b":{ "x" : 1 },"a":{"y":2}}',
+        )
+
 
 class RawCarrierModeTest(unittest.TestCase):
     """A raw carrier's serialization mode is a closed set; a typo must fail
