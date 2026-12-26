@@ -149,6 +149,12 @@ interface ChatSnapshot {
   readonly visibleRevision: number;
 }
 
+const NO_TOOL_CALL_DELTAS: readonly ChatCompletionsToolCallDelta[] = [];
+const NO_TOOL_CALL_SNAPSHOTS: readonly ToolCallSnapshot[] = [];
+const NO_LOSSES: readonly Loss[] = [];
+const NO_TOOL_CALL_REFS: readonly ToolCall[] = [];
+const NO_STRINGS: readonly string[] = [];
+
 function toolExtensionLoss(path: string): Loss {
   return { path, field: "extra_content", reason: "unmapped-field" };
 }
@@ -193,25 +199,37 @@ export class ChatCompletionsStreamDecoder {
     const snapshot = this.#takeSnapshot();
     try {
       const events = this.#feed(chunk);
-      const added = this.#losses.slice(before);
-      const dropped = droppedUnits(added);
-      const overrides = new WeakMap<object, WireAuditSpec>();
-      chunk.choices[0]?.delta.tool_calls?.forEach((delta, position) => {
-        const record = this.#toolCalls[delta.index];
-        if (record?.skipped) {
-          dropped.push(`choices[0].delta.tool_calls[${position}]`);
-        } else if (record?.type !== undefined) {
-          overrides.set(delta, toolDeltaAuditShape(record.type));
+      const added =
+        this.#losses.length === before ? NO_LOSSES : this.#losses.slice(before);
+      let dropped: string[] | undefined =
+        added.length === 0 ? undefined : droppedUnits(added);
+      let overrides: WeakMap<object, WireAuditSpec> | undefined;
+      const deltas = chunk.choices[0]?.delta.tool_calls;
+      if (deltas !== undefined) {
+        for (let position = 0; position < deltas.length; position += 1) {
+          if (!(position in deltas)) continue;
+          const delta = deltas[position]!;
+          const record = this.#toolCalls[delta.index];
+          if (record?.skipped) {
+            dropped ??= [];
+            dropped.push(`choices[0].delta.tool_calls[${position}]`);
+          } else if (record?.type !== undefined) {
+            overrides ??= new WeakMap();
+            overrides.set(delta, toolDeltaAuditShape(record.type));
+          }
         }
-      });
+      }
       const audit = auditWire(
         chunk,
         CHAT_CHUNK,
-        dropped,
+        dropped ?? NO_STRINGS,
         overrides,
         added.length > 0,
       );
-      const produced = mergeWireLosses(added, audit);
+      const produced =
+        added.length === 0 && audit.losses.length === 0
+          ? NO_LOSSES
+          : mergeWireLosses(added, audit);
       // Truncate instead of copying the whole prefix: staged markers stay in
       // the array across chunks, so re-copying it every chunk would be
       // quadratic.
@@ -244,27 +262,37 @@ export class ChatCompletionsStreamDecoder {
       thinkingOpen: this.#thinkingOpen,
       thinkingIndex: this.#thinkingIndex,
       nextIrIndex: this.#nextIrIndex,
-      toolCalls: this.#toolCalls.map((call) => ({
-        ref: call,
-        data: {
-          id: call.id,
-          name: call.name,
-          ...(call.type === undefined ? {} : { type: call.type }),
-          fragmentsLength: call.fragments.length,
-          skipped: call.skipped,
-          ...(call.signature === undefined
-            ? {}
-            : { signature: call.signature }),
-          ...(call.extensions === undefined
-            ? {}
-            : { extensions: call.extensions }),
-          ...(call.dirty === undefined ? {} : { dirty: call.dirty }),
-        },
-      })),
-      stagedExtensionKeys: [...this.#stagedExtensions.keys()],
-      resolutionQueue: [...this.#resolutionQueue],
-      hidden: [...this.#hidden],
-      droppedPaths: [...this.#droppedPaths],
+      toolCalls:
+        this.#toolCalls.length === 0
+          ? NO_TOOL_CALL_SNAPSHOTS
+          : this.#toolCalls.map((call) => ({
+              ref: call,
+              data: {
+                id: call.id,
+                name: call.name,
+                ...(call.type === undefined ? {} : { type: call.type }),
+                fragmentsLength: call.fragments.length,
+                skipped: call.skipped,
+                ...(call.signature === undefined
+                  ? {}
+                  : { signature: call.signature }),
+                ...(call.extensions === undefined
+                  ? {}
+                  : { extensions: call.extensions }),
+                ...(call.dirty === undefined ? {} : { dirty: call.dirty }),
+              },
+            })),
+      stagedExtensionKeys:
+        this.#stagedExtensions.size === 0
+          ? NO_LOSSES
+          : [...this.#stagedExtensions.keys()],
+      resolutionQueue:
+        this.#resolutionQueue.size === 0
+          ? NO_TOOL_CALL_REFS
+          : [...this.#resolutionQueue],
+      hidden: this.#hidden.size === 0 ? NO_LOSSES : [...this.#hidden],
+      droppedPaths:
+        this.#droppedPaths.length === 0 ? NO_STRINGS : [...this.#droppedPaths],
       visibleRevision: this.#visibleRevision,
     };
   }
@@ -408,7 +436,7 @@ export class ChatCompletionsStreamDecoder {
         model: mapModel(this.#modelMapper, chunk.model),
       });
     }
-    this.#recordToolCalls(choice.delta.tool_calls ?? []);
+    this.#recordToolCalls(choice.delta.tool_calls);
     if (choice.delta.reasoning_content !== undefined) {
       if (this.#textOpen) {
         events.push({ type: "content_block_stop", index: this.#textIndex });
@@ -684,7 +712,10 @@ export class ChatCompletionsStreamDecoder {
     this.#resolutionQueue.add(call);
   }
 
-  #recordToolCalls(calls: readonly ChatCompletionsToolCallDelta[]): void {
+  #recordToolCalls(
+    calls: readonly ChatCompletionsToolCallDelta[] | undefined,
+  ): void {
+    if (calls === undefined) return;
     calls.forEach((delta, position) => {
       if (
         !Number.isInteger(delta.index) ||
