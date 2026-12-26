@@ -105,8 +105,10 @@ inline std::vector<ir::Loss> audit_wire(
                 return;
             }
             if (!node.is_object()) return;
-            if (auto override = shape_overrides.find(path); override != shape_overrides.end()) {
-                name = override->second;
+            if (!shape_overrides.empty()) {
+                if (auto override = shape_overrides.find(path); override != shape_overrides.end()) {
+                    name = override->second;
+                }
             }
             if (auto variant = profile.variants.find(name); variant != profile.variants.end()) {
                 const auto* tag = node.find(variant->second.tag);
