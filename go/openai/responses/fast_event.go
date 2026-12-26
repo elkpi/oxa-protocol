@@ -1,6 +1,7 @@
 package responses
 
 import (
+	"encoding/json"
 	"fmt"
 
 	"github.com/elkpi/oxa-protocol/go/v4/ir"
@@ -114,6 +115,16 @@ func (c *responseFastCursor) keyValue() (string, bool) {
 	return string(body), true
 }
 
+// duplicateKeyStreamEvent reports a repeated member name only when the document is valid JSON.
+// A document that is both malformed and repetitive must take the fallback so
+// it reports malformed JSON, matching main's error precedence.
+func (c *responseFastCursor) duplicateKeyStreamEvent(key string) (StreamEvent, bool, error) {
+	if json.Valid(c.raw) {
+		return StreamEvent{}, false, fmt.Errorf("duplicate object key %q", key)
+	}
+	return StreamEvent{}, false, nil
+}
+
 func (c *responseFastCursor) decodeEscapedString(end int) (string, bool) {
 	value, ok := ir.JSONStringValue(c.raw[c.pos:end])
 	if !ok {
@@ -191,7 +202,7 @@ func decodeSimpleTextStreamEventRaw(raw []byte) (StreamEvent, bool, error) {
 		switch key {
 		case "type":
 			if seen&1 != 0 {
-				return StreamEvent{}, false, fmt.Errorf("duplicate object key %q", key)
+				return c.duplicateKeyStreamEvent(key)
 			}
 			seen |= 1
 			value, ok := c.stringValue()
@@ -202,7 +213,7 @@ func decodeSimpleTextStreamEventRaw(raw []byte) (StreamEvent, bool, error) {
 			hasKind = true
 		case "item_id":
 			if seen&2 != 0 {
-				return StreamEvent{}, false, fmt.Errorf("duplicate object key %q", key)
+				return c.duplicateKeyStreamEvent(key)
 			}
 			seen |= 2
 			value, ok := c.stringValue()
@@ -212,7 +223,7 @@ func decodeSimpleTextStreamEventRaw(raw []byte) (StreamEvent, bool, error) {
 			event.ItemID = value
 		case "output_index":
 			if seen&4 != 0 {
-				return StreamEvent{}, false, fmt.Errorf("duplicate object key %q", key)
+				return c.duplicateKeyStreamEvent(key)
 			}
 			seen |= 4
 			value, ok := c.int64Value()
@@ -222,7 +233,7 @@ func decodeSimpleTextStreamEventRaw(raw []byte) (StreamEvent, bool, error) {
 			event.OutputIndex = int(value)
 		case "content_index":
 			if seen&8 != 0 {
-				return StreamEvent{}, false, fmt.Errorf("duplicate object key %q", key)
+				return c.duplicateKeyStreamEvent(key)
 			}
 			seen |= 8
 			value, ok := c.int64Value()
@@ -232,7 +243,7 @@ func decodeSimpleTextStreamEventRaw(raw []byte) (StreamEvent, bool, error) {
 			event.ContentIndex = int(value)
 		case "delta":
 			if seen&16 != 0 {
-				return StreamEvent{}, false, fmt.Errorf("duplicate object key %q", key)
+				return c.duplicateKeyStreamEvent(key)
 			}
 			seen |= 16
 			value, ok := c.stringValue()
@@ -243,7 +254,7 @@ func decodeSimpleTextStreamEventRaw(raw []byte) (StreamEvent, bool, error) {
 			hasDelta = true
 		case "text":
 			if seen&32 != 0 {
-				return StreamEvent{}, false, fmt.Errorf("duplicate object key %q", key)
+				return c.duplicateKeyStreamEvent(key)
 			}
 			seen |= 32
 			value, ok := c.stringValue()
@@ -254,7 +265,7 @@ func decodeSimpleTextStreamEventRaw(raw []byte) (StreamEvent, bool, error) {
 			hasText = true
 		case "sequence_number":
 			if seen&64 != 0 {
-				return StreamEvent{}, false, fmt.Errorf("duplicate object key %q", key)
+				return c.duplicateKeyStreamEvent(key)
 			}
 			seen |= 64
 			value, ok := c.int64Value()
