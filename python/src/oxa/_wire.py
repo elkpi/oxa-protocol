@@ -309,14 +309,14 @@ def _audit(
 
     def visit(value: Any, shape: str, path: tuple[str | int, ...]):
         nonlocal fallback
-        if document is not None:
-            token = document.tokens.get(path)
-            if token is not None and path not in positions:
-                positions[path] = token[0]
         if path not in positions:
-            positions[path] = fallback
-            fallback += 1
-        if path and format_path(path) in dropped:
+            token = document.tokens.get(path) if document is not None else None
+            if token is not None:
+                positions[path] = token[0]
+            else:
+                positions[path] = fallback
+                fallback += 1
+        if dropped and path and format_path(path) in dropped:
             return
         if not shape:
             return
