@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"strconv"
 	"strings"
 
 	"github.com/elkpi/oxa-protocol/go/v4/ir"
@@ -365,21 +366,29 @@ func (d *StreamDecoder) process(chunk *Response, usageUpdate *ir.Usage, usageLos
 	return events, nil
 }
 
+// geminiStreamPartPath names one candidate[0] part. The path is only built
+// when a loss or error needs it; the common text part has neither.
+func geminiStreamPartPath(partIndex int) string {
+	return "candidates[0].content.parts[" + strconv.Itoa(partIndex) + "]"
+}
+
 func (d *StreamDecoder) part(part *Part, partIndex int) ([]ir.Event, error) {
-	path := fmt.Sprintf("candidates[0].content.parts[%d]", partIndex)
 	var events []ir.Event
-	for _, l := range partFieldLosses(path, part) {
-		if part.FunctionCall != nil && l.Field == "partialArgs" {
-			continue
+	if len(part.Extra) > 0 || (part.FunctionCall != nil && len(part.FunctionCall.Extra) > 0) ||
+		(part.FunctionResponse != nil && len(part.FunctionResponse.Extra) > 0) {
+		for _, l := range partFieldLosses(geminiStreamPartPath(partIndex), part) {
+			if part.FunctionCall != nil && l.Field == "partialArgs" {
+				continue
+			}
+			if part.FunctionCall != nil && l.Field == "willContinue" {
+				continue
+			}
+			d.add(l)
 		}
-		if part.FunctionCall != nil && l.Field == "willContinue" {
-			continue
-		}
-		d.add(l)
 	}
 	switch {
 	case len(part.ToolCall) > 0, len(part.ToolResponse) > 0, len(part.ExecutableCode) > 0, len(part.CodeExecutionResult) > 0:
-		d.addLoss(path, "type", ir.LossUnsupportedSemantic, "Gemini server tool history has no IR equivalent")
+		d.addLoss(geminiStreamPartPath(partIndex), "type", ir.LossUnsupportedSemantic, "Gemini server tool history has no IR equivalent")
 		return nil, nil
 	case part.FunctionCall != nil:
 		call := part.FunctionCall
@@ -392,19 +401,19 @@ func (d *StreamDecoder) part(part *Part, partIndex int) ([]ir.Event, error) {
 		if d.skippedCalls[key] || partial || continued {
 			if !d.skippedCalls[key] {
 				d.addToSet(setSkippedCalls, key)
-				d.losses = append(d.losses, loss(path, "functionCall", ir.LossUnsupportedSemantic,
+				d.losses = append(d.losses, loss(geminiStreamPartPath(partIndex), "functionCall", ir.LossUnsupportedSemantic,
 					"streamed function call arguments are not supported"))
 			}
 			return nil, nil
 		}
 		if call.Name == "" {
-			return nil, fmt.Errorf("gemini: %s functionCall requires a name", path)
+			return nil, fmt.Errorf("gemini: %s functionCall requires a name", geminiStreamPartPath(partIndex))
 		}
 		input := "{}"
 		if len(call.Args) > 0 {
 			trimmed := bytes.TrimSpace(call.Args)
 			if len(trimmed) == 0 || trimmed[0] != '{' {
-				return nil, fmt.Errorf("gemini: %s functionCall args must be a JSON object", path)
+				return nil, fmt.Errorf("gemini: %s functionCall args must be a JSON object", geminiStreamPartPath(partIndex))
 			}
 			input = string(trimmed)
 		}
@@ -425,7 +434,7 @@ func (d *StreamDecoder) part(part *Part, partIndex int) ([]ir.Event, error) {
 		d.addToSet(setUsedCallIDs, id)
 		inputToken, err := json.Marshal(input)
 		if err != nil {
-			return nil, fmt.Errorf("gemini: %s functionCall args: %w", path, err)
+			return nil, fmt.Errorf("gemini: %s functionCall args: %w", geminiStreamPartPath(partIndex), err)
 		}
 		tool := ir.ToolUseBlock{ID: id, Name: call.Name, Input: inputToken}
 		if part.ThoughtSignature != nil {
@@ -434,7 +443,7 @@ func (d *StreamDecoder) part(part *Part, partIndex int) ([]ir.Event, error) {
 		d.bufferedCalls = append(d.bufferedCalls, bufferedCall{call: tool})
 		return nil, nil
 	case part.InlineData != nil || part.FileData != nil:
-		d.addLoss(path, "type", ir.LossUnsupportedSemantic, "Gemini part has no supported IR representation")
+		d.addLoss(geminiStreamPartPath(partIndex), "type", ir.LossUnsupportedSemantic, "Gemini part has no supported IR representation")
 		return nil, nil
 	case part.Text != nil:
 		text := *part.Text
@@ -451,7 +460,7 @@ func (d *StreamDecoder) part(part *Part, partIndex int) ([]ir.Event, error) {
 			kind = "thinking"
 		}
 		if text == "" && signature != "" && d.openKind != kind {
-			d.addLoss(path, "thoughtSignature", ir.LossUnsupportedSemantic, "stream part signature has no open block")
+			d.addLoss(geminiStreamPartPath(partIndex), "thoughtSignature", ir.LossUnsupportedSemantic, "stream part signature has no open block")
 			return nil, nil
 		}
 		if thought && d.openKind != "thinking" {
@@ -485,7 +494,7 @@ func (d *StreamDecoder) part(part *Part, partIndex int) ([]ir.Event, error) {
 		}
 		if signature != "" {
 			if d.openKind == "" {
-				d.addLoss(path, "thoughtSignature", ir.LossUnsupportedSemantic,
+				d.addLoss(geminiStreamPartPath(partIndex), "thoughtSignature", ir.LossUnsupportedSemantic,
 					"stream part signature has no open block")
 				return events, nil
 			}
@@ -495,7 +504,7 @@ func (d *StreamDecoder) part(part *Part, partIndex int) ([]ir.Event, error) {
 		}
 		return events, nil
 	}
-	return nil, fmt.Errorf("gemini: %s carries no content", path)
+	return nil, fmt.Errorf("gemini: %s carries no content", geminiStreamPartPath(partIndex))
 }
 
 func (d *StreamDecoder) openEvents() []ir.Event { return nil }
