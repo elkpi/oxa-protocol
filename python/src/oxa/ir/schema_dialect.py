@@ -294,7 +294,6 @@ class _Planner:
     def walk(self, obj: dict[str, Any], path: SchemaPath, depth: int) -> None:
         if depth > SCHEMA_MAX_DEPTH:
             raise ValueError(f"ir: schema nesting exceeds {SCHEMA_MAX_DEPTH} levels")
-        keys = list(obj.keys())
         at_root = len(path) == 0
         # type_state: 0 absent, 1 one type name, 2 a type array, 3 rejected.
         type_state = 0
@@ -334,8 +333,7 @@ class _Planner:
                     self.edits.append(_Edit(type_path, upper_type))
         drop_format = drop_nullable = widen_type = False
         children: list[tuple[dict[str, Any], SchemaPath, int]] = []
-        for keyword in keys:
-            value = obj[keyword]
+        for keyword, value in obj.items():
             at = path + (keyword,)
             if self.upper and keyword == "type":
                 # R1 rewrites the type; Table G validates the rewritten spelling.
@@ -378,7 +376,9 @@ class _Planner:
         if widen_type:
             self.edits.append(_Edit(path + ("type",), [type_name, "null"]))
         if self.rules:
-            if "$ref" in obj and any(key != "$ref" and not key.startswith("$") for key in keys):
+            if "$ref" in obj and any(
+                key != "$ref" and not key.startswith("$") for key in obj
+            ):
                 self._issue(path, "$ref", _REF_SIBLING_DETAIL)
             if not at_root and "$defs" in obj:
                 self._issue(path + ("$defs",), "$defs", _DEFS_ROOT_DETAIL)
@@ -587,15 +587,25 @@ def _matching_source(schema: dict[str, Any], raw: Any) -> RawDocument | None:
     return document
 
 
-def _container_depth(value: Any, depth: int) -> None:
-    """N-SC-12: the root is level 1 and every nested object or array adds one."""
+def _container_depth(value: Any, depth: int) -> bool:
+    """N-SC-12: the root is level 1 and every nested object or array adds one.
+    Returns whether any schema object declares a "$ref" keyword, so callers
+    can skip reference-cycle analysis for reference-free schemas."""
     if not isinstance(value, (dict, list)):
-        return
+        return False
     if depth > SCHEMA_MAX_DEPTH:
         raise ValueError(f"ir: schema nesting exceeds {SCHEMA_MAX_DEPTH} levels")
-    children = value.values() if isinstance(value, dict) else value
-    for child in children:
-        _container_depth(child, depth + 1)
+    if isinstance(value, dict):
+        has_ref = "$ref" in value
+        for child in value.values():
+            if isinstance(child, (dict, list)) and _container_depth(child, depth + 1):
+                has_ref = True
+        return has_ref
+    has_ref = False
+    for child in value:
+        if isinstance(child, (dict, list)) and _container_depth(child, depth + 1):
+            has_ref = True
+    return has_ref
 
 
 def plan_schema(site: SchemaSite, target: str) -> SchemaPlan:
@@ -618,7 +628,7 @@ def plan_schema_hosted(site: SchemaSite, target: str, host: str) -> SchemaPlan:
     # Use number tokens only while the source still describes this object. An
     # edited value must be judged on its current token, not the stale text.
     source = _matching_source(site.schema, raw)
-    _container_depth(site.schema, 1)
+    has_ref = _container_depth(site.schema, 1)
     gemini_source = site.source == SCHEMA_DIALECT_GEMINI_SCHEMA
     if target == SCHEMA_TARGET_JSON_SCHEMA:
         planner = _Planner(SCHEMA_DIALECT_JSON_SCHEMA, rewrite=gemini_source, source=source)
@@ -631,7 +641,7 @@ def plan_schema_hosted(site: SchemaSite, target: str, host: str) -> SchemaPlan:
             # sees the rewritten schema.
             cycle = (
                 _cycle_node_ids(planned_schema, required_only=False)
-                if host == SCHEMA_HOST_ANTHROPIC
+                if host == SCHEMA_HOST_ANTHROPIC and has_ref
                 else set()
             )
             validator = _HostValidator(host, cycle)
@@ -651,7 +661,11 @@ def plan_schema_hosted(site: SchemaSite, target: str, host: str) -> SchemaPlan:
         preferred = _Planner(
             SCHEMA_DIALECT_GEMINI_JSON_SCHEMA,
             rules=True,
-            cycle=_cycle_node_ids(site.schema, required_only=True),
+            cycle=(
+                _cycle_node_ids(site.schema, required_only=True)
+                if has_ref
+                else set()
+            ),
             source=source,
         )
         preferred.walk(site.schema, (), 1)
@@ -773,12 +787,10 @@ class _HostValidator:
         self.issues.append(SchemaIssue(pointer=_pointer(path), keyword=keyword, detail=detail))
 
     def walk(self, obj: dict[str, Any], path: SchemaPath, at_root: bool) -> None:
-        keys = list(obj.keys())
         children: list[tuple[dict[str, Any], SchemaPath]] = []
         any_of_at = "anyOf" in obj
         table = _HOST_TABLES[self.host]
-        for keyword in keys:
-            value = obj[keyword]
+        for keyword, value in obj.items():
             at = path + (keyword,)
             if keyword not in table:
                 if not (
