@@ -149,7 +149,17 @@ def decode_request(
     seen_names: set[str] = set()
     tools: list[Tool] = []
     for index, tool in enumerate(wire.get("tools", [])):
-        tools.extend(decode_responses_tool_item(tool, [], f"tools[{index}]", seen_names, losses, document))
+        tools.extend(
+            decode_responses_tool_item(
+                tool,
+                [],
+                f"tools[{index}]",
+                seen_names,
+                losses,
+                document,
+                source_path=("tools", index),
+            )
+        )
 
     tool_choice, tc_losses = decode_tool_choice(wire.get("tool_choice"))
     losses.extend(tc_losses)
@@ -255,7 +265,15 @@ def decode_request(
                 raise ValueError(f"responses: input[{marker['index']}].role must be developer")
             group_names: set[str] = set()
             for t_idx, t_entry in enumerate(item_tools):
-                decoded = decode_responses_tool_item(t_entry, [], f"input[{marker['index']}].tools[{t_idx}]", group_names, losses, document)
+                decoded = decode_responses_tool_item(
+                    t_entry,
+                    [],
+                    f"input[{marker['index']}].tools[{t_idx}]",
+                    group_names,
+                    losses,
+                    document,
+                    source_path=("input", marker["index"], "tools", t_idx),
+                )
                 parts.extend(ToolChangePart(type="tool_change", change=ToolChange(op="add", tool=t)) for t in decoded)
             req.tool_change_groups.append(ToolChangeGroup(message_index=marker["message_index"], content_index=marker["content_index"], parts=parts, id=item.get("id"), extra={k: v for k, v in item.items() if k not in {"type", "role", "tools", "id"}} or None))
 
@@ -916,6 +934,7 @@ def decode_responses_tool_item(
     *,
     prefix: str | None = None,
     container_value: str | None = None,
+    source_path: tuple[str | int, ...] | None = None,
 ) -> list[Tool]:
     kind = tool.get("type", "")
 
@@ -938,6 +957,9 @@ def decode_responses_tool_item(
             child_container_value = json.dumps({"path": path_stack}, separators=(",", ":"))
             res: list[Tool] = []
             for idx, child in enumerate(child_tools):
+                child_source_path = (
+                    source_path + ("tools", idx) if source_path is not None else None
+                )
                 res.extend(
                     decode_responses_tool_item(
                         child,
@@ -948,6 +970,7 @@ def decode_responses_tool_item(
                         document,
                         prefix=child_prefix,
                         container_value=child_container_value,
+                        source_path=child_source_path,
                     )
                 )
             return res
@@ -1063,7 +1086,7 @@ def decode_responses_tool_item(
         # re-emits the original number tokens (spec/24 N-SC-13).
         input_schema = bind_raw_object(
             document,
-            f"{path}.parameters",
+            source_path + ("parameters",) if source_path is not None else f"{path}.parameters",
             tool.get("parameters", {}),
             "tool parameters",
             default_mode="value",
@@ -1098,7 +1121,11 @@ def decode_responses_tool_item(
         raise ValueError(f"responses: duplicate tool name {tool_name!r}")
     seen_names.add(tool_name)
 
-    raw_slice = raw_field(document, path) if document else None
+    raw_slice = (
+        raw_field(document, source_path if source_path is not None else path)
+        if document
+        else None
+    )
     if raw_slice:
         definition = compact_json(raw_slice)
     else:
