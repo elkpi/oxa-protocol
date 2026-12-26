@@ -1532,22 +1532,24 @@ function decodeContent(
 ): Block[] {
   if (typeof value === "string") return [{ type: "text", text: value }];
   const blocks: Block[] = [];
-  for (let index = 0; index < array(value, path).length; index += 1) {
-    const block = object(array(value, path)[index], `${path}[${index}]`);
-    const type = string(block.type, `${path}[${index}].type`);
+  const items = array(value, path);
+  for (let index = 0; index < items.length; index += 1) {
+    const blockPath = `${path}[${index}]`;
+    const block = object(items[index], blockPath);
+    const type = string(block.type, `${blockPath}.type`);
     const lossesBeforeBlock = losses.length;
     const native = isRequest
-      ? attachBlockCacheControl(block, `${path}[${index}]`, losses)
+      ? attachBlockCacheControl(block, blockPath, losses)
       : undefined;
     if (type === "compaction" && isRequest) {
-      if (`${path}[${index}]` !== "messages[0].content[0]")
-        fail(`${path}[${index}]: compaction must be first conversation block`);
+      if (blockPath !== "messages[0].content[0]")
+        fail(`${blockPath}: compaction must be first conversation block`);
       if (
         block.content !== undefined &&
         block.content !== null &&
         (typeof block.content !== "string" || block.content === "")
       )
-        fail(`${path}[${index}].content must be nonempty string or null`);
+        fail(`${blockPath}.content must be nonempty string or null`);
       const extra = Object.fromEntries(
         Object.entries(block).filter(
           ([key]) =>
@@ -1584,7 +1586,7 @@ function decodeContent(
                 (value, i) =>
                   decodeToolChange(
                     object(value, "tool_change"),
-                    `${path}[${index}].tool_changes[${i}]`,
+                    `${blockPath}.tool_changes[${i}]`,
                     losses,
                   ),
               ),
@@ -1597,20 +1599,20 @@ function decodeContent(
       if (block.citations !== undefined) {
         cites = decodeAnthropicTextCitations(
           block.citations,
-          `${path}[${index}].citations`,
+          `${blockPath}.citations`,
           losses,
           isRequest,
         );
       }
       blocks.push({
         type: "text",
-        text: string(block.text, `${path}[${index}].text`),
+        text: string(block.text, `${blockPath}.text`),
         ...(cites && cites.length > 0 ? { citations: cites } : {}),
         ...(native ? { native } : {}),
       });
     } else if (type === "redacted_thinking") {
       if (block.data === undefined || typeof block.data !== "string") {
-        fail(`${path}[${index}].data is required`);
+        fail(`${blockPath}.data is required`);
       }
       blocks.push({
         type: "redacted_thinking",
@@ -1618,34 +1620,34 @@ function decodeContent(
         ...(native ? { native } : {}),
       });
     } else if (type === "image") {
-      const source = object(block.source, `${path}[${index}].source`);
+      const source = object(block.source, `${blockPath}.source`);
       if (source.type === "base64")
         blocks.push({
           type: "image",
           media_type: string(
             source.media_type,
-            `${path}[${index}].source.media_type`,
+            `${blockPath}.source.media_type`,
           ),
-          data: string(source.data, `${path}[${index}].source.data`),
+          data: string(source.data, `${blockPath}.source.data`),
           ...(native ? { native } : {}),
         });
       else if (source.type === "url")
         blocks.push({
           type: "image",
-          url: string(source.url, `${path}[${index}].source.url`),
+          url: string(source.url, `${blockPath}.source.url`),
           ...(native ? { native } : {}),
         });
       else {
-        losses.push(loss(`${path}[${index}]`, "type", "unsupported-semantic"));
+        losses.push(loss(blockPath, "type", "unsupported-semantic"));
         continue;
       }
     } else if (type === "document") {
       if (!isRequest) {
-        losses.push(loss(`${path}[${index}]`, "type", "unsupported-semantic"));
+        losses.push(loss(blockPath, "type", "unsupported-semantic"));
         continue;
       }
-      const source = object(block.source, `${path}[${index}].source`);
-      const sourcePath = `${path}[${index}].source`;
+      const source = object(block.source, `${blockPath}.source`);
+      const sourcePath = `${blockPath}.source`;
       if (source.type !== undefined && typeof source.type !== "string") {
         fail(`${sourcePath}.type must be a string`);
       }
@@ -1686,21 +1688,21 @@ function decodeContent(
           type: "document",
           media_type: nonEmptyString(
             source.media_type,
-            `${path}[${index}].source.media_type`,
+            `${blockPath}.source.media_type`,
           ),
-          data: nonEmptyString(source.data, `${path}[${index}].source.data`),
+          data: nonEmptyString(source.data, `${blockPath}.source.data`),
         };
       } else if (source.type === "url") {
         doc = {
           type: "document",
-          url: nonEmptyString(source.url, `${path}[${index}].source.url`),
+          url: nonEmptyString(source.url, `${blockPath}.source.url`),
         };
       } else if (source.type === "file") {
         doc = {
           type: "document",
           file_id: nonEmptyString(
             source.file_id,
-            `${path}[${index}].source.file_id`,
+            `${blockPath}.source.file_id`,
           ),
         };
       } else if (source.type === "text") {
@@ -1720,13 +1722,13 @@ function decodeContent(
         const decoded = decodeDocumentContent(
           source.content,
           contentPresent,
-          `${path}[${index}]`,
+          blockPath,
           losses,
         );
         if (decoded === undefined) {
           losses.length = lossesBeforeBlock;
           losses.push({
-            path: `${path}[${index}]`,
+            path: blockPath,
             field: "type",
             reason: "unsupported-semantic",
             detail:
@@ -1738,7 +1740,7 @@ function decodeContent(
       } else {
         losses.length = lossesBeforeBlock;
         losses.push({
-          path: `${path}[${index}]`,
+          path: blockPath,
           field: "type",
           reason: "unsupported-semantic",
           detail: `Anthropic document source type ${JSON.stringify(source.type)} has no IR equivalent`,
@@ -1750,7 +1752,7 @@ function decodeContent(
         docNative.push({
           source: NATIVE_SOURCE_ANTHROPIC,
           kind: "document_title",
-          value: JSON.stringify(string(block.title, `${path}[${index}].title`)),
+          value: JSON.stringify(string(block.title, `${blockPath}.title`)),
           omission: {
             field: "title",
             reason: "unmapped-field" as const,
@@ -1762,9 +1764,7 @@ function decodeContent(
         docNative.push({
           source: NATIVE_SOURCE_ANTHROPIC,
           kind: "document_context",
-          value: JSON.stringify(
-            string(block.context, `${path}[${index}].context`),
-          ),
+          value: JSON.stringify(string(block.context, `${blockPath}.context`)),
           omission: {
             field: "context",
             reason: "unmapped-field" as const,
@@ -1773,15 +1773,12 @@ function decodeContent(
         });
       }
       if (block.citations !== undefined) {
-        const citations = object(
-          block.citations,
-          `${path}[${index}].citations`,
-        );
+        const citations = object(block.citations, `${blockPath}.citations`);
         if (
           citations.enabled !== undefined &&
           typeof citations.enabled !== "boolean"
         ) {
-          fail(`${path}[${index}].citations.enabled must be a boolean`);
+          fail(`${blockPath}.citations.enabled must be a boolean`);
         }
         const canonCitations: Record<string, JsonValue> = {};
         for (const k of Object.keys(citations).sort()) {
@@ -1804,22 +1801,22 @@ function decodeContent(
     } else if (type === "thinking") {
       blocks.push({
         type: "thinking",
-        thinking: string(block.thinking, `${path}[${index}].thinking`),
+        thinking: string(block.thinking, `${blockPath}.thinking`),
         ...(block.signature === undefined || block.signature === null
           ? {}
           : {
               signature: nonEmptyString(
                 block.signature,
-                `${path}[${index}].signature`,
+                `${blockPath}.signature`,
               ),
             }),
         ...(native ? { native } : {}),
       });
     } else if (type === "tool_use") {
-      const inputPath = `${path}[${index}].input`;
+      const inputPath = `${blockPath}.input`;
       const input = object(block.input, inputPath);
-      const id = string(block.id, `${path}[${index}].id`);
-      const name = string(block.name, `${path}[${index}].name`);
+      const id = string(block.id, `${blockPath}.id`);
+      const name = string(block.name, `${blockPath}.name`);
       const customInput = extractCustomInput(input);
       if (customTools?.has(name)) {
         customCallIds?.add(id);
@@ -1834,7 +1831,7 @@ function decodeContent(
         const inputText =
           block.inputText === undefined
             ? (sourceTextOf(input) ?? jsonText(stringifyJson(input)))
-            : toolInputText(block.inputText, `${path}[${index}].inputText`);
+            : toolInputText(block.inputText, `${blockPath}.inputText`);
         blocks.push({
           type: "tool_use",
           id,
@@ -1855,7 +1852,7 @@ function decodeContent(
         const inputText =
           block.inputText === undefined
             ? (sourceTextOf(input) ?? jsonText(stringifyJson(input)))
-            : toolInputText(block.inputText, `${path}[${index}].inputText`);
+            : toolInputText(block.inputText, `${blockPath}.inputText`);
         blocks.push({
           type: "tool_use",
           id,
@@ -1865,17 +1862,14 @@ function decodeContent(
         });
       }
     } else if (type === "tool_result") {
-      const toolUseId = string(
-        block.tool_use_id,
-        `${path}[${index}].tool_use_id`,
-      );
+      const toolUseId = string(block.tool_use_id, `${blockPath}.tool_use_id`);
       if (customCallIds?.has(toolUseId)) {
         const decoded =
           typeof block.content === "string"
             ? block.content
             : decodeContent(
                 block.content,
-                `${path}[${index}].content`,
+                `${blockPath}.content`,
                 losses,
                 customTools,
                 customCallIds,
@@ -1886,12 +1880,12 @@ function decodeContent(
           decoded.forEach((cb, cIdx) => {
             if (cb.type === "redacted_thinking") {
               fail(
-                `${path}[${index}].content[${cIdx}]: redacted_thinking is not permitted in tool_result`,
+                `${blockPath}.content[${cIdx}]: redacted_thinking is not permitted in tool_result`,
               );
             }
             if (cb.type === "encrypted_content") {
               fail(
-                `${path}[${index}].content[${cIdx}]: encrypted_content is not permitted in tool_result`,
+                `${blockPath}.content[${cIdx}]: encrypted_content is not permitted in tool_result`,
               );
             }
             if (
@@ -1900,7 +1894,7 @@ function decodeContent(
               ((cb as TextBlock).citations?.length ?? 0) > 0
             ) {
               fail(
-                `${path}[${index}].content[${cIdx}].citations: citations are not permitted in tool_result`,
+                `${blockPath}.content[${cIdx}].citations: citations are not permitted in tool_result`,
               );
             }
           });
@@ -1920,7 +1914,7 @@ function decodeContent(
       } else {
         const decoded = decodeContent(
           block.content,
-          `${path}[${index}].content`,
+          `${blockPath}.content`,
           losses,
           customTools,
           customCallIds,
@@ -1930,12 +1924,12 @@ function decodeContent(
         decoded.forEach((cb, cIdx) => {
           if (cb.type === "redacted_thinking") {
             fail(
-              `${path}[${index}].content[${cIdx}]: redacted_thinking is not permitted in tool_result`,
+              `${blockPath}.content[${cIdx}]: redacted_thinking is not permitted in tool_result`,
             );
           }
           if (cb.type === "encrypted_content") {
             fail(
-              `${path}[${index}].content[${cIdx}]: encrypted_content is not permitted in tool_result`,
+              `${blockPath}.content[${cIdx}]: encrypted_content is not permitted in tool_result`,
             );
           }
           if (
@@ -1944,7 +1938,7 @@ function decodeContent(
             ((cb as TextBlock).citations?.length ?? 0) > 0
           ) {
             fail(
-              `${path}[${index}].content[${cIdx}].citations: citations are not permitted in tool_result`,
+              `${blockPath}.content[${cIdx}].citations: citations are not permitted in tool_result`,
             );
           }
         });
@@ -1955,28 +1949,28 @@ function decodeContent(
           ...(block.is_error === undefined
             ? {}
             : {
-                is_error: boolean(block.is_error, `${path}[${index}].is_error`),
+                is_error: boolean(block.is_error, `${blockPath}.is_error`),
               }),
           ...(native ? { native } : {}),
         });
       }
     } else if (type === "server_tool_use") {
-      const id = nonEmptyString(block.id, `${path}[${index}].id`);
-      const name = nonEmptyString(block.name, `${path}[${index}].name`);
+      const id = nonEmptyString(block.id, `${blockPath}.id`);
+      const name = nonEmptyString(block.name, `${blockPath}.name`);
       if (name !== "web_search") {
         losses.push({
-          path: `${path}[${index}]`,
+          path: blockPath,
           field: "type",
           reason: "unsupported-semantic",
           detail: `Anthropic server tool "${name}" has no IR equivalent`,
         });
         continue;
       }
-      const input = object(block.input, `${path}[${index}].input`);
+      const input = object(block.input, `${blockPath}.input`);
       const caller =
         block.caller === undefined
           ? undefined
-          : object(block.caller, `${path}[${index}].caller`);
+          : object(block.caller, `${blockPath}.caller`);
       blocks.push({
         type: "server_tool_use",
         id,
@@ -1990,7 +1984,7 @@ function decodeContent(
     } else if (type === "web_search_tool_result") {
       const toolUseId = nonEmptyString(
         block.tool_use_id,
-        `${path}[${index}].tool_use_id`,
+        `${blockPath}.tool_use_id`,
       );
       const content = block.content;
       if (
@@ -1998,11 +1992,11 @@ function decodeContent(
         content === null ||
         typeof content !== "object"
       )
-        fail(`${path}[${index}].content must be a JSON array or object`);
+        fail(`${blockPath}.content must be a JSON array or object`);
       const caller =
         block.caller === undefined
           ? undefined
-          : object(block.caller, `${path}[${index}].caller`);
+          : object(block.caller, `${blockPath}.caller`);
       blocks.push({
         type: "web_search_tool_result",
         tool_use_id: toolUseId,
@@ -2015,13 +2009,13 @@ function decodeContent(
     } else if (type === "tool_reference") {
       const toolName =
         (block.tool_name !== undefined
-          ? string(block.tool_name, `${path}[${index}].tool_name`)
+          ? string(block.tool_name, `${blockPath}.tool_name`)
           : undefined) ??
         (block.name !== undefined
-          ? string(block.name, `${path}[${index}].name`)
+          ? string(block.name, `${blockPath}.name`)
           : undefined);
       if (!toolName) {
-        fail(`${path}[${index}].tool_name is required`);
+        fail(`${blockPath}.tool_name is required`);
       }
       blocks.push({
         type: "tool_reference",
@@ -2029,7 +2023,7 @@ function decodeContent(
         ...(native ? { native } : {}),
       });
     } else {
-      losses.push(loss(`${path}[${index}]`, "type", "unsupported-semantic"));
+      losses.push(loss(blockPath, "type", "unsupported-semantic"));
       continue;
     }
   }
