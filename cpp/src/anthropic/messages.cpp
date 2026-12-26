@@ -467,30 +467,36 @@ StatusOr<std::pair<std::vector<ir::Block>, std::vector<ir::Loss>>> decode_conten
         if (!item.is_object()) {
             return invalid_argument(path + "[" + std::to_string(i) + "]: block must be an object");
         }
-        std::string block_path = path + "[" + std::to_string(i) + "]";
+        std::string block_path_cache;
+        const auto block_path = [&]() -> const std::string& {
+            if (block_path_cache.empty()) {
+                block_path_cache = path + "[" + std::to_string(i) + "]";
+            }
+            return block_path_cache;
+        };
 
         const auto* t = item.find("type");
         std::string kind = t && t->is_string() ? t->as_string() : "";
         if (kind == "compaction" && is_request) {
-            if (in_tool_result || block_path != "messages[0].content[0]") return invalid_argument("anthropic: " + block_path + ": compaction must be first block of first message");
+            if (in_tool_result || block_path() != "messages[0].content[0]") return invalid_argument("anthropic: " + block_path() + ": compaction must be first block of first message");
             ir::CompactionBlock block;
             if (const auto* content = item.find("content")) {
-                if ((!content->is_string() && !content->is_null()) || (content->is_string() && content->as_string().empty())) return invalid_argument("anthropic: " + block_path + ".content must be nonempty string or null");
+                if ((!content->is_string() && !content->is_null()) || (content->is_string() && content->as_string().empty())) return invalid_argument("anthropic: " + block_path() + ".content must be nonempty string or null");
                 block.content = *content;
             }
             if (const auto* encrypted = item.find("encrypted_content")) {
-                if (!encrypted->is_string()) return invalid_argument("anthropic: " + block_path + ".encrypted_content must be a string");
+                if (!encrypted->is_string()) return invalid_argument("anthropic: " + block_path() + ".encrypted_content must be a string");
                 block.encrypted_content = encrypted->as_string();
             }
             if (const auto* signature = item.find("signature")) {
-                if (!signature->is_string()) return invalid_argument("anthropic: " + block_path + ".signature must be a string");
+                if (!signature->is_string()) return invalid_argument("anthropic: " + block_path() + ".signature must be a string");
                 block.signature = signature->as_string();
             }
             if (const auto* changes = item.find("tool_changes")) {
-                if (!changes->is_array()) return invalid_argument("anthropic: " + block_path + ".tool_changes must be an array");
+                if (!changes->is_array()) return invalid_argument("anthropic: " + block_path() + ".tool_changes must be an array");
                 block.tool_changes.emplace();
                 for (std::size_t j = 0; j < changes->as_array().size(); ++j) {
-                    OXA_ASSIGN_OR_RETURN(auto change, decode_tool_change(changes->as_array()[j], block_path + ".tool_changes[" + std::to_string(j) + "]", losses));
+                    OXA_ASSIGN_OR_RETURN(auto change, decode_tool_change(changes->as_array()[j], block_path() + ".tool_changes[" + std::to_string(j) + "]", losses));
                     block.tool_changes->push_back(std::move(change));
                 }
             }
@@ -499,25 +505,25 @@ StatusOr<std::pair<std::vector<ir::Block>, std::vector<ir::Loss>>> decode_conten
         } else if (kind == BLOCK_TYPE_TEXT) {
             const auto* txt = item.find("text");
             if (!txt || !txt->is_string()) {
-                return invalid_argument(block_path + ".text must be a string");
+                return invalid_argument(block_path() + ".text must be a string");
             }
             ir::TextBlock text_block{txt->as_string()};
             if (const auto* cites_val = item.find("citations")) {
                 if (!cites_val->is_null() && is_request && in_tool_result &&
                     cites_val->is_array() && !cites_val->as_array().empty()) {
-                    return invalid_argument("anthropic: " + block_path + ".citations: citations are not permitted in tool_result");
+                    return invalid_argument("anthropic: " + block_path() + ".citations: citations are not permitted in tool_result");
                 }
-                OXA_ASSIGN_OR_RETURN(auto cites, decode_text_citations(cites_val, block_path + ".citations", losses));
+                OXA_ASSIGN_OR_RETURN(auto cites, decode_text_citations(cites_val, block_path() + ".citations", losses));
                 text_block.citations = std::move(cites);
             }
             blocks.push_back(std::move(text_block));
         } else if (kind == BLOCK_TYPE_REDACTED_THINKING) {
             if (in_tool_result) {
-                return invalid_argument("anthropic: " + block_path + ": redacted_thinking is not permitted in tool_result");
+                return invalid_argument("anthropic: " + block_path() + ": redacted_thinking is not permitted in tool_result");
             }
             const auto* data_val = item.find("data");
             if (!data_val || !data_val->is_string()) {
-                return invalid_argument("anthropic: " + block_path + ".data is required");
+                return invalid_argument("anthropic: " + block_path() + ".data is required");
             }
             blocks.push_back(ir::RedactedThinkingBlock{data_val->as_string()});
         } else if (kind == BLOCK_TYPE_THINKING) {
@@ -529,7 +535,7 @@ StatusOr<std::pair<std::vector<ir::Block>, std::vector<ir::Loss>>> decode_conten
             if (const auto* signature = item.find("signature")) {
                 if (!signature->is_null()) {
                     if (!signature->is_string()) {
-                        return invalid_argument("anthropic: " + block_path + ".signature must be a string");
+                        return invalid_argument("anthropic: " + block_path() + ".signature must be a string");
                     }
                     block.signature = signature->as_string();
                 }
@@ -538,7 +544,7 @@ StatusOr<std::pair<std::vector<ir::Block>, std::vector<ir::Loss>>> decode_conten
         } else if (kind == "image") {
             const auto* src = item.find("source");
             if (!src || !src->is_object()) {
-                return invalid_argument(block_path + ": image missing source object");
+                return invalid_argument(block_path() + ": image missing source object");
             }
             const auto* st = src->find("type");
             std::string stype = st && st->is_string() ? st->as_string() : "";
@@ -553,84 +559,84 @@ StatusOr<std::pair<std::vector<ir::Block>, std::vector<ir::Loss>>> decode_conten
                 blocks.push_back(std::move(img));
             } else {
                 losses.push_back(make_ant_loss(
-                    block_path + ".source.type", "type", ir::LOSS_UNSUPPORTED_SEMANTIC,
+                    block_path() + ".source.type", "type", ir::LOSS_UNSUPPORTED_SEMANTIC,
                     "Anthropic image source type \"" + stype + "\" has no IR equivalent"));
             }
         } else if (kind == "document") {
             if (!is_request) {
                 losses.push_back(make_ant_loss(
-                    block_path, "type", ir::LOSS_UNSUPPORTED_SEMANTIC,
+                    block_path(), "type", ir::LOSS_UNSUPPORTED_SEMANTIC,
                     "Anthropic block type \"document\" has no IR equivalent"));
                 continue;
             }
             const auto* src = item.find("source");
             if (!src || !src->is_object()) {
-                return invalid_argument("anthropic: " + block_path + ".source is required");
+                return invalid_argument("anthropic: " + block_path() + ".source is required");
             }
             const auto* st = src->find("type");
             if (st && !st->is_string()) {
-                return invalid_argument("anthropic: " + block_path + ".source.type must be a string");
+                return invalid_argument("anthropic: " + block_path() + ".source.type must be a string");
             }
             std::string stype = st ? st->as_string() : "";
             if (stype.empty()) {
-                return invalid_argument("anthropic: " + block_path + ".source.type is required");
+                return invalid_argument("anthropic: " + block_path() + ".source.type is required");
             }
             ir::DocumentBlock doc;
             if (stype == "base64") {
                 const auto* mt = src->find("media_type");
                 if (!mt || !mt->is_string() || mt->as_string().empty()) {
-                    return invalid_argument("anthropic: " + block_path + ".source.media_type is required");
+                    return invalid_argument("anthropic: " + block_path() + ".source.media_type is required");
                 }
                 const auto* dt = src->find("data");
                 if (!dt || !dt->is_string() || dt->as_string().empty()) {
-                    return invalid_argument("anthropic: " + block_path + ".source.data is required");
+                    return invalid_argument("anthropic: " + block_path() + ".source.data is required");
                 }
                 if (src->find("url") || src->find("file_id") || src->find("content")) {
-                    return invalid_argument("anthropic: " + block_path + ".source has conflicting source fields");
+                    return invalid_argument("anthropic: " + block_path() + ".source has conflicting source fields");
                 }
                 doc.media_type = mt->as_string();
                 doc.data = dt->as_string();
             } else if (stype == "url") {
                 const auto* u = src->find("url");
                 if (!u || !u->is_string() || u->as_string().empty()) {
-                    return invalid_argument("anthropic: " + block_path + ".source.url is required");
+                    return invalid_argument("anthropic: " + block_path() + ".source.url is required");
                 }
                 if (src->find("media_type") || src->find("data") || src->find("file_id") || src->find("content")) {
-                    return invalid_argument("anthropic: " + block_path + ".source has conflicting source fields");
+                    return invalid_argument("anthropic: " + block_path() + ".source has conflicting source fields");
                 }
                 doc.url = u->as_string();
             } else if (stype == "file") {
                 const auto* fid = src->find("file_id");
                 if (!fid || !fid->is_string() || fid->as_string().empty()) {
-                    return invalid_argument("anthropic: " + block_path + ".source.file_id is required");
+                    return invalid_argument("anthropic: " + block_path() + ".source.file_id is required");
                 }
                 if (src->find("media_type") || src->find("data") || src->find("url") || src->find("content")) {
-                    return invalid_argument("anthropic: " + block_path + ".source has conflicting source fields");
+                    return invalid_argument("anthropic: " + block_path() + ".source has conflicting source fields");
                 }
                 doc.file_id = fid->as_string();
             } else if (stype == "text") {
                 const auto* mt = src->find("media_type");
                 if (!mt || !mt->is_string() || mt->as_string().empty()) {
-                    return invalid_argument("anthropic: " + block_path + ".source.media_type is required");
+                    return invalid_argument("anthropic: " + block_path() + ".source.media_type is required");
                 }
                 if (mt->as_string() != "text/plain") {
-                    return invalid_argument("anthropic: " + block_path + ".source.media_type must be text/plain");
+                    return invalid_argument("anthropic: " + block_path() + ".source.media_type must be text/plain");
                 }
                 const auto* dt = src->find("data");
                 if (!dt || !dt->is_string() || dt->as_string().empty()) {
-                    return invalid_argument("anthropic: " + block_path + ".source.data is required");
+                    return invalid_argument("anthropic: " + block_path() + ".source.data is required");
                 }
                 if (src->find("url") || src->find("file_id") || src->find("content")) {
-                    return invalid_argument("anthropic: " + block_path + ".source has conflicting source fields");
+                    return invalid_argument("anthropic: " + block_path() + ".source has conflicting source fields");
                 }
                 doc.media_type = mt->as_string();
                 doc.text = dt->as_string();
             } else if (stype == "content") {
                 if (src->find("media_type") || src->find("data") || src->find("url") || src->find("file_id")) {
-                    return invalid_argument("anthropic: " + block_path + ".source has conflicting source fields");
+                    return invalid_argument("anthropic: " + block_path() + ".source has conflicting source fields");
                 }
                 const auto* body = src->find("content");
-                OXA_ASSIGN_OR_RETURN(auto decoded, decode_document_content(body, body != nullptr, block_path));
+                OXA_ASSIGN_OR_RETURN(auto decoded, decode_document_content(body, body != nullptr, block_path()));
                 if (decoded.loss.has_value()) {
                     losses.push_back(std::move(*decoded.loss));
                     continue;
@@ -640,13 +646,13 @@ StatusOr<std::pair<std::vector<ir::Block>, std::vector<ir::Loss>>> decode_conten
                               std::make_move_iterator(decoded.extra.end()));
             } else {
                 losses.push_back(make_ant_loss(
-                    block_path, "type", ir::LOSS_UNSUPPORTED_SEMANTIC,
+                    block_path(), "type", ir::LOSS_UNSUPPORTED_SEMANTIC,
                     "Anthropic document source type \"" + stype + "\" has no IR equivalent"));
                 continue;
             }
             if (const auto* title = item.find("title")) {
                 if (!title->is_string()) {
-                    return invalid_argument("anthropic: " + block_path + ".title must be a string");
+                    return invalid_argument("anthropic: " + block_path() + ".title must be a string");
                 }
                 doc.native.push_back(ir::NativeAnnotation{
                     std::string(ir::NATIVE_SOURCE_ANTHROPIC),
@@ -658,7 +664,7 @@ StatusOr<std::pair<std::vector<ir::Block>, std::vector<ir::Loss>>> decode_conten
             }
             if (const auto* context = item.find("context")) {
                 if (!context->is_string()) {
-                    return invalid_argument("anthropic: " + block_path + ".context must be a string");
+                    return invalid_argument("anthropic: " + block_path() + ".context must be a string");
                 }
                 doc.native.push_back(ir::NativeAnnotation{
                     std::string(ir::NATIVE_SOURCE_ANTHROPIC),
@@ -670,11 +676,11 @@ StatusOr<std::pair<std::vector<ir::Block>, std::vector<ir::Loss>>> decode_conten
             }
             if (const auto* citations = item.find("citations")) {
                 if (!citations->is_object()) {
-                    return invalid_argument("anthropic: " + block_path + ".citations must be a JSON object");
+                    return invalid_argument("anthropic: " + block_path() + ".citations must be a JSON object");
                 }
                 if (const auto* en = citations->find("enabled")) {
                     if (!en->is_bool()) {
-                        return invalid_argument("anthropic: " + block_path + ".citations.enabled must be a boolean");
+                        return invalid_argument("anthropic: " + block_path() + ".citations.enabled must be a boolean");
                     }
                 }
                 doc.native.push_back(ir::NativeAnnotation{
@@ -689,15 +695,15 @@ StatusOr<std::pair<std::vector<ir::Block>, std::vector<ir::Loss>>> decode_conten
         } else if (kind == "tool_use") {
             const auto* id_val = item.find("id");
             if (!id_val || !id_val->is_string() || id_val->as_string().empty()) {
-                return invalid_argument(block_path + ".id is required");
+                return invalid_argument(block_path() + ".id is required");
             }
             const auto* name_val = item.find("name");
             if (!name_val || !name_val->is_string() || name_val->as_string().empty()) {
-                return invalid_argument(block_path + ".name is required");
+                return invalid_argument(block_path() + ".name is required");
             }
             const auto* inp = item.find("input");
             if (!inp || !inp->is_object()) {
-                return invalid_argument(block_path + ".input must be an object");
+                return invalid_argument(block_path() + ".input must be an object");
             }
             auto custom_in = extract_custom_input(*inp);
             if (custom_tools.count(name_val->as_string())) {
@@ -747,7 +753,7 @@ StatusOr<std::pair<std::vector<ir::Block>, std::vector<ir::Loss>>> decode_conten
                 if (c_val && c_val->is_string()) {
                     ctr.output = c_val->as_string();
                 } else if (c_val) {
-                    OXA_ASSIGN_OR_RETURN(auto inner_res, decode_content_blocks(c_val, block_path + ".content", keep_raw_input, custom_tools, custom_call_ids, declared_tools, is_request, true));
+                    OXA_ASSIGN_OR_RETURN(auto inner_res, decode_content_blocks(c_val, block_path() + ".content", keep_raw_input, custom_tools, custom_call_ids, declared_tools, is_request, true));
                     losses.insert(losses.end(), inner_res.second.begin(), inner_res.second.end());
                     std::vector<ir::BlockHolder> holders;
                     for (auto& b : inner_res.first) holders.push_back(ir::BlockHolder{std::move(b)});
@@ -762,7 +768,7 @@ StatusOr<std::pair<std::vector<ir::Block>, std::vector<ir::Loss>>> decode_conten
                 }
                 const auto* c_val = item.find("content");
                 if (c_val) {
-                    OXA_ASSIGN_OR_RETURN(auto inner_res, decode_content_blocks(c_val, block_path + ".content", keep_raw_input, custom_tools, custom_call_ids, declared_tools, is_request, true));
+                    OXA_ASSIGN_OR_RETURN(auto inner_res, decode_content_blocks(c_val, block_path() + ".content", keep_raw_input, custom_tools, custom_call_ids, declared_tools, is_request, true));
                     losses.insert(losses.end(), inner_res.second.begin(), inner_res.second.end());
                     for (auto& b : inner_res.first) {
                         tr.content.push_back(ir::BlockHolder{std::move(b)});
@@ -777,69 +783,69 @@ StatusOr<std::pair<std::vector<ir::Block>, std::vector<ir::Loss>>> decode_conten
             std::string tool_name;
             if (const auto* tn = item.find("tool_name"); tn != nullptr) {
                 if (!tn->is_string() || tn->as_string().empty()) {
-                    return invalid_argument("anthropic: " + block_path + ".tool_name is required");
+                    return invalid_argument("anthropic: " + block_path() + ".tool_name is required");
                 }
                 tool_name = tn->as_string();
             } else if (const auto* n = item.find("name"); n && n->is_string() && !n->as_string().empty()) {
                 tool_name = n->as_string();
             } else {
-                return invalid_argument("anthropic: " + block_path + ".tool_name is required");
+                return invalid_argument("anthropic: " + block_path() + ".tool_name is required");
             }
             blocks.push_back(ir::ToolReferenceBlock{std::move(tool_name)});
         } else if (kind == BLOCK_TYPE_SERVER_TOOL_USE) {
             const auto* id_val = item.find("id");
             if (!id_val || !id_val->is_string() || id_val->as_string().empty()) {
-                return invalid_argument("anthropic: " + block_path + ".id is required");
+                return invalid_argument("anthropic: " + block_path() + ".id is required");
             }
             const auto* name_val = item.find("name");
             if (!name_val || !name_val->is_string() || name_val->as_string().empty()) {
-                return invalid_argument("anthropic: " + block_path + ".name is required");
+                return invalid_argument("anthropic: " + block_path() + ".name is required");
             }
             if (name_val->as_string() != "web_search") {
                 losses.push_back(make_ant_loss(
-                    block_path, "type", ir::LOSS_UNSUPPORTED_SEMANTIC,
+                    block_path(), "type", ir::LOSS_UNSUPPORTED_SEMANTIC,
                     "Anthropic server tool \"" + name_val->as_string() + "\" has no IR equivalent"));
                 continue;
             }
             const auto* input_val = item.find("input");
             if (!input_val || !input_val->is_object()) {
-                return invalid_argument("anthropic: " + block_path + ".input must be a JSON object");
+                return invalid_argument("anthropic: " + block_path() + ".input must be a JSON object");
             }
             ir::ServerToolUseBlock st;
             st.id = id_val->as_string();
             st.name = "web_search";
             st.input = json::serialize(*input_val);
             if (const auto* caller = item.find("caller")) {
-                if (!caller->is_object()) return invalid_argument("anthropic: " + block_path + ".caller must be a JSON object");
+                if (!caller->is_object()) return invalid_argument("anthropic: " + block_path() + ".caller must be a JSON object");
                 st.caller = json::serialize(*caller);
             }
             blocks.push_back(std::move(st));
         } else if (kind == BLOCK_TYPE_WEB_SEARCH_TOOL_RESULT) {
             const auto* id_val = item.find("tool_use_id");
             if (!id_val || !id_val->is_string() || id_val->as_string().empty()) {
-                return invalid_argument("anthropic: " + block_path + ".tool_use_id is required");
+                return invalid_argument("anthropic: " + block_path() + ".tool_use_id is required");
             }
             const auto* content_val = item.find("content");
             if (!content_val || (!content_val->is_array() && !content_val->is_object())) {
-                return invalid_argument("anthropic: " + block_path + ".content must be a JSON array or object");
+                return invalid_argument("anthropic: " + block_path() + ".content must be a JSON array or object");
             }
             ir::WebSearchToolResultBlock wr;
             wr.tool_use_id = id_val->as_string();
             wr.content = json::serialize(*content_val);
             if (const auto* caller = item.find("caller")) {
-                if (!caller->is_object()) return invalid_argument("anthropic: " + block_path + ".caller must be a JSON object");
+                if (!caller->is_object()) return invalid_argument("anthropic: " + block_path() + ".caller must be a JSON object");
                 wr.caller = json::serialize(*caller);
             }
             blocks.push_back(std::move(wr));
         } else {
             losses.push_back(make_ant_loss(
-                block_path, "type", ir::LOSS_UNSUPPORTED_SEMANTIC,
+                block_path(), "type", ir::LOSS_UNSUPPORTED_SEMANTIC,
                 "Anthropic block type \"" + kind + "\" has no IR equivalent"));
             continue;
         }
 
         if (const auto* cc = item.find("cache_control")) {
-            auto canon = parse_cache_control(*cc, block_path + ".cache_control", losses);
+            auto canon = parse_cache_control(*cc, block_path() + ".cache_control", losses);
             if (is_request) {
                 if (canon.has_value() && !blocks.empty()) {
                     std::visit([&](auto& blk) {
@@ -856,7 +862,7 @@ StatusOr<std::pair<std::vector<ir::Block>, std::vector<ir::Loss>>> decode_conten
             } else {
                 if (canon.has_value()) {
                     losses.push_back(make_ant_loss(
-                        block_path + ".cache_control", "cache_control", ir::LOSS_UNMAPPED_FIELD,
+                        block_path() + ".cache_control", "cache_control", ir::LOSS_UNMAPPED_FIELD,
                         "Anthropic response block cache_control has no IR equivalent"));
                 }
             }
