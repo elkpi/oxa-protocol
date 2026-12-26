@@ -93,6 +93,7 @@ def _string(value: Any, path: str) -> str:
 
 _INT64_MIN = -(2**63)
 _INT64_MAX = 2**63 - 1
+_CANDIDATE_TEXT_KEYS = frozenset(("index", "content"))
 
 
 def _validate_candidate_fields(
@@ -112,6 +113,8 @@ def _validate_candidate_fields(
     index = candidate.get("index")
     if index is not None:
         validate_int(index, "candidates[0].index")
+    if len(candidate) <= 2 and candidate.keys() <= _CANDIDATE_TEXT_KEYS:
+        return
     for field in ("finishMessage", "continuationToken"):
         value = candidate.get(field)
         if value is not None and not isinstance(value, str):
