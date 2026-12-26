@@ -545,6 +545,112 @@ int main() {
         CHECK(decoder.flush().ok());
     }
 
+    // Container grouping compares whole path entries, preserves mixed direct
+    // and nested children, keeps sibling containers that differ only by
+    // description separate, and regroups additional_tools (N-R-15).
+    {
+        auto json_escape = [](std::string_view value) {
+            return oxa::json::serialize(oxa::json::Value::string(std::string(value)));
+        };
+        auto tool_leaf = [&](const std::string& name) {
+            return std::string(R"({"type":"function","name":)") + json_escape(name) +
+                   R"(,"description":)" + json_escape("desc-" + name) +
+                   R"(,"parameters":{"type":"object","properties":{}}})";
+        };
+        std::string deep;
+        for (int level = 7; level >= 0; --level) {
+            std::string children;
+            if (level == 7) {
+                for (int leaf = 0; leaf < 56; ++leaf) {
+                    if (!children.empty()) children += ",";
+                    children += tool_leaf("leaf" + std::to_string(leaf));
+                }
+            } else {
+                children = deep;
+            }
+            const std::string direct = tool_leaf("direct" + std::to_string(level));
+            deep = std::string(R"({"type":")") + (level % 2 == 0 ? "namespace" : "toolbox") +
+                   R"(","name":)" + json_escape("lvl" + std::to_string(level)) +
+                   R"(,"description":)" + json_escape("layer-" + std::to_string(level)) +
+                   R"(,"tools":[)" + direct + "," + children + "]}";
+        }
+        auto sibling_container = [&](const std::string& description, const std::string& leaf) {
+            return std::string(R"({"type":"namespace","name":"same","description":)") +
+                   json_escape(description) + R"(,"tools":[)" + tool_leaf(leaf) + "]}";
+        };
+        const std::string group_tool =
+            std::string(R"({"type":"toolbox","name":"late","description":"late group","tools":[)") +
+            tool_leaf("late_leaf") + "]}";
+        const std::string wire =
+            R"({"model":"m","input":[{"role":"user","content":"hi"},{"type":"additional_tools","role":"developer","tools":[)" +
+            group_tool + R"(]}],"tools":[)" + deep + "," +
+            sibling_container("first", "a") + "," + sibling_container("second", "b") + "]}";
+
+        auto decoded = oxa::openai::responses::decode_request(std::string_view(wire));
+        CHECK_MSG(decoded.ok(), decoded.status().to_string());
+        CHECK(decoded->losses.empty());
+        CHECK(decoded->value.tools.has_value());
+        CHECK(decoded->value.tools->size() == std::size_t{66});
+        auto encoded = oxa::openai::responses::encode_request(decoded->value);
+        CHECK_MSG(encoded.ok(), encoded.status().to_string());
+        CHECK(encoded->losses.empty());
+
+        const auto* tools = encoded->value.find("tools");
+        CHECK(tools && tools->is_array() && tools->as_array().size() == 3);
+        const auto& root = tools->as_array()[0];
+        CHECK(root.find("type")->as_string() == "namespace");
+        CHECK(root.find("name")->as_string() == "lvl0");
+        CHECK(root.find("description")->as_string() == "layer-0");
+        const oxa::json::Value* current = &root;
+        for (int level = 0; level < 8; ++level) {
+            if (level > 0) {
+                CHECK(current->find("type")->as_string() == (level % 2 == 0 ? "namespace" : "toolbox"));
+                CHECK(current->find("name")->as_string() == "lvl" + std::to_string(level));
+                CHECK(current->find("description")->as_string() == "layer-" + std::to_string(level));
+            }
+            const auto& items = current->find("tools")->as_array();
+            const std::size_t expected = level == 7 ? std::size_t{57} : std::size_t{2};
+            CHECK(items.size() == expected);
+            CHECK(items[0].find("type")->as_string() == "function");
+            CHECK(items[0].find("name")->as_string() == "direct" + std::to_string(level));
+            CHECK(items[0].find("description")->as_string() == "desc-direct" + std::to_string(level));
+            if (level == 7) {
+                for (std::size_t leaf = 0; leaf < 56; ++leaf) {
+                    CHECK(items[leaf + 1].find("name")->as_string() ==
+                          "leaf" + std::to_string(leaf));
+                }
+            } else {
+                current = &items[1];
+            }
+        }
+
+        const auto& first = tools->as_array()[1];
+        const auto& second = tools->as_array()[2];
+        CHECK(first.find("type")->as_string() == "namespace");
+        CHECK(first.find("name")->as_string() == "same");
+        CHECK(first.find("description")->as_string() == "first");
+        CHECK(first.find("tools")->as_array().size() == 1);
+        CHECK(first.find("tools")->as_array()[0].find("name")->as_string() == "a");
+        CHECK(second.find("type")->as_string() == "namespace");
+        CHECK(second.find("name")->as_string() == "same");
+        CHECK(second.find("description")->as_string() == "second");
+        CHECK(second.find("tools")->as_array().size() == 1);
+        CHECK(second.find("tools")->as_array()[0].find("name")->as_string() == "b");
+
+        const auto& input = encoded->value.find("input")->as_array();
+        CHECK(input.size() == 2);
+        CHECK(input[0].find("role")->as_string() == "user");
+        CHECK(input[1].find("type")->as_string() == "additional_tools");
+        CHECK(input[1].find("role")->as_string() == "developer");
+        const auto& regrouped = input[1].find("tools")->as_array();
+        CHECK(regrouped.size() == 1);
+        CHECK(regrouped[0].find("type")->as_string() == "toolbox");
+        CHECK(regrouped[0].find("name")->as_string() == "late");
+        CHECK(regrouped[0].find("description")->as_string() == "late group");
+        CHECK(regrouped[0].find("tools")->as_array().size() == 1);
+        CHECK(regrouped[0].find("tools")->as_array()[0].find("name")->as_string() == "late_leaf");
+    }
+
     std::printf("test_responses: all %zu vectors passed\n", rep_res->executed);
     return 0;
 }
