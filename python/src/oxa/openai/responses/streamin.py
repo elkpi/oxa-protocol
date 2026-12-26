@@ -832,7 +832,9 @@ class StreamDecoder:
             self._require_active_item(ev, EVENT_TYPE_RESPONSE_OUTPUT_TEXT_DELTA)
             if self._function_call is not None:
                 raise ValueError("responses: response.output_text.delta on function_call item")
-            content_index = self._event_index(ev, "content_index")
+            content_index = ev.get("content_index", -1)
+            if not isinstance(content_index, int) or isinstance(content_index, bool):
+                raise ValueError("responses: content_index must be an integer")
             if self._skipped_item or self._skipped_part:
                 if (
                     self._open_skipped_member != "content"
@@ -1577,8 +1579,11 @@ class StreamDecoder:
         return value
 
     def _require_active_item(self, ev: dict[str, Any], event_type: str) -> None:
-        self._require_started(event_type)
-        out_idx = self._event_index(ev, "output_index")
+        if not self._started:
+            raise ValueError(f"responses: {event_type} before response.created")
+        out_idx = ev.get("output_index", -1)
+        if not isinstance(out_idx, int) or isinstance(out_idx, bool):
+            raise ValueError("responses: output_index must be an integer")
         item_id = ev.get("item_id", "")
         if not self._item_open or out_idx != self._output_index or item_id != self._item_id:
             raise ValueError(f"responses: {event_type} does not match the open output item")
