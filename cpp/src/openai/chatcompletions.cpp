@@ -2312,21 +2312,26 @@ std::vector<ir::SignatureBinding> StreamDecoder::signature_bindings() const {
     return collector_->bindings();
 }
 
-StreamDecoder::FeedSnapshot StreamDecoder::take_feed_snapshot() {
+StreamDecoder::FeedSnapshot StreamDecoder::take_feed_snapshot(const json::Value& event) {
     feed_saved_tools_.clear();
     FeedSnapshot snap;
     snap.losses_size = losses_.size();
     snap.started = started_;
-    snap.role = role_;
     snap.thinking_open = thinking_open_;
     snap.thinking_index = thinking_index_;
-    snap.id = id_;
-    snap.model = model_;
+    snap.capture_identity = !started_;
+    if (snap.capture_identity) {
+        snap.role = role_;
+        snap.id = id_;
+        snap.model = model_;
+    }
     snap.text_index = text_index_;
     snap.text_open = text_open_;
     snap.finish_reason = finish_reason_;
     snap.finish_seen = finish_seen_;
-    snap.usage = usage_;
+    const auto* usage = event.find("usage");
+    snap.capture_usage = usage && usage->is_object();
+    if (snap.capture_usage) snap.usage = usage_;
     snap.resolution_queue_size = resolution_queue_.size();
     snap.staged_extensions = staged_extensions_;
     snap.dropped_paths = dropped_paths_;
@@ -2338,16 +2343,18 @@ StreamDecoder::FeedSnapshot StreamDecoder::take_feed_snapshot() {
 void StreamDecoder::restore_feed(const FeedSnapshot& snap) {
     losses_.resize(snap.losses_size);
     started_ = snap.started;
-    role_ = snap.role;
+    if (snap.capture_identity) {
+        role_ = snap.role;
+        id_ = snap.id;
+        model_ = snap.model;
+    }
     thinking_open_ = snap.thinking_open;
     thinking_index_ = snap.thinking_index;
-    id_ = snap.id;
-    model_ = snap.model;
     text_index_ = snap.text_index;
     text_open_ = snap.text_open;
     finish_reason_ = snap.finish_reason;
     finish_seen_ = snap.finish_seen;
-    usage_ = snap.usage;
+    if (snap.capture_usage) usage_ = snap.usage;
     resolution_queue_.resize(snap.resolution_queue_size);
     staged_extensions_ = snap.staged_extensions;
     dropped_paths_ = snap.dropped_paths;
@@ -2519,7 +2526,7 @@ void StreamDecoder::finish_tool_extensions(std::size_t before) {
 
 StatusOr<std::vector<ir::Event>> StreamDecoder::feed(const json::Value& event) {
     const auto before = losses_.size();
-    const FeedSnapshot snap = take_feed_snapshot();
+    const FeedSnapshot snap = take_feed_snapshot(event);
     auto result = feed_unchecked(event);
     if (!result.ok()) {
         restore_feed(snap);
