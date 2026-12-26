@@ -131,6 +131,16 @@ class HostType(enum.Enum):
 
 def validate_native_request(req: Any) -> None:
     """Validates native options constraints across the entire request hierarchy."""
+    _validate_native_request_collect(req)
+
+
+def _validate_native_request_collect(
+    req: Any,
+) -> tuple[
+    list[tuple[int, Any]],
+    list[tuple[int, int, Any]],
+    list[tuple[int, Any]],
+]:
     validate_annotations(getattr(req, "native", ()), HostType.REQUEST, "request")
 
     budget_proj = 0
@@ -178,11 +188,14 @@ def validate_native_request(req: Any) -> None:
         if tc is None or tc.mode == "none":
             raise CodecError("anthropic: cannot specify disable_parallel_tool_use when tool_choice is none or not specified")
 
+    systems: list[tuple[int, Any]] = []
     for i, sb in enumerate(getattr(req, "system", ()) or ()):
         native = getattr(sb, "native", ())
         if native:
             validate_annotations(native, HostType.SYSTEM, f"system[{i}]")
+            systems.append((i, sb))
 
+    message_blocks: list[tuple[int, int, Any]] = []
     compaction_blocks: list[tuple[str, Any]] = []
     for m_idx, msg in enumerate(getattr(req, "messages", ()) or ()):
         for c_idx, blk in enumerate(getattr(msg, "content", ()) or ()):
@@ -190,12 +203,15 @@ def validate_native_request(req: Any) -> None:
                 validate_block_native(
                     blk, HostType.CONTENT, f"messages[{m_idx}].content[{c_idx}]"
                 )
+                message_blocks.append((m_idx, c_idx, blk))
             if getattr(blk, "type", None) == "compaction":
                 compaction_blocks.append((f"messages[{m_idx}].content[{c_idx}]", blk))
 
+    tools: list[tuple[int, Any]] = []
     for t_idx, tool in enumerate(getattr(req, "tools", ()) or ()):
         if getattr(tool, "native", ()):
             validate_tool_native(tool, f"tools[{t_idx}]")
+            tools.append((t_idx, tool))
 
     for g_idx, group in enumerate(getattr(req, "tool_change_groups", ()) or ()):
         for p_idx, part in enumerate(group.parts):
@@ -220,6 +236,7 @@ def validate_native_request(req: Any) -> None:
             validate_tool_annotations(change.native, change_path, positional=True)
             if change.tool is not None:
                 validate_tool_native(change.tool, f"{change_path}.tool", positional=True)
+    return systems, message_blocks, tools
 
 
 def validate_tool_native(tool: Any, path: str, *, positional: bool = False) -> None:
@@ -458,7 +475,7 @@ def validate_block_native(blk: Any, host: HostType, path: str) -> None:
 
 def omitted_native_request_losses(req: Any, target: str) -> list[Loss]:
     """Computes losses for native request annotations that the target face cannot represent."""
-    validate_native_request(req)
+    systems, message_blocks, tools = _validate_native_request_collect(req)
 
     losses: list[Loss] = []
     current_effort = req.params.reasoning_effort if req.params else None
@@ -482,7 +499,7 @@ def omitted_native_request_losses(req: Any, target: str) -> list[Loss]:
             target,
         )
 
-    for s_idx, sb in enumerate(getattr(req, "system", ()) or ()):
+    for s_idx, sb in systems:
         for i, ann in enumerate(getattr(sb, "native", ())):
             _append_omission_loss(
                 losses,
@@ -494,22 +511,20 @@ def omitted_native_request_losses(req: Any, target: str) -> list[Loss]:
                 True,
             )
 
-    for m_idx, msg in enumerate(getattr(req, "messages", ()) or ()):
-        role = getattr(msg, "role", "")
-        for c_idx, blk in enumerate(getattr(msg, "content", ()) or ()):
-            if not _block_has_native_or_children(blk):
-                continue
-            if getattr(blk, "type", "") == BLOCK_TYPE_DOCUMENT and role != ROLE_USER:
-                continue
-            _collect_block_omissions(
-                losses,
-                blk,
-                f"messages[{m_idx}].content[{c_idx}]",
-                target,
-                role == ROLE_USER,
-            )
+    messages = getattr(req, "messages", ()) or ()
+    for m_idx, c_idx, blk in message_blocks:
+        role = getattr(messages[m_idx], "role", "")
+        if getattr(blk, "type", "") == BLOCK_TYPE_DOCUMENT and role != ROLE_USER:
+            continue
+        _collect_block_omissions(
+            losses,
+            blk,
+            f"messages[{m_idx}].content[{c_idx}]",
+            target,
+            role == ROLE_USER,
+        )
 
-    for t_idx, tool in enumerate(getattr(req, "tools", ()) or ()):
+    for t_idx, tool in tools:
         for i, ann in enumerate(getattr(tool, "native", ())):
             _append_omission_loss(
                 losses,
