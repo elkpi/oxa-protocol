@@ -438,6 +438,7 @@ def part_source_path(path: str) -> str | None:
 
 
 _EMPTY_DROPPED: frozenset[str] = frozenset()
+_EMPTY_LOSSES: list[Loss] = []
 
 
 def _audit(
@@ -711,7 +712,7 @@ def audit_feed(face: str):
                 overrides = getattr(self, "_tool_call_shapes", None)
                 if not overrides:
                     overrides = None
-                existing = self._losses[before:]
+                existing = self._losses[before:] if before != len(self._losses) else _EMPTY_LOSSES
                 audited, positions = _audit(
                     wire,
                     face,

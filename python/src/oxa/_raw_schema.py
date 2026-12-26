@@ -5,10 +5,10 @@ from __future__ import annotations
 import json
 from typing import Any
 
+from oxa._wire import RawJSONObject
+
 
 def _same_value(left: Any, right: Any) -> bool:
-    from oxa._wire import RawJSONObject
-
     if isinstance(left, RawJSONObject):
         left = dict(left)
     if isinstance(right, RawJSONObject):
