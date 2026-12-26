@@ -1,4 +1,5 @@
-import { isJsonNumber, parseJson, type JsonObject } from "./index.js";
+import { isJsonNumber, type JsonObject } from "./index.js";
+import { parseJson, parseJsonLite } from "./parse.js";
 import { sourceKeysOf } from "./value.js";
 import { OxaError } from "../error.js";
 import type { Loss } from "../loss.js";
@@ -283,8 +284,12 @@ function joinPath(base: string, key: string): string {
 
 const INDEX_KEYS = new Set(["index", "output_index", "content_index"]);
 
-export function parseWireEvent(raw: string, spec: WireAuditSpec): unknown {
-  const root = parseJson(raw);
+export function parseWireEvent(
+  raw: string,
+  spec: WireAuditSpec,
+  retainSource = true,
+): unknown {
+  const root = retainSource ? parseJson(raw) : parseJsonLite(raw);
   if (
     root === null ||
     typeof root !== "object" ||

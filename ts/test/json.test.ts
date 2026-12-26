@@ -5,6 +5,7 @@ import { OxaError } from "../src/error.js";
 import {
   fromValue,
   integer,
+  isJsonNumber,
   jsonText,
   parseJson,
   stringifyJson,
@@ -12,6 +13,8 @@ import {
   type JsonObject,
   type JsonValue,
 } from "../src/json/index.js";
+import { parseJsonLite } from "../src/json/parse.js";
+import { sourceKeysOf, sourceTextOf } from "../src/json/value.js";
 
 function expectNumber(value: JsonValue | undefined): JsonNumber {
   assert.ok(value !== null && typeof value === "object" && "kind" in value);
@@ -66,4 +69,15 @@ test("constructs JSON values only through explicit canonicalization helpers", ()
     (error: unknown) =>
       error instanceof OxaError && error.code === "invalid-json",
   );
+});
+
+test("lite parsing keeps key order and number classification without source text", () => {
+  const lite = parseJsonLite(
+    '{"2":{"kind":"number","token":"1","isInteger":true},"0":1}',
+  ) as JsonObject;
+
+  assert.deepEqual(sourceKeysOf(lite), ["2", "0"]);
+  assert.equal(sourceTextOf(lite), undefined);
+  assert.equal(isJsonNumber(lite["2"]), false);
+  assert.deepEqual((lite["2"] as JsonObject)["kind"], "number");
 });

@@ -259,7 +259,11 @@ export class ResponsesStreamDecoder {
 
   feedJSON(raw: string): readonly Event[] {
     return this.Feed(
-      parseWireEvent(raw, RESPONSES_STREAM_EVENT) as ResponsesStreamEvent,
+      parseWireEvent(
+        raw,
+        RESPONSES_STREAM_EVENT,
+        false,
+      ) as ResponsesStreamEvent,
     );
   }
 

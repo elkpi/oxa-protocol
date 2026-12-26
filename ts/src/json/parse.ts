@@ -1,4 +1,5 @@
 import { OxaError } from "../error.js";
+import { setJsonValueMeta } from "./meta.js";
 import type { JsonNumber, JsonObject, JsonValue } from "./types.js";
 import { jsonText, withArraySourceText, withSourceObject } from "./value.js";
 
@@ -15,7 +16,22 @@ const COMMA = 0x2c;
 
 /** Parses JSON while retaining every number token exactly as supplied. */
 export function parseJson(source: string): JsonValue {
-  return new Parser(source).parse();
+  return new Parser(source, true).parse();
+}
+
+/** Parses JSON without retaining source text, for decoders that never replay
+ * raw event nodes. Source-key order and JsonNumber classification stay exact. */
+export function parseJsonLite(source: string): JsonValue {
+  return new Parser(source, false).parse();
+}
+
+/** Whether a parsed object could otherwise be mistaken for a JsonNumber. */
+function looksLikeJsonNumber(object: Record<string, JsonValue>): boolean {
+  return (
+    object.kind === "number" &&
+    typeof object.token === "string" &&
+    typeof object.isInteger === "boolean"
+  );
 }
 
 /** Object.keys sorts array-index keys first; source order needs the keys. */
@@ -34,7 +50,10 @@ function isArrayIndexKey(key: string): boolean {
 class Parser {
   #position = 0;
 
-  constructor(private readonly source: string) {}
+  constructor(
+    private readonly source: string,
+    private readonly retainSource: boolean,
+  ) {}
 
   parse(): JsonValue {
     this.skipWhitespace();
@@ -52,6 +71,7 @@ class Parser {
     if (code === QUOTE) return this.parseString();
     if (code === LEFT_BRACE) return this.parseObject();
     if (code === LEFT_BRACKET) {
+      if (!this.retainSource) return this.parseArray();
       const start = this.#position;
       const value = this.parseArray();
       return withArraySourceText(
@@ -85,10 +105,12 @@ class Parser {
     let keys: string[] | undefined;
     if (source.charCodeAt(this.#position) === RIGHT_BRACE) {
       this.#position += 1;
-      return withSourceObject(
-        object,
-        jsonText(source.slice(start, this.#position)),
-      );
+      if (this.retainSource)
+        return withSourceObject(
+          object,
+          jsonText(source.slice(start, this.#position)),
+        );
+      return object;
     }
     for (;;) {
       if (source.charCodeAt(this.#position) !== QUOTE) {
@@ -123,11 +145,19 @@ class Parser {
       const next = source.charCodeAt(this.#position);
       if (next === RIGHT_BRACE) {
         this.#position += 1;
-        return withSourceObject(
-          object,
-          jsonText(source.slice(start, this.#position)),
-          keys,
-        );
+        if (this.retainSource)
+          return withSourceObject(
+            object,
+            jsonText(source.slice(start, this.#position)),
+            keys,
+          );
+        if (keys !== undefined || looksLikeJsonNumber(object)) {
+          setJsonValueMeta(
+            object,
+            keys === undefined ? { source: true } : { keys, source: true },
+          );
+        }
+        return object;
       }
       if (next !== COMMA) this.fail("expected ,");
       this.#position += 1;

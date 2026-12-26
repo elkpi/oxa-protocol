@@ -353,7 +353,9 @@ export class ChatCompletionsStreamDecoder {
   }
 
   feedJSON(raw: string): readonly Event[] {
-    return this.Feed(parseWireEvent(raw, CHAT_CHUNK) as ChatCompletionsChunk);
+    return this.Feed(
+      parseWireEvent(raw, CHAT_CHUNK, false) as ChatCompletionsChunk,
+    );
   }
 
   #feed(chunk: ChatCompletionsChunk): readonly Event[] {
