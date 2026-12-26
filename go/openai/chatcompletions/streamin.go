@@ -458,7 +458,20 @@ func (d *StreamDecoder) Flush() ([]ir.Event, error) {
 		return nil, fmt.Errorf("chatcompletions: stream ended without finish_reason")
 	}
 	d.flushed = true
-	var events []ir.Event
+	capacity := 2
+	if d.thinkingOpen {
+		capacity++
+	}
+	if d.textOpen {
+		capacity++
+	}
+	for _, call := range d.toolCalls {
+		if call.skipped {
+			continue
+		}
+		capacity += 2 + len(call.fragments)
+	}
+	events := make([]ir.Event, 0, capacity)
 	if d.thinkingOpen {
 		events = append(events, ir.ContentBlockStop{Index: d.thinkingIndex})
 		d.thinkingOpen = false
@@ -477,10 +490,7 @@ func (d *StreamDecoder) Flush() ([]ir.Event, error) {
 		if call.name == "" {
 			return nil, fmt.Errorf("chatcompletions: tool_calls[%d] is missing final function name", call.index)
 		}
-		input, err := json.Marshal(strings.Join(call.fragments, ""))
-		if err != nil {
-			return nil, fmt.Errorf("chatcompletions: wrap tool_calls[%d] input: %w", call.index, err)
-		}
+		input := appendJSONQuoted(nil, strings.Join(call.fragments, ""))
 		index := d.nextIRIndex
 		d.nextIRIndex++
 		if call.isCustom {
@@ -489,10 +499,7 @@ func (d *StreamDecoder) Flush() ([]ir.Event, error) {
 				Block: ir.CustomToolUseBlock{ID: call.id, Name: call.name, Input: json.RawMessage(input)},
 			})
 			for _, fragment := range call.fragments {
-				partial, err := json.Marshal(fragment)
-				if err != nil {
-					return nil, fmt.Errorf("chatcompletions: wrap custom tool_calls[%d] fragment: %w", call.index, err)
-				}
+				partial := appendJSONQuoted(nil, fragment)
 				events = append(events, ir.ContentBlockDelta{
 					Index: index,
 					Delta: ir.CustomToolInputDelta{Text: json.RawMessage(partial)},
@@ -510,10 +517,7 @@ func (d *StreamDecoder) Flush() ([]ir.Event, error) {
 			Block: toolBlock,
 		})
 		for _, fragment := range call.fragments {
-			partial, err := json.Marshal(fragment)
-			if err != nil {
-				return nil, fmt.Errorf("chatcompletions: wrap tool_calls[%d] fragment: %w", call.index, err)
-			}
+			partial := appendJSONQuoted(nil, fragment)
 			events = append(events, ir.ContentBlockDelta{
 				Index: index,
 				Delta: ir.InputJSONDelta{PartialJSON: partial},
@@ -572,4 +576,23 @@ func (d *StreamDecoder) LossesSince() []ir.Loss {
 	}
 	d.fresh = d.fresh[:0]
 	return out
+}
+
+// appendJSONQuoted appends value as a JSON string in the exact form
+// json.Marshal produces. Printable ASCII with no character that json escapes
+// is written directly; anything else goes through encoding/json.
+func appendJSONQuoted(dst []byte, value string) []byte {
+	for i := 0; i < len(value); i++ {
+		b := value[i]
+		if b < 0x20 || b >= 0x80 || b == '"' || b == '\\' || b == '<' || b == '>' || b == '&' {
+			encoded, _ := json.Marshal(value)
+			return append(dst, encoded...)
+		}
+	}
+	if dst == nil {
+		dst = make([]byte, 0, len(value)+2)
+	}
+	dst = append(dst, '"')
+	dst = append(dst, value...)
+	return append(dst, '"')
 }
