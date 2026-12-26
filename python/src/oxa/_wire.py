@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import re
+from collections.abc import Iterator, Mapping
 from functools import wraps
 from json.decoder import scanstring
 from typing import Any, Literal
@@ -74,9 +75,22 @@ class RawDocument:
             if str(exc).startswith("invalid JSON constant:"):
                 reject_duplicate_keys(text)
             raise
-        self.tokens: dict[tuple[str | int, ...], tuple[int, int]] = {}
-        self.key_positions: dict[tuple[str | int, ...], int] = {}
-        self._locate()
+        self._tokens: dict[tuple[str | int, ...], tuple[int, int]] | None = None
+        self._key_positions: dict[tuple[str | int, ...], int] | None = None
+
+    @property
+    def tokens(self) -> dict[tuple[str | int, ...], tuple[int, int]]:
+        if self._tokens is None or self._key_positions is None:
+            self._locate()
+        assert self._tokens is not None
+        return self._tokens
+
+    @property
+    def key_positions(self) -> dict[tuple[str | int, ...], int]:
+        if self._tokens is None or self._key_positions is None:
+            self._locate()
+        assert self._key_positions is not None
+        return self._key_positions
 
     def _space(self, position: int) -> int:
         while position < len(self.text) and self.text[position] in " \t\r\n":
@@ -85,8 +99,8 @@ class RawDocument:
 
     def _locate(self) -> None:
         text = self.text
-        tokens = self.tokens
-        key_positions = self.key_positions
+        tokens: dict[tuple[str | int, ...], tuple[int, int]] = {}
+        key_positions: dict[tuple[str | int, ...], int] = {}
         n = len(text)
         scan = scanstring
         pos = 0
@@ -173,12 +187,52 @@ class RawDocument:
                 path = top[0]
                 pos = end
             if not stack:
+                self._tokens = tokens
+                self._key_positions = key_positions
                 return
 
     def field(self, path: str | tuple[str | int, ...]) -> str | None:
         p = path if isinstance(path, tuple) else parse_path(path)
         token = self.tokens.get(p)
         return None if token is None else self.text[token[0]:token[1]]
+
+
+class _DocumentPositions(Mapping[tuple[str | int, ...], int]):
+    """Source-ordering view over a RawDocument without materializing a map."""
+
+    __slots__ = ("_document",)
+
+    def __init__(self, document: RawDocument) -> None:
+        self._document = document
+
+    def __contains__(self, key: object) -> bool:
+        if not isinstance(key, tuple):
+            return False
+        return key in self._document.key_positions or key in self._document.tokens
+
+    def __getitem__(self, key: tuple[str | int, ...]) -> int:
+        key_positions = self._document.key_positions
+        if key in key_positions:
+            return key_positions[key]
+        token = self._document.tokens.get(key)
+        if token is None:
+            raise KeyError(key)
+        return token[0]
+
+    def get(self, key: tuple[str | int, ...], default: Any = None) -> Any:
+        key_positions = self._document.key_positions
+        if key in key_positions:
+            return key_positions[key]
+        token = self._document.tokens.get(key)
+        if token is None:
+            return default
+        return token[0]
+
+    def __iter__(self) -> Iterator[tuple[str | int, ...]]:
+        return iter(self._document.key_positions)
+
+    def __len__(self) -> int:
+        return len(self._document.key_positions)
 
 
 CarrierMode = Literal["verbatim", "compact", "value"]
@@ -390,8 +444,12 @@ def _audit(
 ):
     profile = PROFILES[face]
     losses: list[Loss] = []
+    # Without converter losses and with a source document, audited losses can
+    # be ordered directly from the document's lazy index; clean events then
+    # never materialize position maps or index the raw text at all.
+    track_positions = document is None or bool(existing)
     positions: dict[tuple[str | int, ...], int] = {}
-    if document:
+    if track_positions and document:
         positions.update(document.key_positions)
     dropped = {loss.path for loss in existing if loss.reason == "unsupported-semantic"}
     # A parent-level extra_content loss covers the whole extension unit; do not
@@ -417,7 +475,7 @@ def _audit(
 
     def visit(value: Any, shape: str, path: tuple[str | int, ...]):
         nonlocal fallback
-        if path not in positions:
+        if track_positions and path not in positions:
             token = document.tokens.get(path) if document is not None else None
             if token is not None:
                 positions[path] = token[0]
@@ -461,7 +519,7 @@ def _audit(
             return visit(value, target, path)
         for key, child in value.items():
             child_path = path + (key,)
-            if child_path not in positions:
+            if track_positions and child_path not in positions:
                 positions[child_path] = len(positions)
             if key == "$standard":
                 # Positional tool-change extras are retained, not dropped.
@@ -482,10 +540,16 @@ def _audit(
                 losses.append(Loss(path=format_path(child_path), field=key, reason=reason))
 
     visit(wire, kind, ())
+    if not track_positions and losses:
+        assert document is not None
+        return losses, _DocumentPositions(document)
     return losses, positions
 
 
-def _source_path_tuple(p_tuple: tuple[str | int, ...], positions: dict[tuple[str | int, ...], int]) -> tuple[str | int, ...]:
+def _source_path_tuple(
+    p_tuple: tuple[str | int, ...],
+    positions: Mapping[tuple[str | int, ...], int],
+) -> tuple[str | int, ...]:
     if p_tuple in positions:
         return p_tuple
     resp = ("response", *p_tuple)
@@ -511,7 +575,11 @@ def _source_path_tuple(p_tuple: tuple[str | int, ...], positions: dict[tuple[str
     return p_tuple
 
 
-def _merge(existing: list[Loss], audit: list[Loss], positions: dict[tuple[str | int, ...], int]) -> list[Loss]:
+def _merge(
+    existing: list[Loss],
+    audit: list[Loss],
+    positions: Mapping[tuple[str | int, ...], int],
+) -> list[Loss]:
     seen = {(loss.path, loss.field, loss.reason) for loss in existing}
     combined = list(existing) + [
         loss for loss in audit if (loss.path, loss.field, loss.reason) not in seen
