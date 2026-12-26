@@ -1441,7 +1441,26 @@ std::vector<std::size_t> cycle_members(const std::vector<RefNode>& nodes,
     return members;
 }
 
+bool schema_has_ref_keyword(const json::Value& value) {
+    if (value.is_object()) {
+        if (value.find("$ref") != nullptr) return true;
+        for (const auto& [_, child] : value.as_object()) {
+            if (schema_has_ref_keyword(child)) return true;
+        }
+        return false;
+    }
+    if (value.is_array()) {
+        for (const auto& child : value.as_array()) {
+            if (schema_has_ref_keyword(child)) return true;
+        }
+    }
+    return false;
+}
+
 std::set<const json::Value*> cycle_node_set(const json::Value& root, bool required_only) {
+    // Without any $ref keyword the schema graph is a tree, so no cycle can
+    // exist; skip building the reference graph (N-SC-21).
+    if (!schema_has_ref_keyword(root)) return {};
     std::vector<RefNode> nodes;
     std::vector<const json::Value*> order;
     std::map<const json::Value*, bool> seen;
