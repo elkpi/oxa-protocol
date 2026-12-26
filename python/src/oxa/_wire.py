@@ -29,6 +29,12 @@ def reject_duplicate_keys(raw_text: str) -> None:
     json.loads(raw_text, object_pairs_hook=_reject_duplicate_keys)
 
 
+_STRICT_DECODER = json.JSONDecoder(
+    object_pairs_hook=_reject_duplicate_keys,
+    parse_constant=_reject_constant,
+)
+
+
 _PATH_PART_RE = re.compile(r'([^\.\[\]]+)|\[(\d+)\]')
 
 
@@ -59,15 +65,13 @@ def format_path(path: tuple[str | int, ...]) -> str:
 
 
 class RawDocument:
+    _decoder = json.JSONDecoder(parse_constant=_reject_constant)
+
     def __init__(self, text: str):
         self.text = text
-        self.decoder = json.JSONDecoder(parse_constant=_reject_constant)
+        self.decoder = self._decoder
         try:
-            self.data = json.loads(
-                text,
-                object_pairs_hook=_reject_duplicate_keys,
-                parse_constant=_reject_constant,
-            )
+            self.data = _STRICT_DECODER.decode(text)
         except ValueError as exc:
             # A duplicate key must keep winning over a later or earlier
             # non-standard constant, as it did when duplicate rejection ran
