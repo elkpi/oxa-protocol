@@ -144,7 +144,11 @@ def _container_child(sub_tool: Tool, prefix: str) -> dict[str, Any]:
     else:
         last_dot = raw_name.rfind(".")
         stripped_name = raw_name[last_dot + 1:] if last_dot >= 0 else raw_name
-    has_defer = any(ann.kind == NATIVE_KIND_DEFER_LOADING and ann.value == "true" for ann in (sub_tool.native or ()))
+    has_defer = False
+    for ann in sub_tool.native or ():
+        if ann.kind == NATIVE_KIND_DEFER_LOADING and ann.value == "true":
+            has_defer = True
+            break
     if sub_tool.type == "custom":
         child: dict[str, Any] = {"type": TOOL_TYPE_CUSTOM, "name": stripped_name}
         if sub_tool.description is not None:
@@ -319,7 +323,11 @@ def encode_responses_grouped_tools(tools: Sequence[Tool], losses: list[Loss]) ->
             i = j
             continue
 
-        has_defer = any(ann.kind == NATIVE_KIND_DEFER_LOADING and ann.value == "true" for ann in (tool.native or ()))
+        has_defer = False
+        for ann in tool.native or ():
+            if ann.kind == NATIVE_KIND_DEFER_LOADING and ann.value == "true":
+                has_defer = True
+                break
         if tool.type == "custom":
             t_dict = {"type": TOOL_TYPE_CUSTOM, "name": tool.name}
             if tool.description is not None:
