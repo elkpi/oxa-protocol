@@ -1259,6 +1259,7 @@ fn stripped_container_child_name<'a>(tool: &'a oxa_ir::Tool, prefix: &str) -> &'
 fn build_hierarchy_container(
     path_stack: &[crate::decode::ContainerEntry],
     tools: &[oxa_ir::Tool],
+    paths: &[Option<Vec<crate::decode::ContainerEntry>>],
     depth: usize,
 ) -> Result<ToolDef, Error> {
     if path_stack.len() <= depth {
@@ -1274,7 +1275,7 @@ fn build_hierarchy_container(
     let mut child_tools = Vec::new();
     let mut k = 0;
     while k < tools.len() {
-        let sub_path = parse_container_path(&tools[k]);
+        let sub_path = &paths[k];
         let Some(next_entry) = sub_path.as_ref().and_then(|p| p.get(depth + 1)) else {
             child_tools.push(container_child_json(
                 &tools[k],
@@ -1285,7 +1286,7 @@ fn build_hierarchy_container(
         };
         let mut m = k;
         while m < tools.len() {
-            let p = parse_container_path(&tools[m]);
+            let p = &paths[m];
             // Compare the whole entry: two containers may share a name but
             // differ in type or description, and each keeps its own identity
             // (N-R-15).
@@ -1301,8 +1302,12 @@ fn build_hierarchy_container(
         // Recurse with the group's own full path and the next depth: sibling
         // groups rebuild from their own entries, and deeper levels keep every
         // segment of the hierarchy (N-R-15).
-        let nested_def =
-            build_hierarchy_container(sub_path.as_ref().unwrap(), &tools[k..m], depth + 1)?;
+        let nested_def = build_hierarchy_container(
+            sub_path.as_ref().unwrap(),
+            &tools[k..m],
+            &paths[k..m],
+            depth + 1,
+        )?;
         if let Some(raw) = nested_def.raw {
             child_tools.push(raw);
         }
@@ -1317,15 +1322,11 @@ fn build_hierarchy_container(
     if let Some(ref d) = curr.description {
         obj.insert("description".into(), serde_json::Value::String(d.clone()));
     }
-    obj.insert(
-        "tools".into(),
-        serde_json::Value::Array(child_tools.clone()),
-    );
+    obj.insert("tools".into(), serde_json::Value::Array(child_tools));
     Ok(ToolDef {
         kind: curr.r#type.clone(),
         name: curr.name.clone(),
         description: curr.description.clone().unwrap_or_default(),
-        tools: Some(child_tools),
         raw: Some(serde_json::Value::Object(obj)),
         ..ToolDef::default()
     })
@@ -1466,6 +1467,11 @@ fn encode_responses_grouped_tools(
     losses: &mut Vec<Loss>,
 ) -> Result<Vec<ToolDef>, Error> {
     let mut out = Vec::new();
+    // Pre-parse every tool's container path once. The recursive hierarchy
+    // builder then looks each tool up instead of re-running
+    // `serde_json::from_str` at every nesting depth (perf: PERF-02).
+    let paths: Vec<Option<Vec<crate::decode::ContainerEntry>>> =
+        tools.iter().map(parse_container_path).collect();
     let mut i = 0;
     while i < tools.len() {
         let tool = &tools[i];
@@ -1504,9 +1510,9 @@ fn encode_responses_grouped_tools(
             continue;
         }
 
-        let container_path = parse_container_path(tool);
+        let container_path = &paths[i];
         let dot_idx = tool.name.find('.');
-        if let Some(ref path_entries) = container_path {
+        if let Some(path_entries) = container_path {
             let mut j = i;
             while j < tools.len() {
                 let next_tool = &tools[j];
@@ -1515,7 +1521,7 @@ fn encode_responses_grouped_tools(
                 {
                     break;
                 }
-                let next_path = parse_container_path(next_tool);
+                let next_path = &paths[j];
                 if next_path
                     .as_ref()
                     .is_none_or(|p| p.is_empty() || p[0] != path_entries[0])
@@ -1524,7 +1530,12 @@ fn encode_responses_grouped_tools(
                 }
                 j += 1;
             }
-            out.push(build_hierarchy_container(path_entries, &tools[i..j], 0)?);
+            out.push(build_hierarchy_container(
+                path_entries,
+                &tools[i..j],
+                &paths[i..j],
+                0,
+            )?);
             i = j;
             continue;
         } else if let Some(idx) = dot_idx {
@@ -1547,7 +1558,12 @@ fn encode_responses_grouped_tools(
                 name: prefix.to_string(),
                 description: None,
             }];
-            out.push(build_hierarchy_container(&synthetic, &tools[i..j], 0)?);
+            out.push(build_hierarchy_container(
+                &synthetic,
+                &tools[i..j],
+                &paths[i..j],
+                0,
+            )?);
             i = j;
             continue;
         }
@@ -1727,4 +1743,98 @@ fn encode_system_instructions(
         index += 1;
     }
     (instructions, items)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn container_ann(path: &[(&str, &str)]) -> oxa_ir::NativeAnnotation {
+        let entries: Vec<crate::decode::ContainerEntry> = path
+            .iter()
+            .map(|(kind, name)| crate::decode::ContainerEntry {
+                r#type: (*kind).to_string(),
+                name: (*name).to_string(),
+                description: None,
+            })
+            .collect();
+        let value = serde_json::to_string(&crate::decode::ContainerPathPayload { path: entries })
+            .expect("serialize container path");
+        oxa_ir::NativeAnnotation {
+            source: "openai".into(),
+            kind: "container".into(),
+            value,
+            omission: None,
+            projection: None,
+        }
+    }
+
+    fn leaf_tool(name: &str, path: &[(&str, &str)]) -> oxa_ir::Tool {
+        oxa_ir::Tool {
+            name: name.to_string(),
+            description: Some(format!("desc {name}")),
+            input_schema: Some(serde_json::json!({"type": "object"})),
+            native: vec![container_ann(path)],
+            ..oxa_ir::Tool::default()
+        }
+    }
+
+    #[test]
+    fn deep_nested_container_preserves_structure_and_order() {
+        // 8 namespace levels (ns0..ns7). One direct leaf sits beside the nested
+        // ns4 container under ns3; 64 leaves nest fully under ns7. This mirrors
+        // the responses_containers workload shape.
+        let level_names = ["ns0", "ns1", "ns2", "ns3", "ns4", "ns5", "ns6", "ns7"];
+        let ns = "namespace";
+        // Direct leaf at depth 4 (direct child of ns3).
+        let direct_path: Vec<(&str, &str)> =
+            vec![(ns, "ns0"), (ns, "ns1"), (ns, "ns2"), (ns, "ns3")];
+        let mut tools = vec![leaf_tool("ns0.ns1.ns2.ns3.direct", &direct_path)];
+        // 64 fully-nested leaves under ns7.
+        let deep_path: Vec<(&str, &str)> = level_names.iter().map(|n| (ns, *n)).collect();
+        let dotted = level_names.join(".");
+        for i in 0..64 {
+            tools.push(leaf_tool(&format!("{dotted}.leaf{i}"), &deep_path));
+        }
+
+        let mut losses = Vec::new();
+        let defs = encode_responses_grouped_tools(&tools, &mut losses).expect("encode");
+        assert!(losses.is_empty(), "unexpected losses: {losses:?}");
+        assert_eq!(defs.len(), 1, "expected a single top-level container");
+
+        let root = serde_json::to_value(&defs[0]).expect("to_value");
+        assert_eq!(root["type"], serde_json::json!("namespace"));
+        assert_eq!(root["name"], serde_json::json!("ns0"));
+
+        // ns0 -> ns1 -> ns2 -> ns3: each level holds a single nested container.
+        let mut cur = root;
+        for expected in ["ns1", "ns2", "ns3"] {
+            let children = cur["tools"].as_array().expect("tools array");
+            assert_eq!(children.len(), 1);
+            cur = children[0].clone();
+            assert_eq!(cur["name"], serde_json::json!(expected));
+        }
+
+        // ns3 children: the direct leaf first (encounter order), then nested ns4.
+        let children = cur["tools"].as_array().expect("ns3 tools");
+        assert_eq!(children.len(), 2);
+        assert_eq!(children[0]["type"], serde_json::json!("function"));
+        assert_eq!(children[0]["name"], serde_json::json!("direct"));
+        cur = children[1].clone();
+        assert_eq!(cur["name"], serde_json::json!("ns4"));
+
+        // ns4 -> ns5 -> ns6 -> ns7: single nested chain again.
+        for expected in ["ns5", "ns6", "ns7"] {
+            let children = cur["tools"].as_array().expect("tools array");
+            assert_eq!(children.len(), 1);
+            cur = children[0].clone();
+            assert_eq!(cur["name"], serde_json::json!(expected));
+        }
+
+        // 64 leaves in encounter order under ns7.
+        let leaves = cur["tools"].as_array().expect("leaf tools");
+        assert_eq!(leaves.len(), 64);
+        assert_eq!(leaves[0]["name"], serde_json::json!("leaf0"));
+        assert_eq!(leaves[63]["name"], serde_json::json!("leaf63"));
+    }
 }
