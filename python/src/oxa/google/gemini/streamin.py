@@ -127,7 +127,7 @@ class StreamDecoder:
 
     def feed_json(self, raw_text: str) -> list[Event]:
         document = RawDocument(raw_text)
-        return self.feed(document.data, document.text)
+        return self._feed_document(document.data, document)
 
     def _snapshot(self) -> _GeminiSnapshot:
         return _GeminiSnapshot(
@@ -174,6 +174,11 @@ class StreamDecoder:
         """Pushes one parsed chunk. A failed chunk commits nothing so the
         caller can correct and retry (spec/20 §2.6)."""
         document = RawDocument(raw_text) if raw_text else None
+        return self._feed_document(chunk, document)
+
+    def _feed_document(
+        self, chunk: dict[str, Any], document: RawDocument | None
+    ) -> list[Event]:
         snapshot = self._snapshot()
         self._reset_feed_additions()
         try:
