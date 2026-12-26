@@ -108,7 +108,7 @@ class RawDocument:
         n = len(text)
         scan = scanstring
         pos = 0
-        while pos < n and text[pos] in " \t\r\n":
+        while pos < n and text[pos] <= " ":
             pos += 1
         # Each frame is [container path, start offset, is_object, next index].
         stack: list[list[Any]] = []
@@ -120,7 +120,7 @@ class RawDocument:
                 is_object = token == "{"
                 stack.append([path, start, is_object, 1])
                 pos += 1
-                while pos < n and text[pos] in " \t\r\n":
+                while pos < n and text[pos] <= " ":
                     pos += 1
                 if is_object:
                     if text[pos] == "}":
@@ -134,10 +134,10 @@ class RawDocument:
                         key, pos = scan(text, pos + 1)
                         child = path + (key,)
                         key_positions[child] = key_start
-                        while pos < n and text[pos] in " \t\r\n":
+                        while pos < n and text[pos] <= " ":
                             pos += 1
                         pos += 1  # colon
-                        while pos < n and text[pos] in " \t\r\n":
+                        while pos < n and text[pos] <= " ":
                             pos += 1
                         path = child
                         continue
@@ -157,27 +157,30 @@ class RawDocument:
                 pos = end
             else:
                 end = pos
-                while end < n and text[end] not in " \t\r\n,}]":
+                while end < n:
+                    ch = text[end]
+                    if ch <= " " or ch == "," or ch == "}" or ch == "]":
+                        break
                     end += 1
                 tokens[path] = (start, end)
                 pos = end
             while stack:
                 frame = stack[-1]
-                while pos < n and text[pos] in " \t\r\n":
+                while pos < n and text[pos] <= " ":
                     pos += 1
                 if text[pos] == ",":
                     pos += 1
-                    while pos < n and text[pos] in " \t\r\n":
+                    while pos < n and text[pos] <= " ":
                         pos += 1
                     if frame[2]:
                         key_start = pos
                         key, pos = scan(text, pos + 1)
                         child = frame[0] + (key,)
                         key_positions[child] = key_start
-                        while pos < n and text[pos] in " \t\r\n":
+                        while pos < n and text[pos] <= " ":
                             pos += 1
                         pos += 1  # colon
-                        while pos < n and text[pos] in " \t\r\n":
+                        while pos < n and text[pos] <= " ":
                             pos += 1
                         path = child
                     else:
