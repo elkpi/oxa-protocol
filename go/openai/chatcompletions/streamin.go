@@ -141,6 +141,7 @@ type chatSnapshot struct {
 	finishSeen       bool
 	stop             ir.StopReason
 	usage            *ir.Usage
+	toolCallsLen     int
 	records          []chatRecordSnapshot
 	stagedExtensions map[string]*streamToolCall
 	resolutionQueue  []*streamToolCall
@@ -148,16 +149,29 @@ type chatSnapshot struct {
 	droppedCallPaths []string
 }
 
-func (d *StreamDecoder) snapshot() chatSnapshot {
-	var records []chatRecordSnapshot
-	if count := len(d.toolCalls); count > 0 {
-		if cap(d.snapshotRecords) >= count {
-			records = d.snapshotRecords[:count]
-		} else {
-			records = make([]chatRecordSnapshot, count)
-		}
-		for i, record := range d.toolCalls {
-			records[i] = chatRecordSnapshot{
+func (d *StreamDecoder) snapshot(chunk *Chunk) chatSnapshot {
+	// Only records the chunk's tool_calls reference can change before a
+	// rollback: recordToolCalls touches exactly those entries and appends new
+	// ones past the old length, which restore drops. Copying every recorded
+	// call on every chunk made a long stream quadratic.
+	records := d.snapshotRecords[:0]
+	if chunk != nil && len(chunk.Choices) > 0 {
+		for _, call := range chunk.Choices[0].Delta.ToolCalls {
+			if call.Index < 0 || call.Index >= len(d.toolCalls) {
+				continue
+			}
+			record := d.toolCalls[call.Index]
+			duplicate := false
+			for _, previous := range records {
+				if previous.record == record {
+					duplicate = true
+					break
+				}
+			}
+			if duplicate {
+				continue
+			}
+			records = append(records, chatRecordSnapshot{
 				record:       record,
 				id:           record.id,
 				name:         record.name,
@@ -168,10 +182,13 @@ func (d *StreamDecoder) snapshot() chatSnapshot {
 				signature:    record.signature,
 				extensions:   record.extensions,
 				dirty:        record.dirty,
-			}
+			})
 		}
-		d.snapshotRecords = records
 	}
+	if len(records) < len(d.snapshotRecords) {
+		clear(d.snapshotRecords[len(records):])
+	}
+	d.snapshotRecords = records
 	var staged map[string]*streamToolCall
 	if len(d.stagedExtensions) > 0 {
 		staged = make(map[string]*streamToolCall, len(d.stagedExtensions))
@@ -199,7 +216,7 @@ func (d *StreamDecoder) snapshot() chatSnapshot {
 		thinkingOpen: d.thinkingOpen, thinkingIndex: d.thinkingIndex,
 		textOpen: d.textOpen, textIndex: d.textIndex, nextIRIndex: d.nextIRIndex,
 		id: d.id, model: d.model, finishSeen: d.finishSeen, stop: d.stop,
-		usage: d.usage, records: records, stagedExtensions: staged,
+		usage: d.usage, toolCallsLen: len(d.toolCalls), records: records, stagedExtensions: staged,
 		resolutionQueue: queue, hidden: hidden, droppedCallPaths: paths,
 	}
 }
@@ -208,17 +225,20 @@ func (d *StreamDecoder) restore(s chatSnapshot) {
 	for _, snap := range s.records {
 		record := snap.record
 		record.id, record.name = snap.id, snap.name
+		clear(record.fragments[snap.fragmentsLen:])
 		record.fragments = record.fragments[:snap.fragmentsLen]
 		record.skipped, record.isCustom, record.bound = snap.skipped, snap.isCustom, snap.bound
 		record.signature = snap.signature
 		record.extensions = snap.extensions
 		record.dirty = snap.dirty
 	}
-	d.toolCalls = d.toolCalls[:len(s.records)]
+	clear(d.toolCalls[s.toolCallsLen:])
+	d.toolCalls = d.toolCalls[:s.toolCallsLen]
 	d.stagedExtensions = s.stagedExtensions
 	d.resolutionQueue = s.resolutionQueue
 	d.hidden = s.hidden
 	d.droppedCallPaths = s.droppedCallPaths
+	clear(d.losses[s.lossesLen:])
 	d.losses = d.losses[:s.lossesLen]
 	d.started, d.role = s.started, s.role
 	d.thinkingOpen, d.thinkingIndex = s.thinkingOpen, s.thinkingIndex
@@ -238,7 +258,7 @@ func (d *StreamDecoder) restore(s chatSnapshot) {
 // roll back so the caller can correct and retry (spec/20 §2.6).
 func (d *StreamDecoder) Feed(chunk *Chunk) ([]ir.Event, error) {
 	before := len(d.losses)
-	s := d.snapshot()
+	s := d.snapshot(chunk)
 	events, err := d.feed(chunk)
 	if err != nil {
 		d.restore(s)
