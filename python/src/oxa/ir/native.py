@@ -5,13 +5,16 @@ from __future__ import annotations
 import enum
 import json
 from dataclasses import dataclass
+from functools import lru_cache
 from typing import Any, Sequence
 
 from oxa.ir.constants import (
     BLOCK_TYPE_AUDIO,
+    BLOCK_TYPE_CUSTOM_TOOL_RESULT,
     BLOCK_TYPE_DOCUMENT,
     BLOCK_TYPE_REDACTED_THINKING,
     BLOCK_TYPE_TOOL_REFERENCE,
+    BLOCK_TYPE_TOOL_RESULT,
     LOSS_DEGRADED,
     LOSS_UNMAPPED_FIELD,
     ROLE_USER,
@@ -176,14 +179,20 @@ def validate_native_request(req: Any) -> None:
             raise CodecError("anthropic: cannot specify disable_parallel_tool_use when tool_choice is none or not specified")
 
     for i, sb in enumerate(getattr(req, "system", ()) or ()):
-        validate_annotations(getattr(sb, "native", ()), HostType.SYSTEM, f"system[{i}]")
+        native = getattr(sb, "native", ())
+        if native:
+            validate_annotations(native, HostType.SYSTEM, f"system[{i}]")
 
     for m_idx, msg in enumerate(getattr(req, "messages", ()) or ()):
         for c_idx, blk in enumerate(getattr(msg, "content", ()) or ()):
-            validate_block_native(blk, HostType.CONTENT, f"messages[{m_idx}].content[{c_idx}]")
+            if _block_has_native_or_children(blk):
+                validate_block_native(
+                    blk, HostType.CONTENT, f"messages[{m_idx}].content[{c_idx}]"
+                )
 
     for t_idx, tool in enumerate(getattr(req, "tools", ()) or ()):
-        validate_tool_native(tool, f"tools[{t_idx}]")
+        if getattr(tool, "native", ()):
+            validate_tool_native(tool, f"tools[{t_idx}]")
 
     for g_idx, group in enumerate(getattr(req, "tool_change_groups", ()) or ()):
         for p_idx, part in enumerate(group.parts):
@@ -191,13 +200,15 @@ def validate_native_request(req: Any) -> None:
             # Part-level native round-trips only on text parts; tool_change
             # parts carry annotations on the change and its tool instead.
             if part.type == "text":
-                validate_positional_annotations(part.native, HostType.CONTENT, part_path)
+                if part.native:
+                    validate_positional_annotations(part.native, HostType.CONTENT, part_path)
                 continue
             change = part.change
             if change is None:
                 continue
-            validate_tool_annotations(change.native, f"{part_path}.change", positional=True)
-            if change.tool is not None:
+            if change.native:
+                validate_tool_annotations(change.native, f"{part_path}.change", positional=True)
+            if change.tool is not None and getattr(change.tool, "native", ()):
                 validate_tool_native(change.tool, f"{part_path}.change.tool", positional=True)
 
     for m_idx, msg in enumerate(getattr(req, "messages", ()) or ()):
@@ -217,6 +228,8 @@ def validate_tool_native(tool: Any, path: str, *, positional: bool = False) -> N
 
 
 def validate_tool_annotations(native: Sequence[NativeAnnotation], path: str, *, positional: bool = False) -> None:
+    if not native:
+        return
     if positional:
         validate_positional_annotations(native, HostType.TOOL, path)
     else:
@@ -247,11 +260,18 @@ def validate_positional_annotations(
         raise CodecError(f"ir: {path}.native: invalid native annotation") from None
 
 
+@lru_cache(maxsize=512)
+def _parse_annotation_json(value: str) -> Any:
+    return json.loads(value)
+
+
 def validate_annotations(
     annotations: Sequence[NativeAnnotation],
     host: HostType,
     path: str,
 ) -> None:
+    if not annotations:
+        return
     seen: set[str] = set()
     for i, ann in enumerate(annotations):
         if not ann.source:
@@ -259,7 +279,7 @@ def validate_annotations(
         if not ann.kind:
             raise CodecError(f"{path}.native[{i}]: kind cannot be empty")
         try:
-            parsed_json = json.loads(ann.value)
+            parsed_json = _parse_annotation_json(ann.value)
         except Exception:
             raise CodecError(f"{path}.native[{i}]: value is not valid JSON text")
         if ann.omission is not None:
@@ -396,30 +416,45 @@ def validate_annotations(
 _BREAKPOINT_ALLOWED_BLOCK_TYPES = ("text", "image", "document")
 
 
+def _block_has_native_or_children(blk: Any) -> bool:
+    if getattr(blk, "native", ()):
+        return True
+    blk_type = getattr(blk, "type", None)
+    if blk_type == BLOCK_TYPE_TOOL_RESULT:
+        return bool(getattr(blk, "content", ()))
+    if blk_type == BLOCK_TYPE_CUSTOM_TOOL_RESULT:
+        output = getattr(blk, "output", None)
+        return isinstance(output, list) and bool(output)
+    return False
+
+
 def validate_block_native(blk: Any, host: HostType, path: str) -> None:
     native = getattr(blk, "native", ())
-    validate_annotations(native, host, path)
-    blk_type = getattr(blk, "type", None)
-    if blk_type is not None and blk_type not in _BREAKPOINT_ALLOWED_BLOCK_TYPES:
-        for i, ann in enumerate(native):
-            if (
-                ann.source == NATIVE_SOURCE_OPENAI
-                and ann.kind == NATIVE_KIND_PROMPT_CACHE_BREAKPOINT
-            ):
-                raise CodecError(
-                    f"ir: {path}.native[{i}]: openai prompt_cache_breakpoint is only allowed on text, image, or document blocks"
-                )
+    if native:
+        validate_annotations(native, host, path)
+        blk_type = getattr(blk, "type", None)
+        if blk_type is not None and blk_type not in _BREAKPOINT_ALLOWED_BLOCK_TYPES:
+            for i, ann in enumerate(native):
+                if (
+                    ann.source == NATIVE_SOURCE_OPENAI
+                    and ann.kind == NATIVE_KIND_PROMPT_CACHE_BREAKPOINT
+                ):
+                    raise CodecError(
+                        f"ir: {path}.native[{i}]: openai prompt_cache_breakpoint is only allowed on text, image, or document blocks"
+                    )
 
     # Check child blocks for ToolResultBlock and CustomToolResultBlock
-    content = getattr(blk, "content", None)
-    if isinstance(content, list):
-        for k, child in enumerate(content):
-            validate_block_native(child, host, f"{path}.content[{k}]")
-
-    output = getattr(blk, "output", None)
-    if isinstance(output, list):
-        for k, child in enumerate(output):
-            validate_block_native(child, host, f"{path}.output.content[{k}]")
+    blk_type = getattr(blk, "type", None)
+    if blk_type == BLOCK_TYPE_TOOL_RESULT:
+        for k, child in enumerate(blk.content):
+            if _block_has_native_or_children(child):
+                validate_block_native(child, host, f"{path}.content[{k}]")
+    elif blk_type == BLOCK_TYPE_CUSTOM_TOOL_RESULT:
+        output = blk.output
+        if isinstance(output, list):
+            for k, child in enumerate(output):
+                if _block_has_native_or_children(child):
+                    validate_block_native(child, host, f"{path}.output.content[{k}]")
 
 
 def omitted_native_request_losses(req: Any, target: str) -> list[Loss]:
@@ -463,6 +498,8 @@ def omitted_native_request_losses(req: Any, target: str) -> list[Loss]:
     for m_idx, msg in enumerate(getattr(req, "messages", ()) or ()):
         role = getattr(msg, "role", "")
         for c_idx, blk in enumerate(getattr(msg, "content", ()) or ()):
+            if not _block_has_native_or_children(blk):
+                continue
             if getattr(blk, "type", "") == BLOCK_TYPE_DOCUMENT and role != ROLE_USER:
                 continue
             _collect_block_omissions(
@@ -531,6 +568,19 @@ def _collect_block_omissions(
     breakpoint_host: bool,
 ) -> None:
     blk_type = getattr(blk, "type", "")
+    native = getattr(blk, "native", ())
+    if (
+        not native
+        and blk_type
+        not in (
+            BLOCK_TYPE_AUDIO,
+            BLOCK_TYPE_DOCUMENT,
+            BLOCK_TYPE_TOOL_REFERENCE,
+            BLOCK_TYPE_TOOL_RESULT,
+            BLOCK_TYPE_CUSTOM_TOOL_RESULT,
+        )
+    ):
+        return
     if (blk_type == BLOCK_TYPE_AUDIO and not _audio_retained_on_target(blk, target)) or (
         blk_type == BLOCK_TYPE_REDACTED_THINKING
     ) or (
