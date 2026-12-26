@@ -64,10 +64,13 @@ fn walk(
     base: usize,
     audit: &mut Audit,
     dropped: &BTreeSet<String>,
+    collect_positions: bool,
 ) -> Result<(), Error> {
-    audit
-        .positions
-        .insert(path.to_owned(), raw.get().as_ptr() as usize - base);
+    if collect_positions {
+        audit
+            .positions
+            .insert(path.to_owned(), raw.get().as_ptr() as usize - base);
+    }
     if name.is_empty() {
         return Ok(());
     }
@@ -82,10 +85,12 @@ fn walk(
                 // Register the element under its parent path and bracket key,
                 // so a literal member name that spells the element path cannot
                 // steal its position (spec/02 §4.1 rule 6).
-                audit.fields.insert(
-                    (path.to_owned(), format!("[{index}]")),
-                    item.get().as_ptr() as usize - base,
-                );
+                if collect_positions {
+                    audit.fields.insert(
+                        (path.to_owned(), format!("[{index}]")),
+                        item.get().as_ptr() as usize - base,
+                    );
+                }
                 walk(
                     item,
                     item_kind,
@@ -93,6 +98,7 @@ fn walk(
                     base,
                     audit,
                     dropped,
+                    collect_positions,
                 )?;
             }
         }
@@ -108,13 +114,27 @@ fn walk(
     };
     for (key, value) in &object.0 {
         let field_path = join(path, key);
-        let position = value.get().as_ptr() as usize - base;
-        audit.positions.insert(field_path.clone(), position);
-        audit
-            .fields
-            .insert((path.to_owned(), key.clone()), position);
+        let position = if collect_positions {
+            value.get().as_ptr() as usize - base
+        } else {
+            0
+        };
+        if collect_positions {
+            audit.positions.insert(field_path.clone(), position);
+            audit
+                .fields
+                .insert((path.to_owned(), key.clone()), position);
+        }
         if let Some((_, child)) = fields.iter().find(|(field, _)| *field == key) {
-            walk(value, child, &field_path, base, audit, dropped)?;
+            walk(
+                value,
+                child,
+                &field_path,
+                base,
+                audit,
+                dropped,
+                collect_positions,
+            )?;
         } else if !(name == "input_item"
             && tag(&object, "type").as_deref() == Some("additional_tools"))
         {
@@ -355,14 +375,16 @@ pub(crate) fn audit_losses(
     // its source members for as long as the decoder holds that state
     // (spec/20 N-S-3).
     dropped.extend(absorbed.iter().cloned());
-    walk(
-        root,
-        name,
-        "",
-        root.get().as_ptr() as usize,
-        &mut audit,
-        &dropped,
-    )?;
+    let base = root.get().as_ptr() as usize;
+    // Detect unknown-field losses without building the position/field maps; build
+    // them only when a loss needs a source offset. Clean streaming events (the
+    // hot path) carry no losses and skip the per-node bookkeeping.
+    walk(root, name, "", base, &mut audit, &dropped, false)?;
+    if losses.is_empty() && audit.losses.is_empty() {
+        return Ok(losses);
+    }
+    let mut audit = Audit::default();
+    walk(root, name, "", base, &mut audit, &dropped, true)?;
     let existing: BTreeSet<_> = losses
         .iter()
         .map(|loss| {
