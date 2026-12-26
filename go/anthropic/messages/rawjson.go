@@ -725,12 +725,14 @@ func parseRawJSONNode(raw []byte, position *int, duplicate *rawJSONDuplicate, ar
 			return nil, fmt.Errorf("unterminated array")
 		}
 	case '"':
-		end := scanRawJSONString(raw, *position)
-		if end < 0 {
+		end, plain, ok := ir.JSONStringToken(raw, *position)
+		if !ok {
 			return nil, fmt.Errorf("unterminated string")
 		}
-		text, ok := ir.JSONStringValue(raw[*position:end])
-		if !ok {
+		var text string
+		if plain {
+			text = string(raw[*position+1 : end-1])
+		} else if text, ok = ir.JSONStringValue(raw[*position:end]); !ok {
 			return nil, fmt.Errorf("invalid string")
 		}
 		node.text = text
