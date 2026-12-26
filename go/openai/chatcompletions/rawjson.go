@@ -1066,21 +1066,21 @@ func (d *StreamDecoder) FeedJSON(raw []byte) ([]ir.Event, error) {
 		if err != nil {
 			return nil, fmt.Errorf("chatcompletions: chunk JSON: %w", err)
 		}
-		chunk, simpleChunk = decodeSimpleChunkFromRaw(root, raw)
-		if !simpleChunk {
-			if choices := rawNodeLastChildren(root, "choices"); len(choices) > 0 && len(streamToolCalls(choices[0])) > 0 {
-				reduced := canonicalizeChoicesRaw(root, raw)
-				if len(reduced) == len(raw) && len(raw) > 0 && &reduced[0] == &raw[0] {
-					cleaned, scrubErr := d.scrubStreamTypes(root, raw)
-					if scrubErr != nil {
-						return nil, fmt.Errorf("chatcompletions: chunk JSON: %w", scrubErr)
-					}
-					if len(cleaned) == len(raw) && &cleaned[0] == &raw[0] {
-						if toolChunk, ok := decodeSimpleToolChunkFromRaw(root, raw); ok {
-							chunk = toolChunk
-							simpleChunk = true
-						}
-					}
+		choices := rawNodeLastChildren(root, "choices")
+		hasToolCalls := len(choices) > 0 && len(streamToolCalls(choices[0])) > 0
+		if !hasToolCalls {
+			chunk, simpleChunk = decodeSimpleChunkFromRaw(root, raw)
+		} else if reduced := canonicalizeChoicesRaw(root, raw); len(reduced) == len(raw) && len(raw) > 0 && &reduced[0] == &raw[0] {
+			// A delta carrying tool_calls can never match the text-only shape
+			// (decodeSimpleChunkFromRaw rejects it), so try the tool shape first.
+			cleaned, scrubErr := d.scrubStreamTypes(root, raw)
+			if scrubErr != nil {
+				return nil, fmt.Errorf("chatcompletions: chunk JSON: %w", scrubErr)
+			}
+			if len(cleaned) == len(raw) && &cleaned[0] == &raw[0] {
+				if toolChunk, ok := decodeSimpleToolChunkFromRaw(root, raw); ok {
+					chunk = toolChunk
+					simpleChunk = true
 				}
 			}
 		}
@@ -1090,7 +1090,7 @@ func (d *StreamDecoder) FeedJSON(raw []byte) ([]ir.Event, error) {
 			// against the original document (spec/20 N-S-5).
 			reduced := canonicalizeChoicesRaw(root, raw)
 			cleaned := reduced
-			if choices := rawNodeLastChildren(root, "choices"); len(choices) > 0 && len(streamToolCalls(choices[0])) > 0 {
+			if hasToolCalls {
 				reducedRoot := root
 				if len(reduced) != len(raw) || len(raw) == 0 || &reduced[0] != &raw[0] {
 					reducedRoot, err = parseRawJSON(reduced)
