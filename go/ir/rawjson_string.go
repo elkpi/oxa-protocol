@@ -127,6 +127,15 @@ func JSONStringEnd(raw []byte, pos int) (int, bool) {
 	if pos < 0 || pos >= len(raw) || raw[pos] != '"' {
 		return 0, false
 	}
+	return JSONStringEndFrom(raw, pos+1)
+}
+
+// JSONStringEndFrom continues the scan for the end of a string token from
+// index, which is a byte inside the token after its opening quote (or the
+// byte after an escaped pair). It applies the same rules as JSONStringEnd: a
+// backslash skips the byte after it; the first other quote ends the token.
+// ok is false when no closing quote follows.
+func JSONStringEndFrom(raw []byte, index int) (int, bool) {
 	const (
 		ones      = 0x0101010101010101
 		high      = 0x8080808080808080
@@ -136,7 +145,7 @@ func JSONStringEnd(raw []byte, pos int) (int, bool) {
 	// Words are read only while eight bytes remain, so the scan never reads
 	// past raw. A byte that is neither a quote nor a backslash never matters,
 	// so unlike scanPlainJSONString this needs no control or non-ASCII test.
-	for index := pos + 1; index < len(raw); {
+	for index < len(raw) {
 		if len(raw)-index >= 8 {
 			word := binary.LittleEndian.Uint64(raw[index:])
 			quoted := word ^ quote
