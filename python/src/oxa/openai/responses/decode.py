@@ -913,6 +913,9 @@ def decode_responses_tool_item(
     seen_names: set[str],
     losses: list[Loss],
     document: RawDocument | None = None,
+    *,
+    prefix: str | None = None,
+    container_value: str | None = None,
 ) -> list[Tool]:
     kind = tool.get("type", "")
 
@@ -927,13 +930,32 @@ def decode_responses_tool_item(
         entry: dict[str, Any] = {"type": kind, "name": name}
         if desc is not None:
             entry["description"] = desc
-        new_stack = path_stack + [entry]
-        res: list[Tool] = []
-        for idx, child in enumerate(child_tools):
-            res.extend(decode_responses_tool_item(child, new_stack, f"{path}.tools[{idx}]", seen_names, losses, document))
-        return res
+        if prefix is None:
+            prefix = ".".join(e["name"] for e in path_stack)
+        path_stack.append(entry)
+        try:
+            child_prefix = f"{prefix}.{name}" if prefix else name
+            child_container_value = json.dumps({"path": path_stack}, separators=(",", ":"))
+            res: list[Tool] = []
+            for idx, child in enumerate(child_tools):
+                res.extend(
+                    decode_responses_tool_item(
+                        child,
+                        path_stack,
+                        f"{path}.tools[{idx}]",
+                        seen_names,
+                        losses,
+                        document,
+                        prefix=child_prefix,
+                        container_value=child_container_value,
+                    )
+                )
+            return res
+        finally:
+            path_stack.pop()
 
-    prefix = ".".join(e["name"] for e in path_stack)
+    if prefix is None:
+        prefix = ".".join(e["name"] for e in path_stack)
 
     if kind == "apply_patch":
         return [Tool(type="apply_patch")]
@@ -953,11 +975,13 @@ def decode_responses_tool_item(
 
         native_ann: list[NativeAnnotation] = []
         if path_stack:
+            if container_value is None:
+                container_value = json.dumps({"path": path_stack}, separators=(",", ":"))
             native_ann.append(
                 NativeAnnotation(
                     source=NATIVE_SOURCE_OPENAI,
                     kind=NATIVE_KIND_CONTAINER,
-                    value=json.dumps({"path": path_stack}, separators=(",", ":")),
+                    value=container_value,
                     omission=NativeOmission(
                         field="type",
                         reason="degraded",
@@ -1003,11 +1027,13 @@ def decode_responses_tool_item(
 
         native_ann = []
         if path_stack:
+            if container_value is None:
+                container_value = json.dumps({"path": path_stack}, separators=(",", ":"))
             native_ann.append(
                 NativeAnnotation(
                     source=NATIVE_SOURCE_OPENAI,
                     kind=NATIVE_KIND_CONTAINER,
-                    value=json.dumps({"path": path_stack}, separators=(",", ":")),
+                    value=container_value,
                     omission=NativeOmission(
                         field="type",
                         reason="degraded",

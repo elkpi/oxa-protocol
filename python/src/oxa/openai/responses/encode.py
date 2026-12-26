@@ -106,13 +106,22 @@ from oxa.ir.native import (
 )
 
 
-def parse_container_path(tool: Tool) -> list[dict[str, Any]] | None:
+def parse_container_path(
+    tool: Tool, cache: dict[str, list[dict[str, Any]]] | None = None
+) -> list[dict[str, Any]] | None:
     for ann in tool.native or ():
         if ann.source == NATIVE_SOURCE_OPENAI and ann.kind == NATIVE_KIND_CONTAINER:
+            if cache is not None:
+                cached = cache.get(ann.value)
+                if cached is not None:
+                    return cached
             try:
                 parsed = json.loads(ann.value)
                 if isinstance(parsed, dict) and isinstance(parsed.get("path"), list) and parsed["path"]:
-                    return parsed["path"]
+                    path = parsed["path"]
+                    if cache is not None:
+                        cache[ann.value] = path
+                    return path
             except Exception:
                 pass
             single = ann.value.strip('"')
@@ -162,37 +171,81 @@ def _container_result(curr: dict[str, Any], child_tools: list[dict[str, Any]]) -
     return res
 
 
-def build_nested_container(
-    path_stack: list[dict[str, Any]], tools: list[Tool], depth: int = 0
+def _same_container_name_prefix(
+    a: list[dict[str, Any]], b: list[dict[str, Any]], depth: int
+) -> bool:
+    for index in range(depth + 1):
+        if a[index]["name"] != b[index]["name"]:
+            return False
+    return True
+
+
+def _build_nested_container(
+    path_stack: list[dict[str, Any]],
+    prefix: str,
+    tools: Sequence[Tool],
+    paths: Sequence[list[dict[str, Any]] | None],
+    start: int,
+    end: int,
+    depth: int,
 ) -> dict[str, Any]:
     # Grouping compares whole path entries, never the name alone: a tool whose
     # path ends at this level renders as a direct child of it, and tools
     # sharing the next entry recurse into a nested container built from their
     # full path. Every tool renders exactly once, in encounter order (N-R-15).
     curr = path_stack[depth]
-    prefix = _container_prefix(path_stack, depth)
     child_tools: list[dict[str, Any]] = []
-    k = 0
-    while k < len(tools):
-        sub_path = parse_container_path(tools[k])
+    k = start
+    while k < end:
+        sub_path = paths[k]
         if not sub_path or len(sub_path) <= depth + 1:
             child_tools.append(_container_child(tools[k], prefix))
             k += 1
             continue
         next_entry = sub_path[depth + 1]
-        m = k
-        while m < len(tools):
-            p = parse_container_path(tools[m])
+        m = k + 1
+        while m < end:
+            p = paths[m]
             if not p or len(p) <= depth + 1 or p[depth + 1] != next_entry:
                 break
             m += 1
-        child_tools.append(build_nested_container(sub_path, tools[k:m], depth + 1))
+        if _same_container_name_prefix(path_stack, sub_path, depth):
+            next_prefix = prefix + next_entry["name"] + "."
+        else:
+            next_prefix = _container_prefix(sub_path, depth + 1)
+        child_tools.append(
+            _build_nested_container(
+                sub_path, next_prefix, tools, paths, k, m, depth + 1
+            )
+        )
         k = m
     return _container_result(curr, child_tools)
 
 
+def build_nested_container(
+    path_stack: list[dict[str, Any]], tools: Sequence[Tool], depth: int = 0
+) -> dict[str, Any]:
+    paths = [parse_container_path(tool) for tool in tools]
+    return _build_nested_container(
+        path_stack,
+        _container_prefix(path_stack, depth),
+        tools,
+        paths,
+        0,
+        len(paths),
+        depth,
+    )
+
+
 def encode_responses_grouped_tools(tools: Sequence[Tool], losses: list[Loss]) -> list[dict[str, Any]]:
     out: list[dict[str, Any]] = []
+    path_cache: dict[str, list[dict[str, Any]]] = {}
+    paths: list[list[dict[str, Any]] | None] = [
+        None
+        if tool.type in ("native", "apply_patch")
+        else parse_container_path(tool, path_cache)
+        for tool in tools
+    ]
     i = 0
     while i < len(tools):
         tool = tools[i]
@@ -216,7 +269,7 @@ def encode_responses_grouped_tools(tools: Sequence[Tool], losses: list[Loss]) ->
             i += 1
             continue
 
-        container_path = parse_container_path(tool)
+        container_path = paths[i]
         dot_idx = tool.name.find(".") if tool.name else -1
         if container_path:
             root = container_path[0]
@@ -225,11 +278,21 @@ def encode_responses_grouped_tools(tools: Sequence[Tool], losses: list[Loss]) ->
                 next_tool = tools[j]
                 if next_tool.type in ("native", "apply_patch"):
                     break
-                next_path = parse_container_path(next_tool)
+                next_path = paths[j]
                 if not next_path or next_path[0] != root:
                     break
                 j += 1
-            out.append(build_nested_container(container_path, list(tools[i:j])))
+            out.append(
+                _build_nested_container(
+                    container_path,
+                    _container_prefix(container_path, 0),
+                    tools,
+                    paths,
+                    i,
+                    j,
+                    0,
+                )
+            )
             i = j
             continue
         elif dot_idx > 0 and tool.name:
@@ -242,7 +305,17 @@ def encode_responses_grouped_tools(tools: Sequence[Tool], losses: list[Loss]) ->
                 if not next_tool.name or not next_tool.name.startswith(prefix + "."):
                     break
                 j += 1
-            out.append(build_nested_container([{"type": "namespace", "name": prefix}], list(tools[i:j])))
+            out.append(
+                _build_nested_container(
+                    [{"type": "namespace", "name": prefix}],
+                    prefix + ".",
+                    tools,
+                    paths,
+                    i,
+                    j,
+                    0,
+                )
+            )
             i = j
             continue
 
