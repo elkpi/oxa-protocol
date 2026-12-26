@@ -48,7 +48,7 @@ export function withArraySourceText<T extends readonly JsonValue[]>(
   value: T,
   source: JsonText,
 ): T {
-  ensureJsonValueMeta(value).text = source;
+  setJsonValueMeta(value, { text: source });
   return value;
 }
 

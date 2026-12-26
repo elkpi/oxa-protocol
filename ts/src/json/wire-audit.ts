@@ -135,9 +135,9 @@ function recordOrder(keyOrder: Map<string, number>, key: string): void {
 
 /** Paths of whole units a converter reported as unsupported (spec/02 §4). */
 export function droppedUnits(losses: readonly Loss[]): string[] {
-  const dropped = losses
-    .filter((loss) => loss.reason === "unsupported-semantic")
-    .map((loss) => loss.path);
+  const dropped: string[] = [];
+  for (const loss of losses)
+    if (loss.reason === "unsupported-semantic") dropped.push(loss.path);
   // A parent-level extra_content loss covers the whole extension unit; do not
   // additionally audit its child keys (spec/10 N-CC-18).
   for (const loss of losses)
@@ -147,11 +147,12 @@ export function droppedUnits(losses: readonly Loss[]): string[] {
   // children so an unmodeled field inside the dropped unit does not produce
   // a second loss. Mapped aliases are included so the same unit is absorbed
   // where an envelope spells it differently (spec/02 §4, spec/20 N-S-3).
-  for (const path of [...dropped]) {
-    const partSource = partSourcePath(path);
+  const initial = dropped.length;
+  for (let index = 0; index < initial; index += 1) {
+    const partSource = partSourcePath(dropped[index]!);
     if (partSource !== undefined) {
       dropped.push(partSource);
-      dropped.push(`response.${path}`);
+      dropped.push(`response.${dropped[index]}`);
       dropped.push(`response.${partSource}`);
     }
   }
@@ -192,6 +193,7 @@ export function mergeWireLosses(
   converterLosses: readonly Loss[],
   audit: WireAudit,
 ): Loss[] {
+  if (converterLosses.length === 0 && audit.losses.length === 0) return [];
   const seen = new Set<string>();
   const entries = converterLosses.map((loss, index) => ({
     loss,
