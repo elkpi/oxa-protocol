@@ -8,20 +8,21 @@
 #include <string>
 #include <string_view>
 #include <tuple>
+#include <unordered_map>
 #include <vector>
 #include "oxa/json.hpp"
 #include "oxa/ir.hpp"
 
 namespace oxa::detail {
-using AuditFields = std::map<std::string_view, std::string_view>;
+using AuditFields = std::unordered_map<std::string_view, std::string_view>;
 struct AuditVariant {
     std::string_view tag;
-    std::map<std::string_view, std::string_view> cases;
+    std::unordered_map<std::string_view, std::string_view> cases;
     std::string_view default_shape;
 };
 struct AuditProfile {
-    std::map<std::string_view, AuditFields> fields;
-    std::map<std::string_view, AuditVariant> variants;
+    std::unordered_map<std::string_view, AuditFields> fields;
+    std::unordered_map<std::string_view, AuditVariant> variants;
     // Members that are standard for a shape but that the IR does not model;
     // they report unmapped-standard-field (spec/02 §4.1).
     std::map<std::string_view, std::set<std::string_view>> standard = {};
