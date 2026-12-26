@@ -221,8 +221,19 @@ def decode_request(
             index = next_idx
             continue
 
-        content_path = f"messages[{index}].content"
-        content, content_losses = decode_content(msg.get("content"), content_path, is_user=(role == ROLE_USER))
+        content_raw = msg.get("content")
+        content_path: str | None = None
+        if isinstance(content_raw, str):
+            content: list[Block] = [TextBlock(text=content_raw)]
+            content_losses: list[Loss] = []
+        elif content_raw is None:
+            content = [TextBlock(text="")]
+            content_losses = []
+        else:
+            content_path = f"messages[{index}].content"
+            content, content_losses = decode_content(
+                content_raw, content_path, is_user=(role == ROLE_USER)
+            )
         losses.extend(content_losses)
         if role == ROLE_ASSISTANT and msg.get("reasoning_content") is not None:
             reasoning_content = msg["reasoning_content"]
@@ -236,7 +247,10 @@ def decode_request(
             content = [TextBlock(text="")]
 
         if role in (ROLE_SYSTEM, ROLE_DEVELOPER):
-            sys_blocks, sys_losses = content_system(content, content_path)
+            sys_blocks, sys_losses = content_system(
+                content,
+                content_path if content_path is not None else f"messages[{index}].content",
+            )
             if role == ROLE_DEVELOPER:
                 sys_blocks = [replace(block, role="developer") for block in sys_blocks]
             system.extend(sys_blocks)
