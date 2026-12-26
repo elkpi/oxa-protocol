@@ -384,8 +384,8 @@ function validateAnnotations(
       }
     }
     if (checkDuplicates) {
-      const key = `${ann.source}:${ann.kind}`;
       if (seen !== undefined) {
+        const key = `${ann.source}:${ann.kind}`;
         if (seen.has(key)) {
           throw new OxaError(
             "invalid-input",
@@ -399,7 +399,7 @@ function validateAnnotations(
           if (prev.source === ann.source && prev.kind === ann.kind) {
             throw new OxaError(
               "invalid-input",
-              `${path}: duplicate native annotation for ${key}`,
+              `${path}: duplicate native annotation for ${ann.source}:${ann.kind}`,
             );
           }
         }
