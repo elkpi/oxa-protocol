@@ -124,8 +124,10 @@ export function auditWire(
         }
         continue;
       }
+      const childShape = fields[key];
+      if (keyOrder === undefined && childShape === undefined) continue;
       segments.push(key);
-      visit(object[key], fields[key], emptyPath && key === "");
+      visit(object[key], childShape, emptyPath && key === "");
       segments.pop();
     }
   };
@@ -316,7 +318,8 @@ function normalizeEvent(node: unknown, shape: WireAuditSpec | undefined): void {
       }
       (object as Record<string, unknown>)[key] = Number(value.token);
     } else {
-      normalizeEvent(value, fields[key]);
+      const childShape = fields[key];
+      if (childShape !== undefined) normalizeEvent(value, childShape);
     }
   }
 }
