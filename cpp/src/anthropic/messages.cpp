@@ -462,6 +462,7 @@ StatusOr<std::pair<std::vector<ir::Block>, std::vector<ir::Loss>>> decode_conten
     }
 
     const auto& arr = content->as_array();
+    blocks.reserve(arr.size());
     for (std::size_t i = 0; i < arr.size(); ++i) {
         const auto& item = arr[i];
         if (!item.is_object()) {
@@ -756,6 +757,7 @@ StatusOr<std::pair<std::vector<ir::Block>, std::vector<ir::Loss>>> decode_conten
                     OXA_ASSIGN_OR_RETURN(auto inner_res, decode_content_blocks(c_val, block_path() + ".content", keep_raw_input, custom_tools, custom_call_ids, declared_tools, is_request, true));
                     losses.insert(losses.end(), inner_res.second.begin(), inner_res.second.end());
                     std::vector<ir::BlockHolder> holders;
+                    holders.reserve(inner_res.first.size());
                     for (auto& b : inner_res.first) holders.push_back(ir::BlockHolder{std::move(b)});
                     ctr.output = std::move(holders);
                 }
@@ -770,6 +772,7 @@ StatusOr<std::pair<std::vector<ir::Block>, std::vector<ir::Loss>>> decode_conten
                 if (c_val) {
                     OXA_ASSIGN_OR_RETURN(auto inner_res, decode_content_blocks(c_val, block_path() + ".content", keep_raw_input, custom_tools, custom_call_ids, declared_tools, is_request, true));
                     losses.insert(losses.end(), inner_res.second.begin(), inner_res.second.end());
+                    tr.content.reserve(inner_res.first.size());
                     for (auto& b : inner_res.first) {
                         tr.content.push_back(ir::BlockHolder{std::move(b)});
                     }
@@ -1123,6 +1126,7 @@ static StatusOr<Conversion<ir::Request>> decode_request_unchecked(const json::Va
     std::set<std::string> native_tools;
     if (const auto* tools_val = wire.find("tools"); tools_val && tools_val->is_array()) {
         std::vector<ir::Tool> tools;
+        tools.reserve(tools_val->as_array().size());
         for (std::size_t i = 0; i < tools_val->as_array().size(); ++i) {
             const auto& t = tools_val->as_array()[i];
             std::string tool_path = "tools[" + std::to_string(i) + "]";
@@ -1299,6 +1303,7 @@ static StatusOr<Conversion<ir::Request>> decode_request_unchecked(const json::Va
     }
 
     const auto& msgs = msgs_val->as_array();
+    req.messages.reserve(msgs.size());
     for (std::size_t i = 0; i < msgs.size(); ++i) {
         const auto* role_val = msgs[i].find("role");
         std::string role = role_val && role_val->is_string() ? role_val->as_string() : "";

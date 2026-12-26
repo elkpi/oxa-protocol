@@ -144,6 +144,7 @@ StatusOr<std::vector<ir::Block>> decode_reasoning_content(
     const auto* content = item.find("content");
     if (content == nullptr || content->is_null()) return blocks;
     if (!content->is_array()) return invalid_argument("responses: " + path + ".content must be an array");
+    blocks.reserve(content->as_array().size());
     for (std::size_t i = 0; i < content->as_array().size(); ++i) {
         const auto& part = content->as_array()[i];
         if (!part.is_object()) return invalid_argument("responses: reasoning content part must be an object");
@@ -582,6 +583,7 @@ StatusOr<std::pair<std::vector<ir::Block>, std::vector<ir::Loss>>> decode_conten
     }
     if (content->is_array()) {
         const auto& arr = content->as_array();
+        blocks.reserve(arr.size());
         for (std::size_t i = 0; i < arr.size(); ++i) {
             const auto& part = arr[i];
             std::optional<ir::NativeAnnotation> pcb_ann;
@@ -799,6 +801,7 @@ StatusOr<std::variant<std::string, std::vector<ir::BlockHolder>>> decode_custom_
     if (value.is_string()) return std::variant<std::string, std::vector<ir::BlockHolder>>(value.as_string());
     if (!value.is_array()) return invalid_argument("responses: custom tool output must be a string or array");
     std::vector<ir::BlockHolder> parts;
+    parts.reserve(value.as_array().size());
     for (std::size_t i = 0; i < value.as_array().size(); ++i) {
         const auto& part = value.as_array()[i];
         const std::string part_path = path + "[" + std::to_string(i) + "]";
@@ -1014,6 +1017,7 @@ std::vector<ir::Block> decode_reasoning_summary(
     std::vector<ir::Block> blocks;
     const auto* summary = item.find("summary");
     if (!summary || !summary->is_array()) return blocks;
+    blocks.reserve(summary->as_array().size());
     for (std::size_t i = 0; i < summary->as_array().size(); ++i) {
         const auto& part = summary->as_array()[i];
         const auto* type = part.find("type");
@@ -1595,6 +1599,7 @@ static StatusOr<Conversion<ir::Request>> decode_request_unchecked(const json::Va
     std::unordered_set<std::string> seen_names;
     std::vector<ir::Tool> tools;
     if (const auto* tools_val = wire.find("tools"); tools_val && tools_val->is_array()) {
+        tools.reserve(tools_val->as_array().size());
         for (std::size_t i = 0; i < tools_val->as_array().size(); ++i) {
             OXA_RETURN_IF_ERROR(decode_responses_tool_item(
                 tools_val->as_array()[i],
