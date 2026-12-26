@@ -1434,3 +1434,161 @@ test("a present usage detail requires its count", () => {
       );
   }
 });
+
+type ContainerPathEntry = {
+  readonly type: string;
+  readonly name: string;
+  readonly description?: string;
+};
+
+function containerTool(
+  path: readonly ContainerPathEntry[],
+  leaf: string,
+  description?: string,
+): ir.Tool {
+  return {
+    type: "function",
+    name: [...path.map((entry) => entry.name), leaf].join("."),
+    ...(description === undefined ? {} : { description }),
+    input_schema: { type: "object" },
+    native: [
+      {
+        source: "openai",
+        kind: "container",
+        value: JSON.stringify({ path }),
+      },
+    ],
+  };
+}
+
+function requestWithTools(tools: readonly ir.Tool[]): ir.Request {
+  return {
+    model: "m",
+    messages: [{ role: "user", content: [{ type: "text", text: "go" }] }],
+    tools,
+  };
+}
+
+test("encodes nested containers with at most one path parse per tool", () => {
+  const path: ContainerPathEntry[] = Array.from({ length: 8 }, (_, index) => ({
+    type: index % 2 === 0 ? "namespace" : "toolbox",
+    name: `group_${index}`,
+  }));
+  const tools = Array.from({ length: 64 }, (_, index) =>
+    containerTool(path, `tool_${index}`),
+  );
+  const originalParse = JSON.parse;
+  let pathParses = 0;
+  JSON.parse = ((
+    text: string,
+    reviver?: (this: unknown, key: string, value: unknown) => unknown,
+  ) => {
+    if (
+      typeof text === "string" &&
+      text.startsWith('{"path":') &&
+      new Error().stack?.includes("parseContainerPath") === true
+    ) {
+      pathParses += 1;
+    }
+    return originalParse(text, reviver as never);
+  }) as typeof JSON.parse;
+  let result: ReturnType<typeof encodeRequest>;
+  try {
+    result = encodeRequest(requestWithTools(tools));
+  } finally {
+    JSON.parse = originalParse;
+  }
+  assert.deepEqual(result.losses, []);
+  let node = (result.value.tools as JsonObject[])[0]!;
+  for (let level = 0; level < path.length; level += 1) {
+    const entry = path[level]!;
+    assert.equal(node.type, entry.type);
+    assert.equal(node.name, entry.name);
+    const children = node.tools as JsonObject[];
+    if (level === path.length - 1) {
+      assert.equal(children.length, 64);
+      assert.deepEqual(children[0], {
+        type: "function",
+        name: "tool_0",
+        parameters: { type: "object" },
+      });
+      assert.deepEqual(children[63], {
+        type: "function",
+        name: "tool_63",
+        parameters: { type: "object" },
+      });
+    } else {
+      assert.equal(children.length, 1);
+      node = children[0]!;
+    }
+  }
+  assert.ok(
+    pathParses > 0 && pathParses <= tools.length,
+    `container path parsed ${pathParses} times for ${tools.length} tools`,
+  );
+});
+
+test("keeps container order for mixed direct and nested tools", () => {
+  const outer: ContainerPathEntry = { type: "namespace", name: "outer" };
+  const result = encodeRequest(
+    requestWithTools([
+      containerTool([outer, { type: "toolbox", name: "inner" }], "deep"),
+      containerTool([outer], "direct"),
+      containerTool(
+        [outer, { type: "namespace", name: "n", description: "left" }],
+        "a",
+      ),
+      containerTool([outer], "middle"),
+      containerTool(
+        [outer, { type: "namespace", name: "n", description: "right" }],
+        "b",
+      ),
+      containerTool([outer, { type: "namespace", name: "n" }], "c"),
+    ]),
+  );
+  assert.deepEqual(result.losses, []);
+  assert.deepEqual(result.value.tools, [
+    {
+      type: "namespace",
+      name: "outer",
+      tools: [
+        {
+          type: "toolbox",
+          name: "inner",
+          tools: [
+            {
+              type: "function",
+              name: "deep",
+              parameters: { type: "object" },
+            },
+          ],
+        },
+        { type: "function", name: "direct", parameters: { type: "object" } },
+        {
+          type: "namespace",
+          name: "n",
+          description: "left",
+          tools: [
+            { type: "function", name: "a", parameters: { type: "object" } },
+          ],
+        },
+        { type: "function", name: "middle", parameters: { type: "object" } },
+        {
+          type: "namespace",
+          name: "n",
+          description: "right",
+          tools: [
+            { type: "function", name: "b", parameters: { type: "object" } },
+          ],
+        },
+        {
+          type: "namespace",
+          name: "n",
+          tools: [
+            { type: "function", name: "c", parameters: { type: "object" } },
+          ],
+        },
+      ],
+    },
+  ]);
+});

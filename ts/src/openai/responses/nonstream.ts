@@ -3762,14 +3762,21 @@ function compactJson(raw: string): string {
   return out;
 }
 
-function parseContainerPath(tool: Tool): ContainerEntry[] | undefined {
+function parseContainerPath(
+  tool: Tool,
+  cache?: Map<string, ContainerEntry[]>,
+): ContainerEntry[] | undefined {
   if (!tool.native) return undefined;
   for (const ann of tool.native) {
     if (ann.source === "openai" && ann.kind === "container") {
+      const cached = cache?.get(ann.value);
+      if (cached !== undefined) return cached;
       try {
         const parsed = JSON.parse(ann.value);
         if (parsed && Array.isArray(parsed.path) && parsed.path.length > 0) {
-          return parsed.path;
+          const path = parsed.path as ContainerEntry[];
+          cache?.set(ann.value, path);
+          return path;
         }
       } catch {}
       const single = ann.value.replace(/^"|"$/g, "");
@@ -3788,12 +3795,23 @@ function containerPrefix(
   pathStack: readonly ContainerEntry[],
   depth: number,
 ): string {
-  return (
-    pathStack
-      .slice(0, depth + 1)
-      .map((entry) => entry.name)
-      .join(".") + "."
-  );
+  let prefix = "";
+  const end = Math.min(depth + 1, pathStack.length);
+  for (let index = 0; index < end; index += 1) {
+    prefix += (pathStack[index]!.name ?? "") + ".";
+  }
+  return prefix;
+}
+
+function sameContainerNamePrefix(
+  a: readonly ContainerEntry[],
+  b: readonly ContainerEntry[],
+  depth: number,
+): boolean {
+  for (let index = 0; index <= depth; index += 1) {
+    if ((a[index]!.name ?? "") !== (b[index]!.name ?? "")) return false;
+  }
+  return true;
 }
 
 function containerChild(subTool: Tool, prefix: string): JsonValue {
@@ -3846,24 +3864,27 @@ function sameContainerEntry(a: ContainerEntry, b: ContainerEntry): boolean {
  * Every tool renders exactly once, in encounter order (N-R-15). */
 function buildNestedContainer(
   pathStack: readonly ContainerEntry[],
+  prefix: string,
   tools: readonly Tool[],
-  depth = 0,
+  paths: readonly (readonly ContainerEntry[] | undefined)[],
+  start: number,
+  end: number,
+  depth: number,
 ): JsonValue {
   const curr = pathStack[depth]!;
-  const prefix = containerPrefix(pathStack, depth);
   const childTools: JsonValue[] = [];
-  let k = 0;
-  while (k < tools.length) {
-    const subPath = parseContainerPath(tools[k]!);
+  let k = start;
+  while (k < end) {
+    const subPath = paths[k];
     if (!subPath || subPath.length <= depth + 1) {
       childTools.push(containerChild(tools[k]!, prefix));
       k++;
       continue;
     }
     const nextEntry = subPath[depth + 1]!;
-    let m = k;
-    while (m < tools.length) {
-      const p = parseContainerPath(tools[m]!);
+    let m = k + 1;
+    while (m < end) {
+      const p = paths[m];
       if (
         !p ||
         p.length <= depth + 1 ||
@@ -3872,8 +3893,11 @@ function buildNestedContainer(
         break;
       m++;
     }
+    const nextPrefix = sameContainerNamePrefix(pathStack, subPath, depth)
+      ? prefix + (nextEntry.name ?? "") + "."
+      : containerPrefix(subPath, depth + 1);
     childTools.push(
-      buildNestedContainer(subPath, tools.slice(k, m), depth + 1),
+      buildNestedContainer(subPath, nextPrefix, tools, paths, k, m, depth + 1),
     );
     k = m;
   }
@@ -3892,6 +3916,12 @@ function encodeResponsesGroupedTools(
   losses: Loss[],
 ): JsonValue[] {
   const out: JsonValue[] = [];
+  const pathCache = new Map<string, ContainerEntry[]>();
+  const paths: (readonly ContainerEntry[] | undefined)[] = tools.map((tool) =>
+    tool.type === "native" || tool.type === "apply_patch"
+      ? undefined
+      : parseContainerPath(tool, pathCache),
+  );
   let i = 0;
   while (i < tools.length) {
     const tool = tools[i]!;
@@ -3916,7 +3946,7 @@ function encodeResponsesGroupedTools(
       continue;
     }
 
-    const containerPath = parseContainerPath(tool);
+    const containerPath = paths[i];
     const dotIdx = tool.name ? tool.name.indexOf(".") : -1;
     if (containerPath && containerPath.length > 0) {
       const root = containerPath[0]!;
@@ -3925,7 +3955,7 @@ function encodeResponsesGroupedTools(
         const nextTool = tools[j]!;
         if (nextTool.type === "native" || nextTool.type === "apply_patch")
           break;
-        const nextPath = parseContainerPath(nextTool);
+        const nextPath = paths[j];
         if (
           !nextPath ||
           nextPath.length === 0 ||
@@ -3934,7 +3964,17 @@ function encodeResponsesGroupedTools(
           break;
         j++;
       }
-      out.push(buildNestedContainer(containerPath, tools.slice(i, j)));
+      out.push(
+        buildNestedContainer(
+          containerPath,
+          containerPrefix(containerPath, 0),
+          tools,
+          paths,
+          i,
+          j,
+          0,
+        ),
+      );
       i = j;
       continue;
     } else if (dotIdx > 0 && tool.name) {
@@ -3950,7 +3990,12 @@ function encodeResponsesGroupedTools(
       out.push(
         buildNestedContainer(
           [{ type: "namespace", name: prefix }],
-          tools.slice(i, j),
+          prefix + ".",
+          tools,
+          paths,
+          i,
+          j,
+          0,
         ),
       );
       i = j;
