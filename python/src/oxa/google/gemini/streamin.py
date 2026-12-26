@@ -195,7 +195,6 @@ class StreamDecoder:
         self, chunk: dict[str, Any], document: RawDocument | None
     ) -> list[Event]:
         snapshot = self._snapshot()
-        self._reset_feed_additions()
         try:
             events = self._feed(chunk, document)
         except Exception:
@@ -350,9 +349,17 @@ class StreamDecoder:
             if not isinstance(parts, list):
                 raise GeminiStreamError("gemini: candidate parts must be an array")
             for j, item in enumerate(parts):
+                if not isinstance(item, dict):
+                    raise GeminiStreamError(
+                        f"gemini: candidates[0].content.parts[{j}] must be an object"
+                    )
+                if len(item) == 1 and "text" in item and type(item["text"]) is str:
+                    self._text_part(item["text"], events)
+                    continue
+                path = f"candidates[0].content.parts[{j}]"
                 self._part(
-                    _object(item, f"candidates[0].content.parts[{j}]"),
-                    f"candidates[0].content.parts[{j}]",
+                    item,
+                    path,
                     events,
                     document,
                     ("candidates", 0, "content", "parts", j),
@@ -579,6 +586,26 @@ class StreamDecoder:
                 )
             )
             events.extend(self._close_open())
+
+    def _text_part(self, text: str, events: list[Event]) -> None:
+        if text == "":
+            return
+        if self._open_kind == "thinking":
+            events.append(ContentBlockStop(index=self._open_index))
+            self._open_kind = ""
+        if self._open_kind != "text":
+            events.append(
+                ContentBlockStart(index=self._next_index, block=TextBlock(text=""))
+            )
+            self._open_kind = "text"
+            self._open_index = self._next_index
+            self._next_index += 1
+            self._text_block_seen = True
+        events.append(
+            ContentBlockDelta(index=self._open_index, delta=TextDelta(text=text))
+        )
+        if self._citations:
+            self._stream_text.append(text)
 
     def _close_open(self) -> list[Event]:
         if self._open_kind == "":
