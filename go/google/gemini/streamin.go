@@ -31,7 +31,7 @@ type StreamDecoder struct {
 	usage         ir.Usage
 	losses        []ir.Loss
 	lossSeen      map[string]bool
-	// setAdds journals each member added to the sets above, oldest first.
+	// setAdds 只保存当前 chunk 新增的成员，提交和回滚都要释放引用。
 	setAdds         []stringSetAdd
 	pendingMetadata []pendingCitationMetadata
 	textBlockSeen   bool
@@ -57,6 +57,8 @@ func NewStreamDecoder(opts ...Option) *StreamDecoder {
 func (d *StreamDecoder) Feed(chunk *Response) ([]ir.Event, error) {
 	events, err := d.feed(chunk)
 	if err == nil {
+		clear(d.setAdds)
+		d.setAdds = d.setAdds[:0]
 		d.signatures.Observe(events)
 	}
 	return events, err
@@ -102,7 +104,8 @@ type geminiSnapshot struct {
 	nextIndex, openIndex int
 	openKind             string
 	sawDelta             bool
-	bufferedCalls        []bufferedCall
+	// 非终态只追加调用；仅成功的终态在独立副本上回放并清空缓存。
+	bufferedCallsLen int
 	// The decoder's sets only ever gain members, so the snapshot does not
 	// copy them: it records how much of the decoder's journal of additions
 	// already existed, and restore undoes the additions after that point.
@@ -115,14 +118,12 @@ type geminiSnapshot struct {
 }
 
 func (d *StreamDecoder) snapshot() geminiSnapshot {
-	buffered := make([]bufferedCall, len(d.bufferedCalls))
-	copy(buffered, d.bufferedCalls)
 	return geminiSnapshot{
 		id: d.id, model: d.model,
 		started: d.started, done: d.done,
 		nextIndex: d.nextIndex, openIndex: d.openIndex,
 		openKind: d.openKind, sawDelta: d.sawDelta,
-		bufferedCalls:      buffered,
+		bufferedCallsLen:   len(d.bufferedCalls),
 		setAddsLen:         len(d.setAdds),
 		usage:              d.usage,
 		lossesLen:          len(d.losses),
@@ -145,16 +146,17 @@ func (d *StreamDecoder) restore(s geminiSnapshot) {
 	d.started, d.done = s.started, s.done
 	d.nextIndex, d.openIndex = s.nextIndex, s.openIndex
 	d.openKind, d.sawDelta = s.openKind, s.sawDelta
-	d.bufferedCalls = s.bufferedCalls
+	clear(d.bufferedCalls[s.bufferedCallsLen:])
+	d.bufferedCalls = d.bufferedCalls[:s.bufferedCallsLen]
 	for _, add := range d.setAdds[s.setAddsLen:] {
 		delete(d.setFor(add.set), add.key)
 	}
-	for i := s.setAddsLen; i < len(d.setAdds); i++ {
-		d.setAdds[i] = stringSetAdd{}
-	}
+	clear(d.setAdds[s.setAddsLen:])
 	d.setAdds = d.setAdds[:s.setAddsLen]
 	d.usage = s.usage
+	clear(d.losses[s.lossesLen:])
 	d.losses = d.losses[:s.lossesLen]
+	clear(d.pendingMetadata[s.pendingMetadataLen:])
 	d.pendingMetadata = d.pendingMetadata[:s.pendingMetadataLen]
 	d.textBlockSeen = s.textBlockSeen
 	d.streamText = d.streamText[:s.streamTextLen]
@@ -185,9 +187,7 @@ func (d *StreamDecoder) feed(chunk *Response) ([]ir.Event, error) {
 		usage = &decoded
 		usageLosses = losses
 	}
-	// The first chunk and a terminal chunk are transactional; a rejected
-	// non-terminal chunk after the first requires the caller to discard the
-	// stream (spec/20 §2.2).
+	// 首个和终态 chunk 使用独立副本；中间 chunk 仅需记录可回滚的增量（N-S-12）。
 	if !d.started || isTerminalGeminiChunk(chunk) {
 		starting := !d.started
 		next := d.transactionCopy()
@@ -227,24 +227,15 @@ func isTerminalGeminiChunk(chunk *Response) bool {
 	return chunk.Candidates[0].FinishReason != ""
 }
 
-func cloneBoolMap(in map[string]bool) map[string]bool {
-	out := make(map[string]bool, len(in))
-	for key, value := range in {
-		out[key] = value
-	}
-	return out
-}
-
 func (d *StreamDecoder) transactionCopy() *StreamDecoder {
 	next := *d
 	next.bufferedCalls = append([]bufferedCall(nil), d.bufferedCalls...)
-	next.skippedCalls = cloneBoolMap(d.skippedCalls)
-	next.usedCallIDs = cloneBoolMap(d.usedCallIDs)
+	next.skippedCalls = cloneStringSet(d.skippedCalls)
+	next.usedCallIDs = cloneStringSet(d.usedCallIDs)
 	next.losses = append([]ir.Loss(nil), d.losses...)
-	next.lossSeen = cloneBoolMap(d.lossSeen)
-	// The copy has its own sets, so it must not share the journal that undoes
-	// additions to the original's sets.
-	next.setAdds = append([]stringSetAdd(nil), d.setAdds...)
+	next.lossSeen = cloneStringSet(d.lossSeen)
+	// 副本从已有集合开始新事务，不共享当前事务的日志。
+	next.setAdds = nil
 	next.streamText = append([]byte(nil), d.streamText...)
 	return &next
 }

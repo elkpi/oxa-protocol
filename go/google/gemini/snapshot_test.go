@@ -2,10 +2,87 @@ package gemini
 
 import (
 	"reflect"
+	"strconv"
 	"testing"
 
 	"github.com/elkpi/oxa-protocol/go/v4/ir"
 )
+
+// 成功提交只保留去重集合，不应再为已提交的 key 保存撤销记录。
+func TestStreamJournalEndsWithChunk(t *testing.T) {
+	d := NewStreamDecoder()
+	checkJournal := func() {
+		t.Helper()
+		if len(d.setAdds) != 0 {
+			t.Errorf("retained %d journal entries across Feed calls", len(d.setAdds))
+		}
+		for _, entry := range d.setAdds[:cap(d.setAdds)] {
+			if entry.key != "" {
+				t.Errorf("journal still references %q", entry.key)
+				break
+			}
+		}
+	}
+	feedChunk(t, d, `{"candidates":[{"content":{"parts":[{"functionCall":{"id":"a","name":"f"}}]}}]}`)
+	checkJournal()
+	feedChunk(t, d, `{"candidates":[{"content":{"parts":[{"text":"x","vendor":1}]}}]}`)
+	checkJournal()
+	before := d.Losses()
+	if len(before) != 1 || before[0].Field != "vendor" {
+		t.Fatalf("first losses = %+v", before)
+	}
+	// 先追加一个完整调用、一个不支持的调用和一个新 loss，然后用已提交的 ID 触发回滚。
+	bad := `{"candidates":[{"content":{"parts":[{"functionCall":{"id":"b","name":"g"}},{"functionCall":{"id":"c","name":"h","partialArgs":[]}},{"text":"ignored","other":1},{"functionCall":{"id":"a","name":"f"}}]}}]}`
+	if events, err := d.FeedJSON([]byte(bad)); err == nil || len(events) != 0 || !reflect.DeepEqual(d.Losses(), before) {
+		t.Fatalf("failed chunk: err=%v events=%v losses=%v", err, events, d.Losses())
+	}
+	checkJournal()
+	// 重试时 b、c 均应可用，旧 vendor 不重复报损，新 other 不能被吞掉。
+	events := feedChunk(t, d, `{"candidates":[{"content":{"parts":[{"functionCall":{"id":"b","name":"g"}},{"functionCall":{"id":"c","name":"h"}},{"text":"y","vendor":1,"other":1}]},"finishReason":"STOP"}]}`)
+	checkJournal()
+	if got := d.Losses(); len(got) != 2 || got[1].Field != "other" {
+		t.Fatalf("retried losses = %+v", got)
+	}
+	var ids []string
+	for _, ev := range events {
+		if start, ok := ev.(ir.ContentBlockStart); ok {
+			if tool, ok := start.Block.(ir.ToolUseBlock); ok {
+				ids = append(ids, tool.ID)
+			}
+		}
+	}
+	if !reflect.DeepEqual(ids, []string{"a", "b", "c"}) {
+		t.Fatalf("replayed calls = %v", ids)
+	}
+}
+
+func BenchmarkStreamBufferedCalls(b *testing.B) {
+	for _, count := range []int{16, 256} {
+		b.Run(strconv.Itoa(count), func(b *testing.B) {
+			chunks := make([]Response, count)
+			for i := range chunks {
+				call := &FunctionCall{ID: strconv.Itoa(i), Name: "f"}
+				content := &Content{Parts: []Part{{FunctionCall: call}}}
+				chunks[i].Candidates = []Candidate{{Content: content}}
+			}
+			stop := &Response{Candidates: []Candidate{{FinishReason: "STOP"}}}
+			b.ReportAllocs()
+			b.ResetTimer()
+			for i := 0; i < b.N; i++ {
+				d := NewStreamDecoder()
+				for j := range chunks {
+					if _, err := d.Feed(&chunks[j]); err != nil {
+						b.Fatal(err)
+					}
+				}
+				events, err := d.Feed(stop)
+				if err != nil || len(events) != 3*count+2 || len(d.Losses()) != 0 {
+					b.Fatalf("terminal events=%d losses=%v err=%v", len(events), d.Losses(), err)
+				}
+			}
+		})
+	}
+}
 
 // TestGeminiStreamSnapshotRestoreRollsBackSetMembership pins the rollback
 // contract of snapshot/restore (spec/20 §2.6): a failed chunk commits nothing,
