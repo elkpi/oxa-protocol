@@ -3,8 +3,6 @@ import { setJsonValueMeta } from "./meta.js";
 import type { JsonNumber, JsonObject, JsonValue } from "./types.js";
 import { jsonText, withArraySourceText, withSourceObject } from "./value.js";
 
-const numberPattern = /-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?/y;
-
 const QUOTE = 0x22;
 const BACKSLASH = 0x5c;
 const LEFT_BRACE = 0x7b;
@@ -278,12 +276,58 @@ class Parser {
   }
 
   private parseNumber(): JsonNumber {
-    numberPattern.lastIndex = this.#position;
-    const match = numberPattern.exec(this.source);
-    if (match?.[0] === undefined) this.fail("invalid number");
-    const token = match[0];
-    this.#position += token.length;
-    return { kind: "number", token, isInteger: !/[.eE]/.test(token) };
+    const source = this.source;
+    const start = this.#position;
+    let pos = start;
+    let isInteger = true;
+    if (source.charCodeAt(pos) === 0x2d) pos += 1;
+    const first = source.charCodeAt(pos);
+    if (first === 0x30) {
+      pos += 1;
+    } else if (first >= 0x31 && first <= 0x39) {
+      pos += 1;
+      while (pos < source.length) {
+        const code = source.charCodeAt(pos);
+        if (code < 0x30 || code > 0x39) break;
+        pos += 1;
+      }
+    } else {
+      this.fail("invalid number");
+    }
+    if (source.charCodeAt(pos) === 0x2e) {
+      const next = source.charCodeAt(pos + 1);
+      if (next >= 0x30 && next <= 0x39) {
+        isInteger = false;
+        pos += 2;
+        while (pos < source.length) {
+          const code = source.charCodeAt(pos);
+          if (code < 0x30 || code > 0x39) break;
+          pos += 1;
+        }
+      }
+    }
+    const expCode = source.charCodeAt(pos);
+    if (expCode === 0x65 || expCode === 0x45) {
+      let expPos = pos + 1;
+      const sign = source.charCodeAt(expPos);
+      if (sign === 0x2b || sign === 0x2d) expPos += 1;
+      const digit = source.charCodeAt(expPos);
+      if (digit >= 0x30 && digit <= 0x39) {
+        isInteger = false;
+        pos = expPos + 1;
+        while (pos < source.length) {
+          const code = source.charCodeAt(pos);
+          if (code < 0x30 || code > 0x39) break;
+          pos += 1;
+        }
+      }
+    }
+    this.#position = pos;
+    return {
+      kind: "number",
+      token: source.slice(start, pos),
+      isInteger,
+    };
   }
 
   private peek(): string | undefined {
