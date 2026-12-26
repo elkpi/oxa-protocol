@@ -57,10 +57,13 @@ fn walk(
     path: &str,
     base: usize,
     audit: &mut Audit,
+    collect_positions: bool,
 ) -> Result<(), Error> {
-    audit
-        .positions
-        .insert(path.to_owned(), raw.get().as_ptr() as usize - base);
+    if collect_positions {
+        audit
+            .positions
+            .insert(path.to_owned(), raw.get().as_ptr() as usize - base);
+    }
     if name.is_empty() {
         return Ok(());
     }
@@ -69,7 +72,14 @@ fn walk(
             let items: Vec<&RawValue> =
                 serde_json::from_str(raw.get()).map_err(|error| Error::new(error.to_string()))?;
             for (index, item) in items.iter().enumerate() {
-                walk(item, item_kind, &format!("{path}[{index}]"), base, audit)?;
+                walk(
+                    item,
+                    item_kind,
+                    &format!("{path}[{index}]"),
+                    base,
+                    audit,
+                    collect_positions,
+                )?;
             }
         }
         return Ok(());
@@ -93,10 +103,12 @@ fn walk(
         && tool_type != "function"
         && tool_type != "custom"
     {
-        for (key, value) in &object.0 {
-            let field_path = join(path, key);
-            let position = value.get().as_ptr() as usize - base;
-            audit.positions.insert(field_path, position);
+        if collect_positions {
+            for (key, value) in &object.0 {
+                let field_path = join(path, key);
+                let position = value.get().as_ptr() as usize - base;
+                audit.positions.insert(field_path, position);
+            }
         }
         return Ok(());
     }
@@ -105,10 +117,16 @@ fn walk(
     };
     for (key, value) in &object.0 {
         let field_path = join(path, key);
-        let position = value.get().as_ptr() as usize - base;
-        audit.positions.insert(field_path.clone(), position);
+        let position = if collect_positions {
+            value.get().as_ptr() as usize - base
+        } else {
+            0
+        };
+        if collect_positions {
+            audit.positions.insert(field_path.clone(), position);
+        }
         if let Some((_, child)) = fields.iter().find(|(field, _)| *field == key) {
-            walk(value, child, &field_path, base, audit)?;
+            walk(value, child, &field_path, base, audit, collect_positions)?;
         } else {
             audit.losses.push((
                 Loss {
@@ -258,8 +276,17 @@ pub(crate) fn clean_json(raw: &RawValue, name: &str) -> Result<String, Error> {
 pub(crate) fn audit_losses(raw: &str, name: &str, losses: Vec<Loss>) -> Result<Vec<Loss>, Error> {
     let root: &RawValue =
         serde_json::from_str(raw).map_err(|error| Error::new(error.to_string()))?;
+    let base = root.get().as_ptr() as usize;
+    // The structural walk detects unknown-field losses; the position map is only
+    // needed when a loss must be located. Skip building it when the request has
+    // no decode losses and the cheap detection pass finds none (the common case).
     let mut audit = Audit::default();
-    walk(root, name, "", root.get().as_ptr() as usize, &mut audit)?;
+    walk(root, name, "", base, &mut audit, false)?;
+    if losses.is_empty() && audit.losses.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut audit = Audit::default();
+    walk(root, name, "", base, &mut audit, true)?;
     let existing: BTreeSet<_> = losses
         .iter()
         .map(|loss| {
