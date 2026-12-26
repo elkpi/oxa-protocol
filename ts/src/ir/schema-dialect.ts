@@ -1058,10 +1058,12 @@ function assertContainerDepth(value: JsonValue, depth: number): void {
       "invalid-input",
       `ir: schema nesting exceeds ${SCHEMA_MAX_DEPTH} levels`,
     );
-  const children = Array.isArray(value)
-    ? value
-    : sourceKeysOf(value).map((name) => value[name]!);
-  for (const child of children) assertContainerDepth(child, depth + 1);
+  if (Array.isArray(value)) {
+    for (const child of value) assertContainerDepth(child, depth + 1);
+    return;
+  }
+  for (const name of sourceKeysOf(value))
+    assertContainerDepth(value[name]!, depth + 1);
 }
 
 /** Plans one site for a target with the host check of N-SC-18 off. */
@@ -1544,11 +1546,7 @@ function refGraph(root: JsonObject): {
     const node: RefNode = { edges: [] };
     nodes.set(object, node);
     order.push(object);
-    const required = new Set<string>();
-    const reqList = object["required"];
-    if (Array.isArray(reqList))
-      for (const item of reqList)
-        if (typeof item === "string") required.add(item);
+    let required: Set<string> | undefined;
     for (const keyword of sourceKeysOf(object)) {
       const value = object[keyword]!;
       if (keyword === "$ref") {
@@ -1563,7 +1561,14 @@ function refGraph(root: JsonObject): {
             });
         }
       } else if (keyword === "properties") {
-        if (isObject(value))
+        if (isObject(value)) {
+          if (required === undefined) {
+            required = new Set<string>();
+            const reqList = object["required"];
+            if (Array.isArray(reqList))
+              for (const item of reqList)
+                if (typeof item === "string") required.add(item);
+          }
           for (const name of sourceKeysOf(value)) {
             const child = value[name]!;
             if (isObject(child)) {
@@ -1576,6 +1581,7 @@ function refGraph(root: JsonObject): {
               visit(child);
             }
           }
+        }
       } else if (
         keyword === "$defs" ||
         keyword === "definitions" ||
@@ -1785,12 +1791,68 @@ function cycleMembers(
   return members;
 }
 
+const GROUP_SCHEMA_KEYWORDS = new Set([
+  "$defs",
+  "definitions",
+  "patternProperties",
+  "dependentSchemas",
+]);
+const SINGLE_SCHEMA_KEYWORDS = new Set([
+  "items",
+  "contains",
+  "propertyNames",
+  "unevaluatedItems",
+  "unevaluatedProperties",
+  "not",
+  "if",
+  "then",
+  "else",
+  "contentSchema",
+  "additionalProperties",
+]);
+const ARRAY_SCHEMA_KEYWORDS = new Set([
+  "prefixItems",
+  "anyOf",
+  "allOf",
+  "oneOf",
+]);
+
+/** Structural child edges form a tree after the container depth check, so a
+ * cycle can only involve a $ref; skip building the graph when none exists. */
+function hasRefKeyword(root: JsonObject): boolean {
+  const seen = new Set<JsonObject>();
+  const stack: JsonObject[] = [root];
+  while (stack.length > 0) {
+    const object = stack.pop()!;
+    if (seen.has(object)) continue;
+    seen.add(object);
+    for (const keyword of sourceKeysOf(object)) {
+      if (keyword === "$ref") return true;
+      const value = object[keyword]!;
+      if (keyword === "properties" || GROUP_SCHEMA_KEYWORDS.has(keyword)) {
+        if (isObject(value))
+          for (const name of sourceKeysOf(value)) {
+            const child = value[name]!;
+            if (isObject(child)) stack.push(child);
+          }
+      } else if (SINGLE_SCHEMA_KEYWORDS.has(keyword)) {
+        if (isObject(value)) stack.push(value);
+      } else if (ARRAY_SCHEMA_KEYWORDS.has(keyword)) {
+        if (Array.isArray(value))
+          for (const item of value) if (isObject(item)) stack.push(item);
+      }
+    }
+  }
+  return false;
+}
+
 /** Returns the subschemas on a cycle of the graph: Table GJ passes
  * requiredOnly true, Table A passes false (N-SC-21). */
 function cycleNodeSet(
   root: JsonObject,
   requiredOnly: boolean,
 ): ReadonlySet<JsonObject> {
+  if (!hasRefKeyword(root)) return new Set();
   const { nodes, order } = refGraph(root);
   const keep = requiredOnly
     ? (edge: RefEdge) => edge.ref || !edge.property || edge.required
