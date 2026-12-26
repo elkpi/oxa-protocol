@@ -72,7 +72,7 @@ func TestJSONStringValueBoundaryPositions(t *testing.T) {
 // json.Unmarshal 能解码的字符串，这里必须给出同一个值；其余一律拒绝。
 func FuzzJSONStringValue(f *testing.F) {
 	for _, seed := range []string{
-		`""`, `"abc"`, "\"a\nb\"", `"é"`, `"\u00e9"`, `"\ud83d\ude00"`, `"\ud800"`, `"\/"`, `"\u0000"`,
+		`null`, `""`, `"abc"`, "\"a\nb\"", `"é"`, `"\u00e9"`, `"\ud83d\ude00"`, `"\ud800"`, `"\/"`, `"\u0000"`,
 		"\"\xff\"", "\"a\xe2\x82\"", "\"a\x01b\"", `"\u12"`, `"a\"`, `"\ud83d\ud83d\ude00"`,
 	} {
 		f.Add([]byte(seed))
@@ -81,20 +81,18 @@ func FuzzJSONStringValue(f *testing.F) {
 		if len(token) > 0 && (isJSONSpace(token[0]) || isJSONSpace(token[len(token)-1])) {
 			return // 调用方只传入首尾恰好是引号的词法单元。
 		}
-		var want string
+		// 用指针区分 null 和空字符串；只有后者是字符串词法单元。
+		var want *string
 		err := json.Unmarshal(token, &want)
 		got, ok := ir.JSONStringValue(token)
-		if err != nil {
+		if err != nil || want == nil {
 			if ok {
-				t.Fatalf("accepted %q that encoding/json rejects: %v", token, err)
+				t.Fatalf("accepted non-string token %q: %v", token, err)
 			}
 			return
 		}
-		if !ok || got != want {
-			t.Fatalf("JSONStringValue(%q) = (%q, %v), want %q", token, got, ok, want)
-		}
-		if strings.ContainsRune(want, 0xFFFD) != strings.ContainsRune(got, 0xFFFD) {
-			t.Fatalf("replacement characters differ for %q", token)
+		if !ok || got != *want {
+			t.Fatalf("JSONStringValue(%q) = (%q, %v), want %q", token, got, ok, *want)
 		}
 	})
 }
