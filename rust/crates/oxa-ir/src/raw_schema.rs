@@ -10,7 +10,7 @@ use crate::{Error, Request, ResponseFormat, from_json, to_json};
 pub fn reject_duplicate_keys(raw: &str) -> Result<(), String> {
     let bytes = raw.as_bytes();
     let mut index = 0;
-    let mut objects: Vec<HashSet<String>> = Vec::new();
+    let mut objects: Vec<HashSet<std::borrow::Cow<'_, str>>> = Vec::new();
     while index < bytes.len() {
         match bytes[index] {
             b'{' => {
@@ -43,11 +43,22 @@ pub fn reject_duplicate_keys(raw: &str) -> Result<(), String> {
                     && let Some(keys) = objects.last_mut()
                 {
                     let token = &raw[start..index];
-                    let key =
-                        serde_json::from_str::<String>(token).unwrap_or_else(|_| token.to_owned());
-                    if !keys.insert(key.clone()) {
+                    // Borrow the key text straight from the source unless it
+                    // contains an escape, which must be decoded first. This
+                    // avoids a `serde_json::from_str` parse and an extra clone
+                    // per member name on every decode and stream chunk.
+                    let key = if token.as_bytes().contains(&b'\\') {
+                        std::borrow::Cow::Owned(
+                            serde_json::from_str::<String>(token)
+                                .unwrap_or_else(|_| raw[start + 1..index - 1].to_owned()),
+                        )
+                    } else {
+                        std::borrow::Cow::Borrowed(&raw[start + 1..index - 1])
+                    };
+                    if keys.contains(key.as_ref()) {
                         return Err(format!("duplicate object key: {key}"));
                     }
+                    keys.insert(key);
                 }
             }
             _ => index += 1,
@@ -351,5 +362,15 @@ mod reject_duplicate_tests {
             assert!(error.contains("duplicate object key"), "{error}");
         }
         assert!(reject_duplicate_keys(r#"{"arguments":"{\"a\":1}"}"#).is_ok());
+    }
+
+    #[test]
+    fn escaped_member_names_are_decoded_before_comparison() {
+        // "\u0061" decodes to "a", so this repeats the member name even though
+        // the raw tokens differ.
+        let error = reject_duplicate_keys(r#"{"\u0061":1,"a":2}"#).unwrap_err();
+        assert!(error.contains("duplicate object key"), "{error}");
+        // A genuinely distinct escaped name is not a duplicate.
+        assert!(reject_duplicate_keys(r#"{"a":1,"\u0062":2}"#).is_ok());
     }
 }
