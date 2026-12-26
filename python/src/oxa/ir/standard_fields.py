@@ -33,9 +33,15 @@ def optional_enum(value: Any, allowed: tuple[str, ...], path: str) -> str | None
 def validate_block_standard_fields(block: Any, path: str) -> None:
     """Validate standard fields, including blocks nested in tool results."""
     if isinstance(block, (TextBlock, RefusalBlock)):
-        optional_enum(block.phase, ("commentary", "final_answer"), f"{path}.phase")
+        phase = block.phase
+        if phase is not None and phase != "":
+            if not isinstance(phase, str) or phase not in ("commentary", "final_answer"):
+                raise CodecError(f"ir: {path}.phase has unsupported value {phase!r}")
     elif isinstance(block, ThinkingBlock):
-        optional_enum(block.kind, ("summary", "reasoning_text"), f"{path}.kind")
+        kind = block.kind
+        if kind is not None and kind != "":
+            if not isinstance(kind, str) or kind not in ("summary", "reasoning_text"):
+                raise CodecError(f"ir: {path}.kind has unsupported value {kind!r}")
     elif isinstance(block, ToolResultBlock):
         for index, child in enumerate(block.content):
             validate_block_standard_fields(child, f"{path}.content[{index}]")
