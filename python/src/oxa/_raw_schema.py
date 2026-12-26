@@ -13,14 +13,24 @@ def _same_value(left: Any, right: Any) -> bool:
         left = dict(left)
     if isinstance(right, RawJSONObject):
         right = dict(right)
-    if isinstance(left, dict) != isinstance(right, dict):
-        return False
-    if isinstance(left, list) != isinstance(right, list):
-        return False
     if isinstance(left, dict):
-        return left.keys() == right.keys() and all(_same_value(left[key], right[key]) for key in left)
+        if not isinstance(right, dict):
+            return False
+        if left.keys() != right.keys():
+            return False
+        for key in left:
+            if not _same_value(left[key], right[key]):
+                return False
+        return True
     if isinstance(left, list):
-        return len(left) == len(right) and all(_same_value(a, b) for a, b in zip(left, right))
+        if not isinstance(right, list):
+            return False
+        if len(left) != len(right):
+            return False
+        for a, b in zip(left, right):
+            if not _same_value(a, b):
+                return False
+        return True
     if type(left) is not type(right):
         return False
     return left == right

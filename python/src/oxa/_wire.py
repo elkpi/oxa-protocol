@@ -215,6 +215,20 @@ class RawJSONObject(dict):
         self.raw = raw.strip()
         self.default_mode = default_mode
 
+    @classmethod
+    def _from_parsed(
+        cls,
+        raw: str,
+        value: dict[str, Any],
+        default_mode: CarrierMode = "verbatim",
+    ) -> "RawJSONObject":
+        _check_carrier_mode(default_mode)
+        obj = cls.__new__(cls)
+        dict.__init__(obj, value)
+        obj.raw = raw.strip()
+        obj.default_mode = default_mode
+        return obj
+
 
 def dump_json(value: Any, *, verbatim: bool = False) -> str:
     """Serialize JSON, emitting raw-JSON carrier objects per their mode.
@@ -283,11 +297,24 @@ def compact_json(raw: str) -> str:
     return "".join(out)
 
 
-def raw_field(raw: str | RawDocument, path: str) -> str | None:
+def raw_field(raw: str | RawDocument, path: str | tuple[str | int, ...]) -> str | None:
     if not raw:
         return None
     document = raw if isinstance(raw, RawDocument) else RawDocument(raw)
     return document.field(path)
+
+
+_MISSING = object()
+
+
+def _value_at(data: Any, path: tuple[str | int, ...]) -> Any:
+    node = data
+    for part in path:
+        try:
+            node = node[part]
+        except (KeyError, IndexError, TypeError):
+            return _MISSING
+    return node
 
 
 def bind_raw_object(
@@ -317,11 +344,14 @@ def bind_raw_object(
     source = document.field(parts)
     if source is None:
         return value
+    if _value_at(document.data, parts) is value:
+        return RawJSONObject._from_parsed(source, value, default_mode=default_mode)
     from oxa._raw_schema import _same_value
 
-    if not _same_value(json.loads(source, parse_constant=_reject_constant), value):
+    parsed = json.loads(source, parse_constant=_reject_constant)
+    if not isinstance(parsed, dict) or not _same_value(parsed, value):
         raise ValueError(f"{label} source no longer matches its value")
-    return RawJSONObject(source, label, default_mode=default_mode)
+    return RawJSONObject._from_parsed(source, parsed, default_mode=default_mode)
 
 
 def part_source_path(path: str) -> str | None:
