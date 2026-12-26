@@ -5,6 +5,12 @@ implementations. The spec follows [Semantic Versioning](https://semver.org/);
 precedence between spec, vectors, and schemas is defined in
 [README.md](README.md#source-of-truth-precedence).
 
+## 4.4.1 - 2026-12-26
+
+- Cross-language performance optimizations only. No normative protocol rule,
+  IR shape (`0.3.0`), wire format, loss behavior, or shared golden vector
+  changes; the suite remains 1132 vectors.
+
 ## 4.4.0 - 2026-12-25
 
 - Chat Completions gains an explicit response encode entry consuming the
