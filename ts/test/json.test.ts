@@ -45,6 +45,15 @@ test("rejects forged invalid numeric tokens during serialization", () => {
   );
 });
 
+test("keeps __proto__ as an own parsed property", () => {
+  const value = parseJson('{"__proto__":{"x":1},"a":2}') as JsonObject;
+
+  assert.equal(Object.prototype.hasOwnProperty.call(value, "__proto__"), true);
+  assert.equal(stringifyJson(value), '{"__proto__":{"x":1},"a":2}');
+  assert.equal(Object.getPrototypeOf(value), Object.prototype);
+  assert.equal(expectNumber(value.a).token, "2");
+});
+
 test("constructs JSON values only through explicit canonicalization helpers", () => {
   assert.equal(stringifyJson(integer(9007199254740993n)), "9007199254740993");
   assert.equal(

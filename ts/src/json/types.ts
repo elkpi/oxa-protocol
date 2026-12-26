@@ -36,23 +36,21 @@ export type JsonInput =
   | JsonInputArray
   | JsonInputObject;
 
-const sourceObjects = new WeakSet<object>();
-
-export function markSourceObject(value: object): void {
-  sourceObjects.add(value);
-}
+import { jsonValueMeta } from "./meta.js";
 
 export function isJsonNumber(value: unknown): value is JsonNumber {
-  return (
-    typeof value === "object" &&
-    value !== null &&
-    !Array.isArray(value) &&
-    !sourceObjects.has(value) &&
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    return false;
+  }
+  if (
     "kind" in value &&
     (value as { readonly kind?: unknown }).kind === "number" &&
     typeof (value as { readonly token?: unknown }).token === "string" &&
     typeof (value as { readonly isInteger?: unknown }).isInteger === "boolean"
-  );
+  ) {
+    return jsonValueMeta(value)?.source !== true;
+  }
+  return false;
 }
 
 export function isJsonArray(value: unknown): value is JsonArray {

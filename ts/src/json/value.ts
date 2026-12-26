@@ -1,7 +1,11 @@
 import { OxaError } from "../error.js";
 import {
+  ensureJsonValueMeta,
+  jsonValueMeta,
+  setJsonValueMeta,
+} from "./meta.js";
+import {
   isJsonNumber,
-  markSourceObject,
   type JsonInput,
   type JsonNumber,
   type JsonObject,
@@ -9,25 +13,22 @@ import {
   type JsonValue,
 } from "./types.js";
 
-const sourceTexts = new WeakMap<object, JsonText>();
-const sourceKeys = new WeakMap<object, readonly string[]>();
-
 export function sourceKeysOf(value: object): readonly string[] {
-  return sourceKeys.get(value) ?? Object.keys(value);
+  return jsonValueMeta(value)?.keys ?? Object.keys(value);
 }
 
 export function withSourceKeys(
   value: JsonObject,
   keys: readonly string[],
 ): JsonObject {
-  sourceKeys.set(value, keys);
+  ensureJsonValueMeta(value).keys = keys;
   return value;
 }
 
 /** Returns the exact source token registered for a lossless JSON object. */
 export function sourceTextOf(value: JsonValue): JsonText | undefined {
   return typeof value === "object" && value !== null
-    ? sourceTexts.get(value)
+    ? jsonValueMeta(value)?.text
     : undefined;
 }
 
@@ -36,8 +37,9 @@ export function withSourceText(
   value: JsonObject,
   source: JsonText,
 ): JsonObject {
-  sourceTexts.set(value, source);
-  markSourceObject(value);
+  const meta = ensureJsonValueMeta(value);
+  meta.text = source;
+  meta.source = true;
   return value;
 }
 
@@ -46,7 +48,22 @@ export function withArraySourceText<T extends readonly JsonValue[]>(
   value: T,
   source: JsonText,
 ): T {
-  sourceTexts.set(value, source);
+  ensureJsonValueMeta(value).text = source;
+  return value;
+}
+
+/** Registers parsed object source text and optional source key order at once. */
+export function withSourceObject(
+  value: JsonObject,
+  source: JsonText,
+  keys?: readonly string[],
+): JsonObject {
+  setJsonValueMeta(
+    value,
+    keys === undefined
+      ? { text: source, source: true }
+      : { text: source, keys, source: true },
+  );
   return value;
 }
 

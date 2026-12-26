@@ -1592,3 +1592,18 @@ test("keeps container order for mixed direct and nested tools", () => {
     },
   ]);
 });
+
+test("keeps source order for unknown array-index keys", () => {
+  const result = decodeRequestJSON(
+    '{"model":"m","input":"hi","2":1,"0":2,"a":3,"1":4}',
+  );
+  assert.deepEqual(
+    result.losses.map((loss) => [loss.path, loss.field]),
+    [
+      ["2", "2"],
+      ["0", "0"],
+      ["a", "a"],
+      ["1", "1"],
+    ],
+  );
+});

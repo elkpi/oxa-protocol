@@ -1,17 +1,34 @@
 import { OxaError } from "../error.js";
 import type { JsonNumber, JsonObject, JsonValue } from "./types.js";
-import {
-  jsonText,
-  withArraySourceText,
-  withSourceKeys,
-  withSourceText,
-} from "./value.js";
+import { jsonText, withArraySourceText, withSourceObject } from "./value.js";
 
 const numberPattern = /-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?/y;
+
+const QUOTE = 0x22;
+const BACKSLASH = 0x5c;
+const LEFT_BRACE = 0x7b;
+const RIGHT_BRACE = 0x7d;
+const LEFT_BRACKET = 0x5b;
+const RIGHT_BRACKET = 0x5d;
+const COLON = 0x3a;
+const COMMA = 0x2c;
 
 /** Parses JSON while retaining every number token exactly as supplied. */
 export function parseJson(source: string): JsonValue {
   return new Parser(source).parse();
+}
+
+/** Object.keys sorts array-index keys first; source order needs the keys. */
+function isArrayIndexKey(key: string): boolean {
+  const length = key.length;
+  if (length === 0 || length > 10) return false;
+  const first = key.charCodeAt(0);
+  if (first < 0x30 || first > 0x39) return false;
+  if (length > 1 && first === 0x30) return false;
+  const value = Number(key);
+  return (
+    Number.isInteger(value) && value <= 4294967294 && String(value) === key
+  );
 }
 
 class Parser {
@@ -30,28 +47,22 @@ class Parser {
   }
 
   private parseValue(): JsonValue {
-    const next = this.peek();
-    if (next === '"') return this.parseString();
-    if (next === "{") {
-      const start = this.#position;
-      const value = this.parseObject();
-      return withSourceText(
-        value,
-        jsonText(this.source.slice(start, this.#position)),
-      );
-    }
-    if (next === "[") {
+    const source = this.source;
+    const code = source.charCodeAt(this.#position);
+    if (code === QUOTE) return this.parseString();
+    if (code === LEFT_BRACE) return this.parseObject();
+    if (code === LEFT_BRACKET) {
       const start = this.#position;
       const value = this.parseArray();
       return withArraySourceText(
         value,
-        jsonText(this.source.slice(start, this.#position)),
+        jsonText(source.slice(start, this.#position)),
       );
     }
-    if (next === "t") return this.parseKeyword("true", true);
-    if (next === "f") return this.parseKeyword("false", false);
-    if (next === "n") return this.parseKeyword("null", null);
-    if (next === "-" || (next !== undefined && next >= "0" && next <= "9")) {
+    if (code === 0x74) return this.parseKeyword("true", true);
+    if (code === 0x66) return this.parseKeyword("false", false);
+    if (code === 0x6e) return this.parseKeyword("null", null);
+    if (code === 0x2d || (code >= 0x30 && code <= 0x39)) {
       return this.parseNumber();
     }
     this.fail("expected a JSON value");
@@ -66,62 +77,117 @@ class Parser {
   }
 
   private parseObject(): JsonObject {
-    this.consume("{");
+    const source = this.source;
+    const start = this.#position;
+    this.#position += 1;
     this.skipWhitespace();
     const object: Record<string, JsonValue> = {};
-    const keys: string[] = [];
-    if (this.tryConsume("}")) return withSourceKeys(object, keys);
+    let keys: string[] | undefined;
+    if (source.charCodeAt(this.#position) === RIGHT_BRACE) {
+      this.#position += 1;
+      return withSourceObject(
+        object,
+        jsonText(source.slice(start, this.#position)),
+      );
+    }
     for (;;) {
-      if (this.peek() !== '"') this.fail("object key must be a string");
+      if (source.charCodeAt(this.#position) !== QUOTE) {
+        this.fail("object key must be a string");
+      }
       const key = this.parseString();
       if (Object.prototype.hasOwnProperty.call(object, key)) {
         this.fail("duplicate object key");
       }
       this.skipWhitespace();
-      this.consume(":");
+      if (source.charCodeAt(this.#position) !== COLON) {
+        this.fail("expected :");
+      }
+      this.#position += 1;
       this.skipWhitespace();
-      Object.defineProperty(object, key, {
-        value: this.parseValue(),
-        enumerable: true,
-        writable: true,
-        configurable: true,
-      });
-      keys.push(key);
+      const value = this.parseValue();
+      if (keys === undefined && isArrayIndexKey(key)) {
+        keys = Object.keys(object);
+      }
+      if (key === "__proto__") {
+        Object.defineProperty(object, key, {
+          value,
+          enumerable: true,
+          writable: true,
+          configurable: true,
+        });
+      } else {
+        object[key] = value;
+      }
+      if (keys !== undefined) keys.push(key);
       this.skipWhitespace();
-      if (this.tryConsume("}")) return withSourceKeys(object, keys);
-      this.consume(",");
+      const next = source.charCodeAt(this.#position);
+      if (next === RIGHT_BRACE) {
+        this.#position += 1;
+        return withSourceObject(
+          object,
+          jsonText(source.slice(start, this.#position)),
+          keys,
+        );
+      }
+      if (next !== COMMA) this.fail("expected ,");
+      this.#position += 1;
       this.skipWhitespace();
     }
   }
 
   private parseArray(): JsonValue[] {
-    this.consume("[");
+    const source = this.source;
+    this.#position += 1;
     this.skipWhitespace();
     const array: JsonValue[] = [];
-    if (this.tryConsume("]")) return array;
+    if (source.charCodeAt(this.#position) === RIGHT_BRACKET) {
+      this.#position += 1;
+      return array;
+    }
     for (;;) {
       array.push(this.parseValue());
       this.skipWhitespace();
-      if (this.tryConsume("]")) return array;
-      this.consume(",");
+      const code = source.charCodeAt(this.#position);
+      if (code === RIGHT_BRACKET) {
+        this.#position += 1;
+        return array;
+      }
+      if (code !== COMMA) this.fail("expected ,");
+      this.#position += 1;
       this.skipWhitespace();
     }
   }
 
   private parseString(): string {
-    this.consume('"');
+    const source = this.source;
+    this.#position += 1;
+    let start = this.#position;
+    let pos = start;
     let output = "";
     for (;;) {
-      const character = this.peek();
-      if (character === undefined) this.fail("unterminated string");
-      this.#position += 1;
-      if (character === '"') return output;
-      if (character === "\\") {
+      if (pos >= source.length) {
+        this.#position = pos;
+        this.fail("unterminated string");
+      }
+      const code = source.charCodeAt(pos);
+      if (code === QUOTE) {
+        const tail = source.slice(start, pos);
+        this.#position = pos + 1;
+        return output === "" ? tail : output + tail;
+      }
+      if (code === BACKSLASH) {
+        output += source.slice(start, pos);
+        this.#position = pos + 1;
         output += this.parseEscape();
+        start = this.#position;
+        pos = start;
         continue;
       }
-      if (character < " ") this.fail("unescaped control character in string");
-      output += character;
+      if (code < 0x20) {
+        this.#position = pos + 1;
+        this.fail("unescaped control character in string");
+      }
+      pos += 1;
     }
   }
 
@@ -153,7 +219,9 @@ class Parser {
 
   private parseUnicodeEscape(): string {
     const hex = this.source.slice(this.#position, this.#position + 4);
-    if (!/^[0-9a-fA-F]{4}$/.test(hex)) this.fail("invalid unicode escape");
+    if (!/^[0-9a-fA-F]{4}$/.test(hex)) {
+      this.fail("invalid unicode escape");
+    }
     this.#position += 4;
     return String.fromCharCode(Number.parseInt(hex, 16));
   }
@@ -168,26 +236,17 @@ class Parser {
   }
 
   private skipWhitespace(): void {
-    while (
-      this.peek() === " " ||
-      this.peek() === "\n" ||
-      this.peek() === "\r" ||
-      this.peek() === "\t"
-    ) {
-      this.#position += 1;
+    const source = this.source;
+    let pos = this.#position;
+    while (pos < source.length) {
+      const code = source.charCodeAt(pos);
+      if (code === 0x20 || code === 0x0a || code === 0x0d || code === 0x09) {
+        pos += 1;
+      } else {
+        break;
+      }
     }
-  }
-
-  private consume(expected: string): void {
-    if (!this.tryConsume(expected)) this.fail(`expected ${expected}`);
-  }
-
-  private tryConsume(expected: string): boolean {
-    if (this.source.startsWith(expected, this.#position)) {
-      this.#position += expected.length;
-      return true;
-    }
-    return false;
+    this.#position = pos;
   }
 
   private peek(): string | undefined {
