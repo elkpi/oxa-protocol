@@ -60,10 +60,13 @@ fn walk(
     audit: &mut Audit,
     dropped: &BTreeSet<String>,
     overrides: &BTreeMap<String, &str>,
+    collect_positions: bool,
 ) -> Result<(), Error> {
-    audit
-        .positions
-        .insert(path.to_owned(), raw.get().as_ptr() as usize - base);
+    if collect_positions {
+        audit
+            .positions
+            .insert(path.to_owned(), raw.get().as_ptr() as usize - base);
+    }
     if name.is_empty() {
         return Ok(());
     }
@@ -83,6 +86,7 @@ fn walk(
                     audit,
                     dropped,
                     overrides,
+                    collect_positions,
                 )?;
             }
         }
@@ -99,10 +103,25 @@ fn walk(
     };
     for (key, value) in &object.0 {
         let field_path = join(path, key);
-        let position = value.get().as_ptr() as usize - base;
-        audit.positions.insert(field_path.clone(), position);
+        let position = if collect_positions {
+            value.get().as_ptr() as usize - base
+        } else {
+            0
+        };
+        if collect_positions {
+            audit.positions.insert(field_path.clone(), position);
+        }
         if let Some((_, child)) = fields.iter().find(|(field, _)| *field == key) {
-            walk(value, child, &field_path, base, audit, dropped, overrides)?;
+            walk(
+                value,
+                child,
+                &field_path,
+                base,
+                audit,
+                dropped,
+                overrides,
+                collect_positions,
+            )?;
         } else {
             let reason =
                 if standard_members(name).is_some_and(|names| names.contains(&key.as_str())) {
@@ -380,15 +399,16 @@ pub(crate) fn audit_losses_with_dropped(
         dropped.insert(path.clone());
         dropped.insert(format!("{path}.extra_content"));
     }
-    walk(
-        root,
-        name,
-        "",
-        root.get().as_ptr() as usize,
-        &mut audit,
-        &dropped,
-        overrides,
-    )?;
+    let base = root.get().as_ptr() as usize;
+    // Detect unknown-field losses without building the path->offset map; build
+    // it only when a loss actually needs a source offset. A clean chunk, the
+    // streaming hot path, has no losses and skips the per-node bookkeeping.
+    walk(root, name, "", base, &mut audit, &dropped, overrides, false)?;
+    if losses.is_empty() && audit.losses.is_empty() {
+        return Ok(losses);
+    }
+    let mut audit = Audit::default();
+    walk(root, name, "", base, &mut audit, &dropped, overrides, true)?;
     let existing: BTreeSet<_> = losses
         .iter()
         .map(|loss| {
