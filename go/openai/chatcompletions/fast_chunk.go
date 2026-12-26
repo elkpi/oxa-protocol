@@ -1,6 +1,7 @@
 package chatcompletions
 
 import (
+	"encoding/json"
 	"fmt"
 
 	"github.com/elkpi/oxa-protocol/go/v4/ir"
@@ -137,6 +138,36 @@ func (c *chatFastCursor) keyValue() (string, bool) {
 	return string(body), true
 }
 
+// duplicateKeyChoiceDelta reports a repeated member name only when the document is valid JSON.
+// A document that is both malformed and repetitive must take the fallback so
+// it reports malformed JSON, matching main's error precedence.
+func (c *chatFastCursor) duplicateKeyChoiceDelta(key string) (ChoiceDelta, bool, error) {
+	if json.Valid(c.raw) {
+		return ChoiceDelta{}, false, fmt.Errorf("duplicate object key %q", key)
+	}
+	return ChoiceDelta{}, false, nil
+}
+
+// duplicateKeyChunk reports a repeated member name only when the document is valid JSON.
+// A document that is both malformed and repetitive must take the fallback so
+// it reports malformed JSON, matching main's error precedence.
+func (c *chatFastCursor) duplicateKeyChunk(key string) (Chunk, bool, error) {
+	if json.Valid(c.raw) {
+		return Chunk{}, false, fmt.Errorf("duplicate object key %q", key)
+	}
+	return Chunk{}, false, nil
+}
+
+// duplicateKeyDeltaPayload reports a repeated member name only when the document is valid JSON.
+// A document that is both malformed and repetitive must take the fallback so
+// it reports malformed JSON, matching main's error precedence.
+func (c *chatFastCursor) duplicateKeyDeltaPayload(key string) (DeltaPayload, bool, error) {
+	if json.Valid(c.raw) {
+		return DeltaPayload{}, false, fmt.Errorf("duplicate object key %q", key)
+	}
+	return DeltaPayload{}, false, nil
+}
+
 func (c *chatFastCursor) decodeEscapedString(end int) (string, bool) {
 	value, ok := ir.JSONStringValue(c.raw[c.pos:end])
 	if !ok {
@@ -212,7 +243,7 @@ func decodeSimpleTextChunkRaw(raw []byte) (Chunk, bool, error) {
 		switch key {
 		case "id":
 			if seen&1 != 0 {
-				return Chunk{}, false, fmt.Errorf("duplicate object key %q", key)
+				return c.duplicateKeyChunk(key)
 			}
 			seen |= 1
 			value, ok := c.stringValue()
@@ -222,7 +253,7 @@ func decodeSimpleTextChunkRaw(raw []byte) (Chunk, bool, error) {
 			chunk.ID = value
 		case "object":
 			if seen&2 != 0 {
-				return Chunk{}, false, fmt.Errorf("duplicate object key %q", key)
+				return c.duplicateKeyChunk(key)
 			}
 			seen |= 2
 			value, ok := c.stringValue()
@@ -232,7 +263,7 @@ func decodeSimpleTextChunkRaw(raw []byte) (Chunk, bool, error) {
 			chunk.Object = value
 		case "created":
 			if seen&4 != 0 {
-				return Chunk{}, false, fmt.Errorf("duplicate object key %q", key)
+				return c.duplicateKeyChunk(key)
 			}
 			seen |= 4
 			value, ok := c.int64Value()
@@ -242,7 +273,7 @@ func decodeSimpleTextChunkRaw(raw []byte) (Chunk, bool, error) {
 			chunk.Created = value
 		case "model":
 			if seen&8 != 0 {
-				return Chunk{}, false, fmt.Errorf("duplicate object key %q", key)
+				return c.duplicateKeyChunk(key)
 			}
 			seen |= 8
 			value, ok := c.stringValue()
@@ -252,7 +283,7 @@ func decodeSimpleTextChunkRaw(raw []byte) (Chunk, bool, error) {
 			chunk.Model = value
 		case "choices":
 			if seen&16 != 0 {
-				return Chunk{}, false, fmt.Errorf("duplicate object key %q", key)
+				return c.duplicateKeyChunk(key)
 			}
 			seen |= 16
 			choice, ok, err := decodeSimpleTextChoiceRaw(&c)
@@ -308,7 +339,7 @@ func decodeSimpleTextChoiceRaw(c *chatFastCursor) (ChoiceDelta, bool, error) {
 		switch key {
 		case "index":
 			if seen&1 != 0 {
-				return ChoiceDelta{}, false, fmt.Errorf("duplicate object key %q", key)
+				return c.duplicateKeyChoiceDelta(key)
 			}
 			seen |= 1
 			value, ok := c.int64Value()
@@ -318,7 +349,7 @@ func decodeSimpleTextChoiceRaw(c *chatFastCursor) (ChoiceDelta, bool, error) {
 			choice.Index = int(value)
 		case "delta":
 			if seen&2 != 0 {
-				return ChoiceDelta{}, false, fmt.Errorf("duplicate object key %q", key)
+				return c.duplicateKeyChoiceDelta(key)
 			}
 			seen |= 2
 			delta, ok, err := decodeSimpleTextDeltaRaw(c)
@@ -331,7 +362,7 @@ func decodeSimpleTextChoiceRaw(c *chatFastCursor) (ChoiceDelta, bool, error) {
 			choice.Delta = delta
 		case "finish_reason":
 			if seen&4 != 0 {
-				return ChoiceDelta{}, false, fmt.Errorf("duplicate object key %q", key)
+				return c.duplicateKeyChoiceDelta(key)
 			}
 			seen |= 4
 			c.pos = skipFastJSONSpace(c.raw, c.pos)
@@ -401,7 +432,7 @@ func decodeSimpleTextDeltaRaw(c *chatFastCursor) (DeltaPayload, bool, error) {
 		switch key {
 		case "role":
 			if seen&1 != 0 {
-				return DeltaPayload{}, false, fmt.Errorf("duplicate object key %q", key)
+				return c.duplicateKeyDeltaPayload(key)
 			}
 			seen |= 1
 			value, ok := c.stringValue()
@@ -411,7 +442,7 @@ func decodeSimpleTextDeltaRaw(c *chatFastCursor) (DeltaPayload, bool, error) {
 			delta.Role = value
 		case "content":
 			if seen&2 != 0 {
-				return DeltaPayload{}, false, fmt.Errorf("duplicate object key %q", key)
+				return c.duplicateKeyDeltaPayload(key)
 			}
 			seen |= 2
 			value, ok := decodeFastNullableString(c)
@@ -421,7 +452,7 @@ func decodeSimpleTextDeltaRaw(c *chatFastCursor) (DeltaPayload, bool, error) {
 			delta.Content = value
 		case "reasoning_content":
 			if seen&4 != 0 {
-				return DeltaPayload{}, false, fmt.Errorf("duplicate object key %q", key)
+				return c.duplicateKeyDeltaPayload(key)
 			}
 			seen |= 4
 			value, ok := decodeFastNullableString(c)
