@@ -133,6 +133,9 @@ export function encodeUsage(
   };
 }
 
+const INT64_MIN = -(1n << 63n);
+const INT64_MAX = (1n << 63n) - 1n;
+
 function validateCandidateInteger(
   value: JsonValue | undefined,
   path: string,
@@ -140,8 +143,11 @@ function validateCandidateInteger(
   if (value === undefined || value === null) return;
   if (!isJsonNumber(value) || !value.isInteger)
     throw new OxaError("type-violation", `gemini: ${path} must be an integer`);
-  const parsed = BigInt(value.token);
-  if (parsed < -(1n << 63n) || parsed > (1n << 63n) - 1n)
+  const token = value.token;
+  const digits = token.length - (token.charCodeAt(0) === 45 ? 1 : 0);
+  if (digits <= 18) return;
+  const parsed = BigInt(token);
+  if (parsed < INT64_MIN || parsed > INT64_MAX)
     throw new OxaError("type-violation", `gemini: ${path} must be an integer`);
 }
 
@@ -149,14 +155,26 @@ function validateCandidateInteger(
  * and streaming chunk decode. */
 export function validateCandidateFieldTypes(candidate: JsonObject): void {
   validateCandidateInteger(candidate.index, "candidates[0].index");
-  for (const field of ["finishMessage", "continuationToken"]) {
-    const value = candidate[field];
-    if (value !== undefined && value !== null && typeof value !== "string")
-      throw new OxaError(
-        "type-violation",
-        `gemini: candidates[0].${field} must be a string`,
-      );
-  }
+  const finishMessage = candidate.finishMessage;
+  if (
+    finishMessage !== undefined &&
+    finishMessage !== null &&
+    typeof finishMessage !== "string"
+  )
+    throw new OxaError(
+      "type-violation",
+      "gemini: candidates[0].finishMessage must be a string",
+    );
+  const continuationToken = candidate.continuationToken;
+  if (
+    continuationToken !== undefined &&
+    continuationToken !== null &&
+    typeof continuationToken !== "string"
+  )
+    throw new OxaError(
+      "type-violation",
+      "gemini: candidates[0].continuationToken must be a string",
+    );
   const avg = candidate.avgLogprobs;
   if (
     avg !== undefined &&

@@ -84,9 +84,9 @@ interface GeminiStreamDecoderSnapshot {
   readonly openIndex: number;
   readonly openKind: "text" | "thinking" | undefined;
   readonly usage: Usage;
-  readonly pendingMetadata: readonly PendingCitationMetadata[];
+  readonly pendingMetadata: readonly PendingCitationMetadata[] | undefined;
   readonly textBlockSeen: boolean;
-  readonly streamText: string;
+  readonly streamTextLength: number;
 }
 
 /** Incrementally decode Gemini chunks into ordered IR events. */
@@ -119,7 +119,7 @@ export class GeminiStreamDecoder {
   #usage: Usage = { input_tokens: 0n, output_tokens: 0n };
   #pendingMetadata: PendingCitationMetadata[] = [];
   #textBlockSeen = false;
-  #streamText = "";
+  #streamTextParts: string[] = [];
   constructor(options: GeminiStreamDecoderOptions = {}) {
     this.#options = options;
     this.#signatures = createSignatureCollector("generate_content", options);
@@ -172,9 +172,12 @@ export class GeminiStreamDecoder {
       openIndex: this.#openIndex,
       openKind: this.#openKind,
       usage: this.#usage,
-      pendingMetadata: [...this.#pendingMetadata],
+      pendingMetadata:
+        this.#pendingMetadata.length === 0
+          ? undefined
+          : [...this.#pendingMetadata],
       textBlockSeen: this.#textBlockSeen,
-      streamText: this.#streamText,
+      streamTextLength: this.#streamTextParts.length,
     };
   }
   #restoreState(state: GeminiStreamDecoderSnapshot): void {
@@ -202,9 +205,10 @@ export class GeminiStreamDecoder {
     this.#openKind = state.openKind;
     this.#usage = state.usage;
     this.#pendingMetadata.length = 0;
-    this.#pendingMetadata.push(...state.pendingMetadata);
+    if (state.pendingMetadata !== undefined)
+      this.#pendingMetadata.push(...state.pendingMetadata);
     this.#textBlockSeen = state.textBlockSeen;
-    this.#streamText = state.streamText;
+    this.#streamTextParts.length = state.streamTextLength;
   }
 
   #feedChunk(chunk: JsonObject): readonly Event[] {
@@ -285,10 +289,22 @@ export class GeminiStreamDecoder {
       const content = object(candidate.content, "candidate.content");
       if (!isJsonArray(content.parts))
         this.#error("candidate parts must be an array");
-      content.parts.forEach((value, index) => {
-        const partPath = `candidates[0].content.parts[${index}]`;
-        const part = object(value, `candidate.parts[${index}]`);
+      const parts = content.parts;
+      for (let index = 0; index < parts.length; index += 1) {
+        if (!(index in parts)) continue;
+        const value = parts[index];
+        if (
+          value === undefined ||
+          value === null ||
+          typeof value !== "object" ||
+          isJsonArray(value) ||
+          isJsonNumber(value)
+        ) {
+          this.#error(`candidate.parts[${index}] must be an object`);
+        }
+        const part = value as JsonObject;
         if (part.functionCall !== undefined) {
+          const partPath = `candidates[0].content.parts[${index}]`;
           const call = object(part.functionCall, "functionCall");
           const key =
             typeof call.id === "string" && call.id !== ""
@@ -302,20 +318,20 @@ export class GeminiStreamDecoder {
             if (!this.#skippedCalls.has(key)) {
               this.#skippedCalls.add(key);
               this.#losses.push({
-                path: `candidates[0].content.parts[${index}]`,
+                path: partPath,
                 field: "functionCall",
                 reason: "unsupported-semantic",
                 detail: "streamed function call arguments are not supported",
               });
             }
-            return;
+            continue;
           }
           const decoded = decodePart(
             part,
             {
               contentIndex: 0,
               partIndex: index,
-              path: `candidates[0].content.parts[${index}]`,
+              path: partPath,
             },
             this.#calls,
             "model",
@@ -333,56 +349,53 @@ export class GeminiStreamDecoder {
           this.#usedCallIds.add(block.id);
           this.#buffered.push(block);
           this.#add(...decoded.losses);
-          return;
+          continue;
         }
         if (
-          [
-            "toolCall",
-            "toolResponse",
-            "executableCode",
-            "codeExecutionResult",
-          ].some((key) => part[key] !== undefined)
+          part.toolCall !== undefined ||
+          part.toolResponse !== undefined ||
+          part.executableCode !== undefined ||
+          part.codeExecutionResult !== undefined
         ) {
           this.#add({
-            path: partPath,
+            path: `candidates[0].content.parts[${index}]`,
             field: "type",
             reason: "unsupported-semantic",
             detail: "Gemini server tool history has no IR equivalent",
           });
-          return;
+          continue;
         }
         if (part.inlineData !== undefined || part.fileData !== undefined) {
           this.#add({
-            path: partPath,
+            path: `candidates[0].content.parts[${index}]`,
             field: "type",
             reason: "unsupported-semantic",
             detail: "Gemini part has no supported IR representation",
           });
-          return;
+          continue;
         }
-        if (part.text === undefined)
-          this.#error(`${partPath} carries no content`);
+        const text = part.text;
+        if (text === undefined)
+          this.#error(
+            `candidates[0].content.parts[${index}] carries no content`,
+          );
         if (
-          typeof part.text !== "string" ||
+          typeof text !== "string" ||
           (part.thoughtSignature !== undefined &&
             part.thoughtSignature !== null &&
             typeof part.thoughtSignature !== "string")
         )
           this.#error("invalid text part");
         const kind = part.thought === true ? "thinking" : "text";
-        if (part.text === "" && !part.thoughtSignature) return;
-        if (
-          part.text === "" &&
-          part.thoughtSignature &&
-          this.#openKind !== kind
-        ) {
+        if (text === "" && !part.thoughtSignature) continue;
+        if (text === "" && part.thoughtSignature && this.#openKind !== kind) {
           this.#add({
             path: `candidates[0].content.parts[${index}]`,
             field: "thoughtSignature",
             reason: "unsupported-semantic",
             detail: "stream part signature has no open block",
           });
-          return;
+          continue;
         }
         if (this.#openKind !== kind) {
           events.push(...this.#close());
@@ -398,17 +411,17 @@ export class GeminiStreamDecoder {
                 : { type: "text", text: "" },
           });
         }
-        if (part.text !== "") {
+        if (text !== "") {
           events.push({
             type: "content_block_delta",
             index: this.#openIndex,
             delta:
               kind === "thinking"
-                ? { type: "thinking_delta", text: part.text }
-                : { type: "text_delta", text: part.text },
+                ? { type: "thinking_delta", text }
+                : { type: "text_delta", text },
           });
           if (kind === "text" && this.#options.citations === true)
-            this.#streamText += part.text;
+            this.#streamTextParts.push(text);
         }
         if (
           typeof part.thoughtSignature === "string" &&
@@ -424,7 +437,7 @@ export class GeminiStreamDecoder {
           });
           events.push(...this.#close());
         }
-      });
+      }
     }
     if (candidate.finishReason !== undefined && candidate.finishReason !== "") {
       if (typeof candidate.finishReason !== "string")
@@ -471,7 +484,11 @@ export class GeminiStreamDecoder {
           this.#nextIndex === 1 &&
           this.#buffered.length === 0
         ) {
-          parts.push({ blockIndex: 0, text: this.#streamText, isText: true });
+          parts.push({
+            blockIndex: 0,
+            text: this.#streamTextParts.join(""),
+            isText: true,
+          });
         }
         const extracted = extractWebCitations(this.#pendingMetadata, parts);
         this.#add(...extracted.losses);
