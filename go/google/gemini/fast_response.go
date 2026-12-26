@@ -22,21 +22,19 @@ func (c *geminiFastCursor) take(ch byte) bool {
 
 func (c *geminiFastCursor) stringValue() (string, bool) {
 	c.pos = geminiJSONSpace(c.raw, c.pos)
-	if c.pos >= len(c.raw) || c.raw[c.pos] != '"' {
+	start := c.pos
+	if start >= len(c.raw) || c.raw[start] != '"' {
 		return "", false
 	}
-	end, ok := geminiJSONStringEnd(c.raw, c.pos)
+	end, plain, ok := ir.JSONStringToken(c.raw, start)
 	if !ok {
 		return "", false
 	}
-	body := c.raw[c.pos+1 : end-1]
-	for _, b := range body {
-		if b < 0x20 || b >= 0x80 || b == '\\' {
-			return c.decodeEscapedString(end)
-		}
+	if !plain {
+		return c.decodeEscapedString(end)
 	}
 	c.pos = end
-	return string(body), true
+	return string(c.raw[start+1 : end-1]), true
 }
 
 // keyValue reads a string token exactly like stringValue and returns the
@@ -50,21 +48,14 @@ func (c *geminiFastCursor) keyValue() (string, bool) {
 	if start >= len(c.raw) || c.raw[start] != '"' {
 		return "", false
 	}
-	end, ok := geminiJSONStringEnd(c.raw, start)
+	end, plain, ok := ir.JSONStringToken(c.raw, start)
 	if !ok {
 		return "", false
-	}
-	body := c.raw[start+1 : end-1]
-	plain := true
-	for _, b := range body {
-		if b < 0x20 || b >= 0x80 || b == '\\' {
-			plain = false
-			break
-		}
 	}
 	if !plain {
 		return c.decodeEscapedString(end)
 	}
+	body := c.raw[start+1 : end-1]
 	c.pos = end
 	if known, ok := knownFastKey(body); ok {
 		return known, true
