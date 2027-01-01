@@ -577,6 +577,15 @@
           "type": "boolean",
           "default": false
         },
+        "status": {
+          "type": "string",
+          "enum": [
+            "running",
+            "completed",
+            "failed"
+          ],
+          "description": "Anthropic async tool-result lifecycle (spec/12 N-AN-24, since 4.5.0). failed implies is_error; the other values imply not is_error."
+        },
         "native": {
           "type": "array",
           "items": {
@@ -733,6 +742,15 @@
         "tool_use_id": {
           "type": "string",
           "minLength": 1
+        },
+        "status": {
+          "type": "string",
+          "enum": [
+            "running",
+            "completed",
+            "failed"
+          ],
+          "description": "Anthropic async tool-result lifecycle (spec/12 N-AN-24, since 4.5.0)."
         },
         "output": {
           "oneOf": [
@@ -1330,6 +1348,15 @@
           "type": "string",
           "minLength": 1
         },
+        "status": {
+          "type": "string",
+          "enum": [
+            "running",
+            "completed",
+            "failed"
+          ],
+          "description": "Anthropic async tool-result lifecycle (spec/12 N-AN-24, since 4.5.0)."
+        },
         "output": {
           "oneOf": [
             {
@@ -1653,6 +1680,15 @@
         "is_error": {
           "type": "boolean",
           "default": false
+        },
+        "status": {
+          "type": "string",
+          "enum": [
+            "running",
+            "completed",
+            "failed"
+          ],
+          "description": "Anthropic async tool-result lifecycle (spec/12 N-AN-24, since 4.5.0). failed implies is_error; the other values imply not is_error."
         }
       },
       "required": [

@@ -122,7 +122,7 @@ A content block. Sealed; discriminated on the JSON `type` property:
 | `EncryptedContentBlock` | `encrypted_content` | Responses reasoning replay ciphertext (since 2.5.2). Opaque; not interchangeable with `redacted_thinking` or `signature` |
 | `ToolReferenceBlock` | `tool_reference` | reference to a declared tool discovered via tool search (since 2.5.3) |
 | `CustomToolUseBlock` | `custom_tool_use` | 任意文本输入的自定义工具调用（2.2，见 spec/13） |
-| `CustomToolResultBlock` | `custom_tool_result` | 自定义工具结果：字符串或受限 text/image/audio 列表（2.2；audio 仅请求侧） |
+| `CustomToolResultBlock` | `custom_tool_result` | 自定义工具结果：字符串或受限 text/image/audio 列表（2.2；audio 仅请求侧）；4.5.0 起可携带 `status`（N-AN-24） |
 | `ApplyPatchToolUseBlock` | `apply_patch_tool_use` | 专用补丁调用：id、调用状态与强类型 Operation（2.3，spec/14） |
 | `ApplyPatchToolResultBlock` | `apply_patch_tool_result` | 专用补丁结果：tool_use_id、结果状态与可选 output（2.3） |
 | `WebSearchCallBlock` | `web_search_call` | Responses 已完成或进行中的 web search 历史项（2.4.13，spec/11 N-R-16） |
@@ -240,6 +240,7 @@ omitted as a whole unit is covered by that unit's loss (spec/02 §4).
 | `ToolUseID` | `tool_use_id` | string | yes, non-empty | MUST match the `id` of the answered `ToolUseBlock` (INV-3) |
 | `Content` | `content` | `[]Block` | yes | MAY be empty (a result with no content) |
 | `IsError` | `is_error` | bool | no, default `false` | marks a failed tool execution |
+| `Status` | `status` | string, enum `"running"` \| `"completed"` \| `"failed"` | no | Anthropic async result lifecycle (N-AN-24, since 4.5.0). `failed` implies `IsError: true`; `running` and `completed` imply `IsError: false`; absent means the wire stated no lifecycle. The wire spelling round-trips: a `failed` block renders `status: "failed"`, an `is_error: true` block without `status` renders `is_error: true` |
 
 #### WebSearchCallBlock
 
@@ -642,6 +643,26 @@ expect them split。
 
 自 2.2 起，INV-3/4 同时包含 CustomToolUseBlock/CustomToolResultBlock；function 与 custom
 可以混合，但 call_id、调用类别及相对顺序必须一一匹配。详见 spec/13 §2。
+
+**INV-3a — Async tool results (N-AN-24, since 4.5.0).** A result block MAY
+carry `status: "running"`, which leaves its call open: the call accepts
+further results until one whose status is not `running` closes it. While a
+call is open, a user message after the answering message MAY carry another
+result for the same `tool_use_id`; a `running` late result is a progress
+update and keeps the call open, any other late result closes it. Within one
+user message a call carries at most one result. Every other second result
+for one call id — a call that is neither pending nor open, or a result for
+a call that already closed — is a structural error, as are orphan results
+today. The `validateToolPairs`-equivalent validation in every implementation
+MUST track open calls while enforcing this rule; calls still open at the end
+of the history are valid. A request carrying any `running` result is a
+structural error on every non-Anthropic target face and produces no
+document; each face's mapping document holds that rule.
+
+Anthropic's own guidance replaces earlier `running` blocks when the
+application merges late output; oxa accepts both the accumulated and the
+replaced history shape and does not police application-side history
+management (N-AN-24).
 
 **INV-5 — Event grammar.** An IR event stream MUST have exactly this
 shape:

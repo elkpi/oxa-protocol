@@ -495,6 +495,7 @@ ENVELOPE fields are exempt; everything else MUST record a loss.
 | `finish_reason` unknown value | unmapped-value | response → IR | maps to IR `other` |
 | `stop_sequence` value | unmapped-value | IR → response | CC `finish_reason: "stop"` does not identify the matched stop sequence |
 | `is_error` on tool result | unmapped-field | IR → request | CC tool messages have no `is_error` field |
+| request carrying `status: "running"` tool result (spec/12 N-AN-24) | structural error | IR → request | async tool results have no CC representation; no document is produced |
 | IR image both data+URL / bad media type / unusable URL | unsupported-semantic | IR → request | see N-CC-3 |
 | IR `ImageBlock`/`ToolResultBlock` in assistant message; non-text blocks in tool result | unsupported-semantic | IR → request | see N-CC-6, N-CC-8 |
 | interleaved tool results and ordinary content in one IR user turn | degraded | IR → request | N-CC-9: tool messages are hoisted ahead of the trailing user content; source order is not preserved |

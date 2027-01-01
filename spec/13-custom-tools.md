@@ -32,6 +32,8 @@ id/name/tool_use_id MUST 非空；input/text 可为空。输入及 delta 为任�
 
 请求侧 output 数组接受 TextBlock/ImageBlock/AudioBlock，可为空；响应侧仍仅接受 TextBlock/ImageBlock。MUST NOT 包含嵌套 tool/thinking。字符串与数组 MUST 保留区别；本类型无 is_error。音频映射见 [19](19-audio-input.md)。
 
+自 4.5.0 起，custom 工具的 `tool_result` 可携带 `status`（`running`/`completed`/`failed`），按 [spec/12](12-mapping-anthropic-messages.md) N-AN-24 与普通结果同规则解码、保留与回写；`failed` 表示失败结果，本类型不因此引入 `is_error`。open 调用语义（spec/01 INV-3a）同样适用。跨面：`running` 为结构错误；`completed` 等价缺省零损失；`failed` 在无错误表示的目标面记一条 `unmapped-field`（field `status`），结果正文仍渲染。
+
 INV-3/4 同时适用于 function/custom 调用及结果：同一 assistant turn 可混合两类调用，下一 user turn 中的结果按 call_id 和类别一一对应并保持相对顺序。孤立、重复或类别错配结果无效。INV-5 中 custom_tool_use 只接受 custom_tool_input_delta；其他块不能接受该 delta。
 
 ## 3. Responses — N-C-3
