@@ -1,0 +1,82 @@
+{
+  "name": "cross.nonstream.anthropic-to-interactions-tail-system-request",
+  "description": "An Anthropic trailing system tool-addition message converts to a trailing Interactions system_input step (N-AN-22, N-IX-23).",
+  "spec_version": "0.3.0",
+  "mode": "nonstream",
+  "conversion": "protocol-to-protocol",
+  "source": {
+    "protocol": "anthropic"
+  },
+  "target": {
+    "protocol": "interactions"
+  },
+  "input": {
+    "model": "claude-sonnet-4-6",
+    "max_tokens": 1024,
+    "messages": [
+      {
+        "role": "user",
+        "content": "Hello"
+      },
+      {
+        "role": "system",
+        "content": [
+          {
+            "type": "tool_addition",
+            "tool": {
+              "type": "tool_definition",
+              "definition": {
+                "name": "calc",
+                "description": "Calculator",
+                "input_schema": {
+                  "type": "object"
+                }
+              }
+            }
+          }
+        ]
+      }
+    ]
+  },
+  "expected_output": {
+    "model": "claude-sonnet-4-6",
+    "generation_config": {
+      "max_output_tokens": 1024
+    },
+    "input": [
+      {
+        "type": "user_input",
+        "content": [
+          {
+            "type": "text",
+            "text": "Hello"
+          }
+        ]
+      },
+      {
+        "type": "system_input",
+        "added_tools": [
+          {
+            "type": "function",
+            "name": "calc",
+            "description": "Calculator",
+            "parameters": {
+              "type": "object"
+            }
+          }
+        ]
+      }
+    ]
+  },
+  "expected_losses": [],
+  "tags": [
+    "cross",
+    "anthropic",
+    "interactions",
+    "request",
+    "system_input",
+    "tool_change_groups",
+    "n-an-22",
+    "n-ix-23"
+  ]
+}

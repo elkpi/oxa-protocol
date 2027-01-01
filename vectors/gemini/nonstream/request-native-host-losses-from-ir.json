@@ -1,0 +1,212 @@
+{
+  "name": "gemini.nonstream.request-native-host-losses-from-ir",
+  "description": "Retained system and message hosts report foreign native annotations without losing their text or tool history (N-GM-21, N-GM-26).",
+  "spec_version": "0.3.0",
+  "mode": "nonstream",
+  "conversion": "from-ir",
+  "source": {
+    "protocol": "gemini"
+  },
+  "target": {
+    "protocol": "gemini"
+  },
+  "input": {
+    "specVersion": "0.3.0",
+    "model": "m",
+    "system": [
+      {
+        "type": "text",
+        "text": "system",
+        "native": [
+          {
+            "source": "anthropic",
+            "kind": "cache_control",
+            "value": "{\"type\":\"ephemeral\"}"
+          }
+        ]
+      }
+    ],
+    "messages": [
+      {
+        "role": "user",
+        "content": [
+          {
+            "type": "text",
+            "text": "hello",
+            "native": [
+              {
+                "source": "anthropic",
+                "kind": "cache_control",
+                "value": "{\"type\":\"ephemeral\"}"
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "role": "assistant",
+        "content": [
+          {
+            "type": "thinking",
+            "thinking": "plan",
+            "native": [
+              {
+                "source": "future",
+                "kind": "reasoning_hint",
+                "value": "{}"
+              }
+            ]
+          },
+          {
+            "type": "tool_use",
+            "id": "call_1",
+            "name": "f",
+            "input": "{}",
+            "signature": "sig",
+            "native": [
+              {
+                "source": "anthropic",
+                "kind": "cache_control",
+                "value": "{\"type\":\"ephemeral\"}"
+              }
+            ]
+          }
+        ]
+      },
+      {
+        "role": "user",
+        "content": [
+          {
+            "type": "tool_result",
+            "tool_use_id": "call_1",
+            "content": [
+              {
+                "type": "text",
+                "text": "ok",
+                "native": [
+                  {
+                    "source": "anthropic",
+                    "kind": "cache_control",
+                    "value": "{\"type\":\"ephemeral\"}"
+                  }
+                ]
+              }
+            ],
+            "native": [
+              {
+                "source": "anthropic",
+                "kind": "cache_control",
+                "value": "{\"type\":\"ephemeral\"}"
+              }
+            ]
+          }
+        ]
+      }
+    ],
+    "metadata": {
+      "user_id": "opaque"
+    }
+  },
+  "expected_output": {
+    "contents": [
+      {
+        "role": "user",
+        "parts": [
+          {
+            "text": "hello"
+          }
+        ]
+      },
+      {
+        "role": "model",
+        "parts": [
+          {
+            "text": "plan",
+            "thought": true
+          },
+          {
+            "functionCall": {
+              "id": "call_1",
+              "name": "f",
+              "args": {}
+            },
+            "thoughtSignature": "sig"
+          }
+        ]
+      },
+      {
+        "role": "user",
+        "parts": [
+          {
+            "functionResponse": {
+              "id": "call_1",
+              "name": "f",
+              "response": {
+                "output": "ok"
+              }
+            }
+          }
+        ]
+      }
+    ],
+    "systemInstruction": {
+      "parts": [
+        {
+          "text": "system"
+        }
+      ]
+    }
+  },
+  "expected_losses": [
+    {
+      "path": "system[0].native.cache_control",
+      "field": "cache_control",
+      "reason": "unmapped-field",
+      "detail": "Gemini cache_control has no IR equivalent"
+    },
+    {
+      "path": "messages[0].content[0].native.cache_control",
+      "field": "cache_control",
+      "reason": "unmapped-field",
+      "detail": "Gemini cache_control has no IR equivalent"
+    },
+    {
+      "path": "messages[1].content[0].native.reasoning_hint",
+      "field": "reasoning_hint",
+      "reason": "unmapped-field",
+      "detail": "Gemini reasoning_hint has no IR equivalent"
+    },
+    {
+      "path": "messages[1].content[1].native.cache_control",
+      "field": "cache_control",
+      "reason": "unmapped-field",
+      "detail": "Gemini cache_control has no IR equivalent"
+    },
+    {
+      "path": "messages[2].content[0].native.cache_control",
+      "field": "cache_control",
+      "reason": "unmapped-field",
+      "detail": "Gemini cache_control has no IR equivalent"
+    },
+    {
+      "path": "messages[2].content[0].content[0].native.cache_control",
+      "field": "cache_control",
+      "reason": "unmapped-field",
+      "detail": "Gemini cache_control has no IR equivalent"
+    },
+    {
+      "path": "metadata",
+      "field": "metadata",
+      "reason": "unmapped-field",
+      "detail": "Gemini has no metadata field"
+    }
+  ],
+  "tags": [
+    "gemini",
+    "request",
+    "native",
+    "loss",
+    "N-GM-21",
+    "N-GM-26"
+  ]
+}

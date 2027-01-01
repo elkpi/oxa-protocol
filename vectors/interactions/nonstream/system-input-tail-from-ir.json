@@ -1,0 +1,95 @@
+{
+  "name": "interactions.nonstream.system-input-tail-from-ir",
+  "description": "A trailing group with an id and extra members encodes to a trailing system_input step (N-IX-23).",
+  "spec_version": "0.3.0",
+  "mode": "nonstream",
+  "conversion": "from-ir",
+  "source": {
+    "protocol": "interactions"
+  },
+  "target": {
+    "protocol": "interactions"
+  },
+  "input": {
+    "specVersion": "0.3.0",
+    "model": "gemini-3.5-flash",
+    "messages": [
+      {
+        "role": "user",
+        "content": [
+          {
+            "type": "text",
+            "text": "Hello"
+          }
+        ]
+      },
+      {
+        "role": "user",
+        "content": [
+          {
+            "type": "text",
+            "text": "Follow-up"
+          }
+        ]
+      }
+    ],
+    "tool_change_groups": [
+      {
+        "message_index": 2,
+        "content_index": -1,
+        "id": "grp_tail",
+        "extra": {
+          "future": true
+        },
+        "parts": [
+          {
+            "type": "text",
+            "text": "Final note"
+          }
+        ]
+      }
+    ]
+  },
+  "expected_output": {
+    "model": "gemini-3.5-flash",
+    "input": [
+      {
+        "type": "user_input",
+        "content": [
+          {
+            "type": "text",
+            "text": "Hello"
+          }
+        ]
+      },
+      {
+        "type": "user_input",
+        "content": [
+          {
+            "type": "text",
+            "text": "Follow-up"
+          }
+        ]
+      },
+      {
+        "type": "system_input",
+        "content": [
+          {
+            "type": "text",
+            "text": "Final note"
+          }
+        ],
+        "future": true,
+        "id": "grp_tail"
+      }
+    ]
+  },
+  "expected_losses": [],
+  "tags": [
+    "interactions",
+    "request",
+    "system_input",
+    "tool_change_groups",
+    "n-ix-23"
+  ]
+}

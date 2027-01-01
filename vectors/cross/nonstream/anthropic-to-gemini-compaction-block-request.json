@@ -1,0 +1,68 @@
+{
+  "name": "cross.nonstream.anthropic-to-gemini-compaction-block-request",
+  "description": "An Anthropic compaction block reports the N-CC-17 detail on Gemini and the remaining blocks still encode (N-GM-38).",
+  "spec_version": "0.3.0",
+  "mode": "nonstream",
+  "conversion": "protocol-to-protocol",
+  "source": {
+    "protocol": "anthropic"
+  },
+  "target": {
+    "protocol": "gemini"
+  },
+  "input": {
+    "model": "claude-sonnet-4-6",
+    "max_tokens": 1024,
+    "messages": [
+      {
+        "role": "user",
+        "content": [
+          {
+            "type": "compaction",
+            "content": null,
+            "encrypted_content": "cipher",
+            "signature": "sig",
+            "tool_changes": []
+          },
+          {
+            "type": "text",
+            "text": "Hello"
+          }
+        ]
+      }
+    ]
+  },
+  "expected_output": {
+    "contents": [
+      {
+        "role": "user",
+        "parts": [
+          {
+            "text": "Hello"
+          }
+        ]
+      }
+    ],
+    "generationConfig": {
+      "maxOutputTokens": 1024
+    }
+  },
+  "expected_losses": [
+    {
+      "path": "messages[0].content[0]",
+      "field": "type",
+      "reason": "unsupported-semantic",
+      "detail": "Anthropic compaction block cannot be represented on the target face"
+    }
+  ],
+  "tags": [
+    "cross",
+    "anthropic",
+    "gemini",
+    "request",
+    "compaction",
+    "loss",
+    "n-cc-17",
+    "n-gm-38"
+  ]
+}

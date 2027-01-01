@@ -1,0 +1,88 @@
+{
+  "name": "gemini.nonstream.compaction-item-loss-response-from-ir",
+  "description": "A Responses compaction item is omitted with its canonical loss while the surrounding response remains intact (N-R-22).",
+  "spec_version": "0.3.0",
+  "mode": "nonstream",
+  "conversion": "from-ir",
+  "source": {
+    "protocol": "gemini"
+  },
+  "target": {
+    "protocol": "gemini"
+  },
+  "input": {
+    "specVersion": "0.3.0",
+    "id": "resp_sig",
+    "model": "gemini-3-pro",
+    "content": [
+      {
+        "type": "compaction_item",
+        "encrypted_content": "opaque-cipher"
+      },
+      {
+        "type": "thinking",
+        "thinking": "Thinking..."
+      },
+      {
+        "type": "text",
+        "text": "Answer.",
+        "signature": "SIG_END"
+      }
+    ],
+    "stop_reason": "end_turn",
+    "usage": {
+      "input_tokens": 10,
+      "output_tokens": 12,
+      "input_tokens_details": {
+        "cached_tokens": 2
+      },
+      "output_tokens_details": {
+        "reasoning_tokens": 7
+      }
+    }
+  },
+  "expected_output": {
+    "responseId": "resp_sig",
+    "modelVersion": "gemini-3-pro",
+    "candidates": [
+      {
+        "index": 0,
+        "content": {
+          "role": "model",
+          "parts": [
+            {
+              "text": "Thinking...",
+              "thought": true
+            },
+            {
+              "text": "Answer.",
+              "thoughtSignature": "SIG_END"
+            }
+          ]
+        },
+        "finishReason": "STOP"
+      }
+    ],
+    "usageMetadata": {
+      "promptTokenCount": 10,
+      "candidatesTokenCount": 5,
+      "thoughtsTokenCount": 7,
+      "cachedContentTokenCount": 2,
+      "totalTokenCount": 22
+    }
+  },
+  "expected_losses": [
+    {
+      "path": "content[0]",
+      "field": "type",
+      "reason": "unsupported-semantic",
+      "detail": "Responses compaction item cannot be represented on the target face"
+    }
+  ],
+  "tags": [
+    "response",
+    "compaction",
+    "loss",
+    "n-r-22"
+  ]
+}

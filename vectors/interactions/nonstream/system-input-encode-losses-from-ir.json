@@ -1,0 +1,218 @@
+{
+  "name": "interactions.nonstream.system-input-encode-losses-from-ir",
+  "description": "Invalid positions, empty groups, unrepresentable parts, strict, and change native/extra report the N-IX-23 encode losses (N-IX-23, N-CC-17).",
+  "spec_version": "0.3.0",
+  "mode": "nonstream",
+  "conversion": "from-ir",
+  "source": {
+    "protocol": "interactions"
+  },
+  "target": {
+    "protocol": "interactions"
+  },
+  "input": {
+    "specVersion": "0.3.0",
+    "model": "gemini-3.5-flash",
+    "messages": [
+      {
+        "role": "user",
+        "content": [
+          {
+            "type": "text",
+            "text": "A"
+          }
+        ]
+      },
+      {
+        "role": "user",
+        "content": [
+          {
+            "type": "text",
+            "text": "B"
+          }
+        ]
+      }
+    ],
+    "tool_change_groups": [
+      {
+        "message_index": 0,
+        "content_index": -1,
+        "parts": [
+          {
+            "type": "text",
+            "text": "early"
+          },
+          {
+            "type": "tool_change",
+            "change": {
+              "op": "add",
+              "ref": {
+                "type": "tool_reference",
+                "name": "old"
+              }
+            }
+          }
+        ]
+      },
+      {
+        "message_index": 1,
+        "content_index": -1,
+        "parts": []
+      },
+      {
+        "message_index": 1,
+        "content_index": -1,
+        "parts": [
+          {
+            "type": "text",
+            "text": "note"
+          },
+          {
+            "type": "tool_change",
+            "change": {
+              "op": "add",
+              "tool": {
+                "name": "f",
+                "strict": true,
+                "input_schema": {
+                  "type": "object"
+                },
+                "native": [
+                  {
+                    "source": "anthropic",
+                    "kind": "cache_control",
+                    "value": "{\"type\":\"ephemeral\"}"
+                  }
+                ]
+              },
+              "extra": {
+                "future": true
+              }
+            }
+          },
+          {
+            "type": "tool_change",
+            "change": {
+              "op": "add",
+              "ref": {
+                "type": "tool_reference",
+                "name": "old2"
+              }
+            }
+          },
+          {
+            "type": "tool_change",
+            "change": {
+              "op": "remove",
+              "ref": {
+                "type": "mcp_tool_reference",
+                "name": "x",
+                "server_name": "svc"
+              }
+            }
+          }
+        ]
+      }
+    ]
+  },
+  "expected_output": {
+    "model": "gemini-3.5-flash",
+    "input": [
+      {
+        "type": "user_input",
+        "content": [
+          {
+            "type": "text",
+            "text": "A"
+          }
+        ]
+      },
+      {
+        "type": "system_input",
+        "content": [
+          {
+            "type": "text",
+            "text": "note"
+          }
+        ],
+        "added_tools": [
+          {
+            "type": "function",
+            "name": "f",
+            "parameters": {
+              "type": "object"
+            }
+          }
+        ]
+      },
+      {
+        "type": "user_input",
+        "content": [
+          {
+            "type": "text",
+            "text": "B"
+          }
+        ]
+      }
+    ]
+  },
+  "expected_losses": [
+    {
+      "path": "tool_change_groups[0].parts[0]",
+      "field": "type",
+      "reason": "unsupported-semantic",
+      "detail": "positional system text has no equivalent on the target face"
+    },
+    {
+      "path": "tool_change_groups[0].parts[1]",
+      "field": "op",
+      "reason": "unsupported-semantic",
+      "detail": "positional tool availability change cannot be represented on the target face"
+    },
+    {
+      "path": "tool_change_groups[1]",
+      "field": "tools",
+      "reason": "unsupported-semantic",
+      "detail": "empty positional tool group cannot be represented on the target face"
+    },
+    {
+      "path": "tool_change_groups[2].parts[1].change.tool.strict",
+      "field": "strict",
+      "reason": "unmapped-field",
+      "detail": "Interactions has no strict field"
+    },
+    {
+      "path": "tool_change_groups[2].parts[1].change.tool.native[0]",
+      "field": "cache_control",
+      "reason": "unmapped-field",
+      "detail": "Interactions has no native annotation representation"
+    },
+    {
+      "path": "tool_change_groups[2].parts[1].change.extra",
+      "field": "extra",
+      "reason": "unmapped-field",
+      "detail": "source-native tool change extension cannot be represented on the target face"
+    },
+    {
+      "path": "tool_change_groups[2].parts[2]",
+      "field": "op",
+      "reason": "unsupported-semantic",
+      "detail": "positional tool availability change cannot be represented on the target face"
+    },
+    {
+      "path": "tool_change_groups[2].parts[3]",
+      "field": "op",
+      "reason": "unsupported-semantic",
+      "detail": "positional tool availability change cannot be represented on the target face"
+    }
+  ],
+  "tags": [
+    "interactions",
+    "request",
+    "system_input",
+    "tool_change_groups",
+    "loss",
+    "n-ix-23",
+    "n-cc-17"
+  ]
+}

@@ -1,0 +1,81 @@
+{
+  "name": "cross.nonstream.anthropic-to-interactions-tool-native-request",
+  "description": "A function tool's native annotation reports one unmapped-field loss on Interactions and the tool still encodes (N-IX-24).",
+  "spec_version": "0.3.0",
+  "mode": "nonstream",
+  "conversion": "protocol-to-protocol",
+  "source": {
+    "protocol": "anthropic"
+  },
+  "target": {
+    "protocol": "interactions"
+  },
+  "input": {
+    "model": "claude-sonnet-4-6",
+    "max_tokens": 1024,
+    "tools": [
+      {
+        "type": "function",
+        "name": "calc",
+        "description": "Calculator",
+        "input_schema": {
+          "type": "object"
+        },
+        "cache_control": {
+          "type": "ephemeral"
+        }
+      }
+    ],
+    "messages": [
+      {
+        "role": "user",
+        "content": "Hello"
+      }
+    ]
+  },
+  "expected_output": {
+    "model": "claude-sonnet-4-6",
+    "generation_config": {
+      "max_output_tokens": 1024
+    },
+    "input": [
+      {
+        "type": "user_input",
+        "content": [
+          {
+            "type": "text",
+            "text": "Hello"
+          }
+        ]
+      }
+    ],
+    "tools": [
+      {
+        "type": "function",
+        "name": "calc",
+        "description": "Calculator",
+        "parameters": {
+          "type": "object"
+        }
+      }
+    ]
+  },
+  "expected_losses": [
+    {
+      "path": "tools[0].native[0]",
+      "field": "cache_control",
+      "reason": "unmapped-field",
+      "detail": "Interactions has no native annotation representation"
+    }
+  ],
+  "tags": [
+    "cross",
+    "anthropic",
+    "interactions",
+    "request",
+    "tools",
+    "native",
+    "loss",
+    "n-ix-24"
+  ]
+}

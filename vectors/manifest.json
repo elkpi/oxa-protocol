@@ -4375,6 +4375,21 @@
       "sha256": "71d2afe66153de35b04042166c96edb0f1c835eeb755f41972ae81f2cd94029d"
     },
     {
+      "name": "cross.nonstream.anthropic-to-gemini-compaction-block-request",
+      "file": "cross/nonstream/anthropic-to-gemini-compaction-block-request.json",
+      "tags": [
+        "cross",
+        "anthropic",
+        "gemini",
+        "request",
+        "compaction",
+        "loss",
+        "n-cc-17",
+        "n-gm-38"
+      ],
+      "sha256": "305e9da76166f136a07250dde011483f977ee0a85e3e224373918607a2ec5ef1"
+    },
+    {
       "name": "cross.nonstream.anthropic-to-gemini-mid-conversation-system-request",
       "file": "cross/nonstream/anthropic-to-gemini-mid-conversation-system-request.json",
       "tags": [
@@ -4455,6 +4470,21 @@
       "sha256": "fed44f831e004119c908ed027e59f4608af21040f52d9a5a05171ae852e90168"
     },
     {
+      "name": "cross.nonstream.anthropic-to-gemini-tool-native-request",
+      "file": "cross/nonstream/anthropic-to-gemini-tool-native-request.json",
+      "tags": [
+        "cross",
+        "anthropic",
+        "gemini",
+        "request",
+        "tools",
+        "native",
+        "loss",
+        "n-gm-38"
+      ],
+      "sha256": "0f003e9e93f96c23ce6a23eb0ffd604a2cf953db945b24bd5c7b1174a637458e"
+    },
+    {
       "name": "cross.nonstream.anthropic-to-gemini-tool-response",
       "file": "cross/nonstream/anthropic-to-gemini-tool-response.json",
       "tags": [
@@ -4465,6 +4495,21 @@
         "n-gm-27"
       ],
       "sha256": "c2919caffd41a7af5709c9aa76c421a8b81e5e916569892fee5757121be34326"
+    },
+    {
+      "name": "cross.nonstream.anthropic-to-interactions-compaction-block-request",
+      "file": "cross/nonstream/anthropic-to-interactions-compaction-block-request.json",
+      "tags": [
+        "cross",
+        "anthropic",
+        "interactions",
+        "request",
+        "compaction",
+        "loss",
+        "n-cc-17",
+        "n-ix-24"
+      ],
+      "sha256": "a343f935df2333e9d543f0693d029373b1c112bea64348be596ecd76dc7f43c6"
     },
     {
       "name": "cross.nonstream.anthropic-to-interactions-mid-conversation-system-request",
@@ -4510,6 +4555,21 @@
       "sha256": "4a99b5c60e69037f09d7f923657138e65b8e60b5959ac65ade8a9d8eeb737421"
     },
     {
+      "name": "cross.nonstream.anthropic-to-interactions-tail-system-request",
+      "file": "cross/nonstream/anthropic-to-interactions-tail-system-request.json",
+      "tags": [
+        "cross",
+        "anthropic",
+        "interactions",
+        "request",
+        "system_input",
+        "tool_change_groups",
+        "n-an-22",
+        "n-ix-23"
+      ],
+      "sha256": "bb42f1c9151689dff785a49c819f3d8721cedfc26cd65b468c8d78ca7d5b39b1"
+    },
+    {
       "name": "cross.nonstream.anthropic-to-interactions-text-request",
       "file": "cross/nonstream/anthropic-to-interactions-text-request.json",
       "tags": [
@@ -4538,6 +4598,21 @@
         "thinking"
       ],
       "sha256": "5f7a3e698fec8cfd05dd69d4f2c86bca0af2c27868c5190f1e2420134eaae1c8"
+    },
+    {
+      "name": "cross.nonstream.anthropic-to-interactions-tool-native-request",
+      "file": "cross/nonstream/anthropic-to-interactions-tool-native-request.json",
+      "tags": [
+        "cross",
+        "anthropic",
+        "interactions",
+        "request",
+        "tools",
+        "native",
+        "loss",
+        "n-ix-24"
+      ],
+      "sha256": "2ee889bd661e07a856ba95128841657301b9a1305df9796310cbb67ad20831de"
     },
     {
       "name": "cross.nonstream.anthropic-to-interactions-tool-request",
@@ -6962,6 +7037,19 @@
       "sha256": "bcf1ffddf337304b20253cddabb3a8e0e76558d89aea8a0341e59b7bac8dee37"
     },
     {
+      "name": "cross.nonstream.responses-to-gemini-compaction-item-request",
+      "file": "cross/nonstream/responses-to-gemini-compaction-item-request.json",
+      "tags": [
+        "cross",
+        "request",
+        "compaction",
+        "loss",
+        "n-r-22",
+        "n-gm-38"
+      ],
+      "sha256": "3d643253683fd5ef23b45344e67ec844fba9e635fd35e4fca2e26678792f87d5"
+    },
+    {
       "name": "cross.nonstream.responses-to-gemini-standard-response-fields",
       "file": "cross/nonstream/responses-to-gemini-standard-response-fields.json",
       "tags": [
@@ -7075,6 +7163,19 @@
         "n-aud-5"
       ],
       "sha256": "00c300b8886ceaf1bd73b54e739247fc7da6186cad1548fbd193b0d0bb597cde"
+    },
+    {
+      "name": "cross.nonstream.responses-to-interactions-compaction-item-request",
+      "file": "cross/nonstream/responses-to-interactions-compaction-item-request.json",
+      "tags": [
+        "cross",
+        "request",
+        "compaction",
+        "loss",
+        "n-r-22",
+        "n-ix-24"
+      ],
+      "sha256": "a6f16119dfc98df00bb5d643dd18801c338894db04fa89a20511c48144659f7e"
     },
     {
       "name": "cross.nonstream.responses-to-interactions-standard-response-fields",
@@ -8163,6 +8264,17 @@
       "sha256": "fa275d4272467453391a3e58f02129d5899be10650241751d176a2e036a11e87"
     },
     {
+      "name": "gemini.nonstream.compaction-item-loss-response-from-ir",
+      "file": "gemini/nonstream/compaction-item-loss-response-from-ir.json",
+      "tags": [
+        "response",
+        "compaction",
+        "loss",
+        "n-r-22"
+      ],
+      "sha256": "1f54b893421e09d34f9fabc78e9422c2f0c7dbdbfde0bef0f3481e046d221955"
+    },
+    {
       "name": "gemini.nonstream.dropped-tool-choice-from-ir",
       "file": "gemini/nonstream/dropped-tool-choice-from-ir.json",
       "tags": [
@@ -8437,6 +8549,19 @@
         "n-gm-33"
       ],
       "sha256": "f43de7bb99dac6f318f5317e391e1f0cf358cce90ca2b54b5b9e4f03ce420386"
+    },
+    {
+      "name": "gemini.nonstream.request-native-host-losses-from-ir",
+      "file": "gemini/nonstream/request-native-host-losses-from-ir.json",
+      "tags": [
+        "gemini",
+        "request",
+        "native",
+        "loss",
+        "N-GM-21",
+        "N-GM-26"
+      ],
+      "sha256": "38b764d559d97e8354e6e99ec3290c2afe06e9ae5e72570687f667ef5718d6eb"
     },
     {
       "name": "gemini.nonstream.response-audio-to-ir",
@@ -8719,6 +8844,17 @@
       "sha256": "55504afb8d113aa771b4ccc26462dfb943cb7c1c8eace4adcceea7d79ab15194"
     },
     {
+      "name": "gemini.stream.compaction-item-loss-from-ir",
+      "file": "gemini/stream/compaction-item-loss-from-ir.json",
+      "tags": [
+        "stream",
+        "compaction",
+        "loss",
+        "n-r-22"
+      ],
+      "sha256": "4ebb557daa047fe7d14b722c7a9b16ff96a14328aa6b1405935ee91c2f646822"
+    },
+    {
       "name": "gemini.stream.grounding-web-citation-losses-to-ir",
       "file": "gemini/stream/grounding-web-citation-losses-to-ir.json",
       "tags": [
@@ -8974,6 +9110,17 @@
       "sha256": "677b47d28bfb62c8d3014257f81f8ed65e9da2ee65cbe84c304b27924b2ee320"
     },
     {
+      "name": "interactions.nonstream.compaction-item-loss-response-from-ir",
+      "file": "interactions/nonstream/compaction-item-loss-response-from-ir.json",
+      "tags": [
+        "response",
+        "compaction",
+        "loss",
+        "n-r-22"
+      ],
+      "sha256": "cb53a621f070f369f01cf4fde7936da4c082cfa7469c83fa7046f923c3eef79d"
+    },
+    {
       "name": "interactions.nonstream.custom-tool-from-ir",
       "file": "interactions/nonstream/custom-tool-from-ir.json",
       "tags": [
@@ -9166,6 +9313,19 @@
       "sha256": "122a69379c1afd46a4b80f59b1461aaf3114accdcce98b9e6bbdc9484a9ec9e7"
     },
     {
+      "name": "interactions.nonstream.request-native-host-losses-from-ir",
+      "file": "interactions/nonstream/request-native-host-losses-from-ir.json",
+      "tags": [
+        "interactions",
+        "request",
+        "native",
+        "metadata",
+        "loss",
+        "N-IX-15"
+      ],
+      "sha256": "dea551410063ebb85d43567d8a9cafa25c6b989ea9dc36531efeacdfcb6c6d75"
+    },
+    {
       "name": "interactions.nonstream.response-extra-usage-to-ir",
       "file": "interactions/nonstream/response-extra-usage-to-ir.json",
       "tags": [
@@ -9256,6 +9416,33 @@
       "sha256": "2cc8fedcbe6d170bc6032e2c027d10e28a0df69a73744b6eae73601a7025ce45"
     },
     {
+      "name": "interactions.nonstream.system-input-assistant-boundary-loss-from-ir",
+      "file": "interactions/nonstream/system-input-assistant-boundary-loss-from-ir.json",
+      "tags": [
+        "interactions",
+        "request",
+        "system_input",
+        "loss",
+        "N-IX-23"
+      ],
+      "sha256": "47bf08d1f20361947bb8762476f57198a2f7afe251401d1599b31d166f07c290"
+    },
+    {
+      "name": "interactions.nonstream.system-input-audio-content-to-ir",
+      "file": "interactions/nonstream/system-input-audio-content-to-ir.json",
+      "tags": [
+        "interactions",
+        "request",
+        "system_input",
+        "tool_change_groups",
+        "loss",
+        "input-audio",
+        "n-aud-5",
+        "n-ix-23"
+      ],
+      "sha256": "9dade806c7bb50240ad27360576baef7d29e8e27509710153df552b001acee6c"
+    },
+    {
       "name": "interactions.nonstream.system-input-empty-to-ir",
       "file": "interactions/nonstream/system-input-empty-to-ir.json",
       "tags": [
@@ -9266,6 +9453,46 @@
         "N-IX-23"
       ],
       "sha256": "20d58f6da03e689f661e04d367c84ec65d87e067cd00a40ca41f3150f8088fd4"
+    },
+    {
+      "name": "interactions.nonstream.system-input-encode-losses-from-ir",
+      "file": "interactions/nonstream/system-input-encode-losses-from-ir.json",
+      "tags": [
+        "interactions",
+        "request",
+        "system_input",
+        "tool_change_groups",
+        "loss",
+        "n-ix-23",
+        "n-cc-17"
+      ],
+      "sha256": "d177565da177f4cdbdb92519e1d59152c7f662a89d26fc35832affe72013a25a"
+    },
+    {
+      "name": "interactions.nonstream.system-input-google-native-loss-from-ir",
+      "file": "interactions/nonstream/system-input-google-native-loss-from-ir.json",
+      "tags": [
+        "interactions",
+        "request",
+        "system_input",
+        "native",
+        "loss",
+        "N-IX-23"
+      ],
+      "sha256": "760abd06ec4238588901f6c80a4ce9020360b5bb20f86d55a0b9dfd9edf72a63"
+    },
+    {
+      "name": "interactions.nonstream.system-input-losses-to-ir",
+      "file": "interactions/nonstream/system-input-losses-to-ir.json",
+      "tags": [
+        "interactions",
+        "request",
+        "system_input",
+        "tool_change_groups",
+        "loss",
+        "n-ix-23"
+      ],
+      "sha256": "f97c66e8fb6929a8a88d938e03273faf7fe86d37bc628e2ab75084e77cb1c8b8"
     },
     {
       "name": "interactions.nonstream.system-input-request-from-ir",
@@ -9290,6 +9517,30 @@
         "N-IX-23"
       ],
       "sha256": "879cd896bf68caaf0e51ea11c27c5003908a182ba190206dcbf58f6f816f5b64"
+    },
+    {
+      "name": "interactions.nonstream.system-input-tail-from-ir",
+      "file": "interactions/nonstream/system-input-tail-from-ir.json",
+      "tags": [
+        "interactions",
+        "request",
+        "system_input",
+        "tool_change_groups",
+        "n-ix-23"
+      ],
+      "sha256": "a2bc5364c02df42d43876e099c31c419cf46bae83960d13ea6ba672812e957c3"
+    },
+    {
+      "name": "interactions.nonstream.system-input-tail-to-ir",
+      "file": "interactions/nonstream/system-input-tail-to-ir.json",
+      "tags": [
+        "interactions",
+        "request",
+        "system_input",
+        "tool_change_groups",
+        "n-ix-23"
+      ],
+      "sha256": "49bd3c4b481194e2e2d4349813c49883442428786e51da8210bddad16b1e831e"
     },
     {
       "name": "interactions.nonstream.text-between-results-from-ir",
@@ -9548,6 +9799,17 @@
       "sha256": "e6f92c426341081d218b098a35f6821be15266aeb7410d4c78061e8c7f604271"
     },
     {
+      "name": "interactions.stream.compaction-item-loss-from-ir",
+      "file": "interactions/stream/compaction-item-loss-from-ir.json",
+      "tags": [
+        "stream",
+        "compaction",
+        "loss",
+        "n-r-22"
+      ],
+      "sha256": "779f440e82f55780e430222dec3527019bab82d7cfc9479e911fd526dbce1456"
+    },
+    {
       "name": "interactions.stream.custom-shorthand-from-ir",
       "file": "interactions/stream/custom-shorthand-from-ir.json",
       "tags": [
@@ -9658,6 +9920,30 @@
         "experimental"
       ],
       "sha256": "a82e90f290c78554079bbb1ad04e807e143464fd2c60ac7dd226b1c305354679"
+    },
+    {
+      "name": "jev.nonstream.compaction-item-loss-request-from-ir",
+      "file": "jev/nonstream/compaction-item-loss-request-from-ir.json",
+      "tags": [
+        "jev",
+        "request",
+        "compaction",
+        "loss",
+        "n-r-22",
+        "n-jev-10"
+      ],
+      "sha256": "3ba21caed1642e2e22f15550f7d67ec8360ce8f27555d8e77b48fefca43b8d63"
+    },
+    {
+      "name": "jev.nonstream.compaction-item-loss-response-from-ir",
+      "file": "jev/nonstream/compaction-item-loss-response-from-ir.json",
+      "tags": [
+        "response",
+        "compaction",
+        "loss",
+        "n-r-22"
+      ],
+      "sha256": "b91d226fd9263b6f9fb9e10b1e7aa807a698d85cdbcb3b3bdbcfc7eb5e6f2275"
     },
     {
       "name": "jev.nonstream.inferred-scalars-response-from-ir",
@@ -9788,6 +10074,18 @@
         "usage"
       ],
       "sha256": "ebc0959dab49cdbc4151b6edf7a7867e857a952f9bd3596582403cd77e4b4615"
+    },
+    {
+      "name": "jev.nonstream.system-native-loss-request-from-ir",
+      "file": "jev/nonstream/system-native-loss-request-from-ir.json",
+      "tags": [
+        "jev",
+        "request",
+        "native",
+        "loss",
+        "N-JEV-10"
+      ],
+      "sha256": "824d41b81aee2f69a1e10274f2c3903cbe341112517c3309cd2f457b55309697"
     },
     {
       "name": "jev.nonstream.text-signature-response-from-ir",

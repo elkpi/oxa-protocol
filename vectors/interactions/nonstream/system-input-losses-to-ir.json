@@ -1,0 +1,144 @@
+{
+  "name": "interactions.nonstream.system-input-losses-to-ir",
+  "description": "An Interactions system_input step reports the N-IX-23 media, non-function tool, and unknown-member losses (N-IX-23).",
+  "spec_version": "0.3.0",
+  "mode": "nonstream",
+  "conversion": "to-ir",
+  "source": {
+    "protocol": "interactions"
+  },
+  "input": {
+    "model": "gemini-3.5-flash",
+    "input": [
+      {
+        "type": "user_input",
+        "content": [
+          {
+            "type": "text",
+            "text": "Hello"
+          }
+        ]
+      },
+      {
+        "type": "system_input",
+        "content": [
+          {
+            "type": "image",
+            "data": "QQ==",
+            "mime_type": "image/png"
+          },
+          {
+            "type": "video"
+          }
+        ],
+        "added_tools": [
+          {
+            "type": "google_search"
+          },
+          {
+            "type": "function",
+            "name": "f",
+            "parameters": {
+              "type": "object"
+            },
+            "future": 1
+          }
+        ],
+        "future_step": true
+      },
+      {
+        "type": "user_input",
+        "content": [
+          {
+            "type": "text",
+            "text": "Follow-up"
+          }
+        ]
+      }
+    ]
+  },
+  "expected_ir": {
+    "specVersion": "0.3.0",
+    "model": "gemini-3.5-flash",
+    "messages": [
+      {
+        "role": "user",
+        "content": [
+          {
+            "type": "text",
+            "text": "Hello"
+          }
+        ]
+      },
+      {
+        "role": "user",
+        "content": [
+          {
+            "type": "text",
+            "text": "Follow-up"
+          }
+        ]
+      }
+    ],
+    "tool_change_groups": [
+      {
+        "message_index": 1,
+        "content_index": -1,
+        "parts": [
+          {
+            "type": "tool_change",
+            "change": {
+              "op": "add",
+              "tool": {
+                "name": "f",
+                "input_schema": {
+                  "type": "object"
+                }
+              }
+            }
+          }
+        ]
+      }
+    ]
+  },
+  "expected_losses": [
+    {
+      "path": "input[1].content[0]",
+      "field": "type",
+      "reason": "unsupported-semantic",
+      "detail": "Interactions system_input content has no supported IR representation"
+    },
+    {
+      "path": "input[1].content[1]",
+      "field": "type",
+      "reason": "unsupported-semantic",
+      "detail": "Interactions media has no supported IR representation"
+    },
+    {
+      "path": "input[1].added_tools[0]",
+      "field": "type",
+      "reason": "unsupported-semantic",
+      "detail": "Interactions tool has no supported IR representation"
+    },
+    {
+      "path": "input[1].added_tools[1].future",
+      "field": "future",
+      "reason": "unmapped-field",
+      "detail": "Interactions future has no IR equivalent"
+    },
+    {
+      "path": "input[1].future_step",
+      "field": "future_step",
+      "reason": "unmapped-field",
+      "detail": "Interactions future_step has no IR equivalent"
+    }
+  ],
+  "tags": [
+    "interactions",
+    "request",
+    "system_input",
+    "tool_change_groups",
+    "loss",
+    "n-ix-23"
+  ]
+}

@@ -1,0 +1,67 @@
+{
+  "name": "interactions.nonstream.compaction-item-loss-response-from-ir",
+  "description": "A Responses compaction item is omitted with its canonical loss while the surrounding response remains intact (N-R-22).",
+  "spec_version": "0.3.0",
+  "mode": "nonstream",
+  "conversion": "from-ir",
+  "source": {
+    "protocol": "interactions"
+  },
+  "target": {
+    "protocol": "interactions"
+  },
+  "input": {
+    "specVersion": "0.3.0",
+    "id": "int_1",
+    "model": "gemini-3.5-flash",
+    "content": [
+      {
+        "type": "compaction_item",
+        "encrypted_content": "opaque-cipher"
+      },
+      {
+        "type": "text",
+        "text": "Hello"
+      }
+    ],
+    "stop_reason": "end_turn",
+    "usage": {
+      "input_tokens": 3,
+      "output_tokens": 4
+    }
+  },
+  "expected_output": {
+    "id": "int_1",
+    "model": "gemini-3.5-flash",
+    "status": "completed",
+    "steps": [
+      {
+        "type": "model_output",
+        "content": [
+          {
+            "type": "text",
+            "text": "Hello"
+          }
+        ]
+      }
+    ],
+    "usage": {
+      "total_input_tokens": 3,
+      "total_output_tokens": 4
+    }
+  },
+  "expected_losses": [
+    {
+      "path": "content[0]",
+      "field": "type",
+      "reason": "unsupported-semantic",
+      "detail": "Responses compaction item cannot be represented on the target face"
+    }
+  ],
+  "tags": [
+    "response",
+    "compaction",
+    "loss",
+    "n-r-22"
+  ]
+}

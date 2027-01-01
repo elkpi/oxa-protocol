@@ -1,0 +1,93 @@
+{
+  "name": "interactions.nonstream.system-input-assistant-boundary-loss-from-ir",
+  "description": "A system-input group before an assistant message is omitted at its original boundary with a loss (N-IX-23).",
+  "spec_version": "0.3.0",
+  "mode": "nonstream",
+  "conversion": "from-ir",
+  "source": {
+    "protocol": "interactions"
+  },
+  "target": {
+    "protocol": "interactions"
+  },
+  "input": {
+    "specVersion": "0.3.0",
+    "model": "gemini-3.5-flash",
+    "params": {
+      "max_tokens": 1024
+    },
+    "messages": [
+      {
+        "role": "user",
+        "content": [
+          {
+            "type": "text",
+            "text": "Hello"
+          }
+        ]
+      },
+      {
+        "role": "assistant",
+        "content": [
+          {
+            "type": "text",
+            "text": "Follow-up"
+          }
+        ]
+      }
+    ],
+    "tool_change_groups": [
+      {
+        "message_index": 1,
+        "content_index": -1,
+        "parts": [
+          {
+            "type": "text",
+            "text": "Be concise."
+          }
+        ]
+      }
+    ]
+  },
+  "expected_output": {
+    "model": "gemini-3.5-flash",
+    "generation_config": {
+      "max_output_tokens": 1024
+    },
+    "input": [
+      {
+        "type": "user_input",
+        "content": [
+          {
+            "type": "text",
+            "text": "Hello"
+          }
+        ]
+      },
+      {
+        "type": "model_output",
+        "content": [
+          {
+            "type": "text",
+            "text": "Follow-up"
+          }
+        ]
+      }
+    ]
+  },
+  "expected_losses": [
+    {
+      "path": "tool_change_groups[0].parts[0]",
+      "field": "type",
+      "reason": "unsupported-semantic",
+      "detail": "positional system text has no equivalent on the target face"
+    }
+  ],
+  "tags": [
+    "interactions",
+    "request",
+    "system_input",
+    "loss",
+    "N-IX-23"
+  ]
+}
