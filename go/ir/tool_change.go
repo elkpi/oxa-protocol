@@ -62,13 +62,17 @@ func (c *ToolChange) UnmarshalJSON(data []byte) error {
 	return c.validate()
 }
 
-// ValidateToolChangeAvailability checks positional boundaries and tool-change
-// shapes for directly constructed requests as well as decoded IR documents.
+// ValidateToolChangeAvailability checks compaction item placement, positional
+// boundaries, and tool-change shapes for directly constructed requests as well
+// as decoded IR documents.
 func ValidateToolChangeAvailability(req *Request) error {
 	if err := ValidateToolChangePositions(req); err != nil {
 		return err
 	}
 	for i, item := range req.CompactionItems {
+		if item.EncryptedContent == "" {
+			return fmt.Errorf("ir: compaction_items[%d].encrypted_content is required", i)
+		}
 		if item.AfterMessage < -1 || item.AfterMessage >= len(req.Messages) {
 			return fmt.Errorf("ir: compaction_items[%d].after_message is out of range", i)
 		}
