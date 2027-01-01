@@ -4,6 +4,7 @@ import dataclasses
 import json
 import unittest
 
+from oxa.anthropic.messages.encode import encode_request as encode_anthropic
 from oxa.google.gemini.encode import encode_request as encode_gemini
 from oxa.google.gemini.encode import encode_response as encode_gemini_response
 from oxa.google.interactions.encode import (
@@ -12,6 +13,7 @@ from oxa.google.interactions.encode import (
 )
 from oxa.ir import (
     COMPACTION_ITEM_LOSS_DETAIL,
+    CompactionItem,
     CompactionItemBlock,
     Loss,
     Message,
@@ -29,6 +31,8 @@ from oxa.ir import (
 from oxa.jev.encode import encode_request as encode_jev
 from oxa.jev.encode import encode_response as encode_jev_response
 from oxa.jev.decode import decode_request as decode_jev_request
+from oxa.openai.chatcompletions.encode import encode_request as encode_chatcompletions
+from oxa.openai.responses.encode import encode_request as encode_responses
 
 
 def base_request(groups: list[ToolChangeGroup]) -> Request:
@@ -41,6 +45,9 @@ def base_request(groups: list[ToolChangeGroup]) -> Request:
 class ToolChangeValidationTest(unittest.TestCase):
     def encoders(self):
         return {
+            "anthropic": encode_anthropic,
+            "chatcompletions": encode_chatcompletions,
+            "responses": encode_responses,
             "gemini": encode_gemini,
             "interactions": encode_interactions,
             "jev": encode_jev,
@@ -77,6 +84,32 @@ class ToolChangeValidationTest(unittest.TestCase):
                 ]
                 with self.assertRaises(ValueError):
                     encode(base_request(bad_shape))
+
+    def test_out_of_range_compaction_items_are_rejected(self) -> None:
+        for name, encode in self.encoders().items():
+            with self.subTest(face=name):
+                encode(
+                    dataclasses.replace(
+                        base_request([]),
+                        compaction_items=[
+                            CompactionItem(encrypted_content="cipher", after_message=-1)
+                        ],
+                    )
+                )
+                for after in (-2, len(base_request([]).messages)):
+                    with self.subTest(face=name, after=after):
+                        with self.assertRaises(ValueError):
+                            encode(
+                                dataclasses.replace(
+                                    base_request([]),
+                                    compaction_items=[
+                                        CompactionItem(
+                                            encrypted_content="cipher",
+                                            after_message=after,
+                                        )
+                                    ],
+                                )
+                            )
 
 
 class CompactionResponseDetailTest(unittest.TestCase):
