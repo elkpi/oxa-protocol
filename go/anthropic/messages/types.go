@@ -547,6 +547,36 @@ type StopDetailsWire struct {
 	Resumption  *ResumptionWire `json:"resumption,omitempty"`
 }
 
+// UnmarshalJSON rejects an explicit null resumption member; the response
+// contract requires an object when the member is present.
+func (s *StopDetailsWire) UnmarshalJSON(data []byte) error {
+	var raw struct {
+		Type        *string         `json:"type"`
+		Category    *string         `json:"category"`
+		Explanation *string         `json:"explanation"`
+		Resumption  json.RawMessage `json:"resumption"`
+	}
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	if raw.Type != nil {
+		s.Type = *raw.Type
+	}
+	s.Category = raw.Category
+	s.Explanation = raw.Explanation
+	if len(raw.Resumption) > 0 {
+		if string(bytes.TrimSpace(raw.Resumption)) == "null" {
+			return fmt.Errorf("stop_details.resumption must be an object")
+		}
+		var r ResumptionWire
+		if err := json.Unmarshal(raw.Resumption, &r); err != nil {
+			return err
+		}
+		s.Resumption = &r
+	}
+	return nil
+}
+
 // Response is the Anthropic Messages wire response object.
 type Response struct {
 	ID                string           `json:"id"`
