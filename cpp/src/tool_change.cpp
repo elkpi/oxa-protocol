@@ -106,8 +106,11 @@ Status validate_tool_availability(const Request& request) {
         return decoded.ok() ? ok_status() : decoded.status();
     };
     for (std::size_t i = 0; i < request.compaction_items.size(); ++i) {
-        const auto after = request.compaction_items[i].after_message;
-        if (after < -1 || after >= static_cast<std::int64_t>(request.messages.size())) {
+        const auto& item = request.compaction_items[i];
+        if (item.encrypted_content.empty()) {
+            return invalid_argument("ir: compaction_items[" + std::to_string(i) + "].encrypted_content is required");
+        }
+        if (item.after_message < -1 || item.after_message >= static_cast<std::int64_t>(request.messages.size())) {
             return invalid_argument("ir: compaction_items[" + std::to_string(i) + "].after_message is out of range");
         }
     }
