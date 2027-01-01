@@ -18,6 +18,9 @@ func EncodeRequest(req *ir.Request, opts ...Option) (*Request, []ir.Loss, error)
 	if ir.HasRunningToolResults(req) {
 		return nil, nil, fmt.Errorf("jev: async tool result %q has no equivalent on the target face (spec/12 N-AN-24)", ir.ToolResultStatusRunning)
 	}
+	if err := ir.ValidateToolChangeAvailability(req); err != nil {
+		return nil, nil, err
+	}
 	o := newOptions(opts...)
 	var losses []ir.Loss
 
@@ -85,6 +88,9 @@ func requestLosses(req *ir.Request) []ir.Loss {
 	if len(req.Native) > 0 {
 		losses = append(losses, jev10("native", "native"))
 	}
+	for i := range req.CompactionItems {
+		losses = append(losses, ir.Loss{Path: fmt.Sprintf("compaction_items[%d]", i), Field: "type", Reason: ir.LossUnsupportedSemantic, Detail: ir.CompactionItemLossDetail})
+	}
 	if len(req.ToolChangeGroups) > 0 {
 		losses = append(losses, ir.Loss{Path: "tool_change_groups", Field: "tool_change_groups", Reason: ir.LossUnsupportedSemantic, Detail: "N-JEV-10: positional availability has no Jev equivalent"})
 	}
@@ -97,9 +103,13 @@ func requestLosses(req *ir.Request) []ir.Loss {
 // content has no Jev destination and reports a loss.
 func stateFromIR(req *ir.Request, questions map[string]Question) (string, []ir.Loss, error) {
 	var sysParts []string
-	for _, b := range req.System {
+	var losses []ir.Loss
+	for i, b := range req.System {
 		if b.Text != "" {
 			sysParts = append(sysParts, b.Text)
+		}
+		for k, ann := range b.Native {
+			losses = append(losses, ir.Loss{Path: fmt.Sprintf("system[%d].native[%d]", i, k), Field: ann.Kind, Reason: ir.LossUnmappedField, Detail: "Jev has no native annotation representation"})
 		}
 	}
 	if len(sysParts) == 0 {
@@ -109,7 +119,6 @@ func stateFromIR(req *ir.Request, questions map[string]Question) (string, []ir.L
 	for id, q := range questions {
 		expected[id] = q.Type
 	}
-	var losses []ir.Loss
 	for i, msg := range req.Messages {
 		for j, block := range msg.Content {
 			if err := ir.ValidateBlockStandardFields(block, fmt.Sprintf("messages[%d].content[%d]", i, j)); err != nil {
@@ -429,11 +438,15 @@ func EncodeResponse(resp *ir.Response, opts ...Option) (*Response, []ir.Loss, er
 			texts = append(texts, tb.Text)
 			continue
 		}
+		detail := "N-JEV-15: non-text blocks are excluded from answers"
+		if _, ok := b.(ir.CompactionItemBlock); ok {
+			detail = ir.CompactionItemLossDetail
+		}
 		losses = append(losses, ir.Loss{
 			Path:   fmt.Sprintf("content[%d]", i),
 			Field:  "type",
 			Reason: ir.LossUnsupportedSemantic,
-			Detail: "N-JEV-15: non-text blocks are excluded from answers",
+			Detail: detail,
 		})
 	}
 	if len(texts) == 0 {
