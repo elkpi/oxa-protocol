@@ -1106,3 +1106,80 @@ fn schema_sources_follow_tools_past_a_native_member() {
         Some(r#"{ "type":"OBJECT", "title":"second" }"#)
     );
 }
+
+#[test]
+fn positional_tool_changes_are_validated_and_compaction_uses_canonical_loss() {
+    let base: oxa_ir::Request = serde_json::from_value(serde_json::json!({
+        "model": "m",
+        "messages": [
+            {"role": "user", "content": [{"type": "text", "text": "a"}]},
+            {"role": "user", "content": [{"type": "text", "text": "b"}]}
+        ]
+    }))
+    .unwrap();
+    let group = |index: usize, dual: bool| oxa_ir::ToolChangeGroup {
+        message_index: index,
+        content_index: -1,
+        parts: vec![oxa_ir::ToolChangePart::Change {
+            change: Box::new(oxa_ir::ToolChange {
+                op: oxa_ir::ToolChangeOp::Add,
+                tool: Some(
+                    serde_json::from_value(
+                        serde_json::json!({"name":"f","input_schema":{"type":"object"}}),
+                    )
+                    .unwrap(),
+                ),
+                reference: if dual {
+                    Some(oxa_ir::ToolChangeRef {
+                        ref_type: "tool_reference".into(),
+                        name: "f".into(),
+                        server_name: None,
+                        extra: None,
+                    })
+                } else {
+                    None
+                },
+                native: Vec::new(),
+                extra: None,
+                tool_extra: None,
+                definition_extra: None,
+            }),
+        }],
+        id: None,
+        extra: None,
+    };
+    for req in [
+        oxa_ir::Request {
+            tool_change_groups: vec![group(99, false)],
+            ..base.clone()
+        },
+        oxa_ir::Request {
+            tool_change_groups: vec![group(1, true)],
+            ..base.clone()
+        },
+    ] {
+        assert!(oxa_gemini::encode_request(&req, &oxa_gemini::Config::default()).is_err());
+        assert!(
+            oxa_gemini::interactions::encode_request_json(&req, &oxa_gemini::Config::default())
+                .is_err()
+        );
+    }
+
+    let resp: oxa_ir::Response = serde_json::from_value(serde_json::json!({
+        "id": "r",
+        "model": "m",
+        "content": [
+            {"type": "compaction_item", "encrypted_content": "cipher"},
+            {"type": "text", "text": "hi"}
+        ],
+        "stop_reason": "end_turn",
+        "usage": {"input_tokens": 1, "output_tokens": 1}
+    }))
+    .unwrap();
+    let (_, g_losses) = oxa_gemini::encode_response(&resp, &oxa_gemini::Config::default()).unwrap();
+    assert_eq!(g_losses[0].detail, oxa_ir::COMPACTION_ITEM_LOSS_DETAIL);
+    let (_, ix_losses) =
+        oxa_gemini::interactions::encode_response_json(&resp, &oxa_gemini::Config::default())
+            .unwrap();
+    assert_eq!(ix_losses[0].detail, oxa_ir::COMPACTION_ITEM_LOSS_DETAIL);
+}

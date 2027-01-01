@@ -396,3 +396,49 @@ fn raw_json_response_rejects_invalid_usage() {
     let raw = r#"{"model":"m","answers":{"q":{"type":"noul","noul":1}},"usage":{"input_tokens":-1,"output_tokens":2}}"#;
     assert!(oxa_jev::decode_response_json(raw, &Config::default()).is_err());
 }
+
+#[test]
+fn tool_changes_are_validated_and_compaction_uses_canonical_loss() {
+    let base: oxa_ir::Request = serde_json::from_value(serde_json::json!({
+        "model": "m",
+        "messages": [{"role": "user", "content": [{"type": "text", "text": "a"}]}]
+    }))
+    .unwrap();
+    let mut bad = base.clone();
+    bad.tool_change_groups = vec![oxa_ir::ToolChangeGroup {
+        message_index: 99,
+        content_index: -1,
+        parts: vec![oxa_ir::ToolChangePart::Text {
+            text: "note".into(),
+            native: Vec::new(),
+        }],
+        id: None,
+        extra: None,
+    }];
+    assert!(oxa_jev::encode_request(&bad, &Config::default()).is_err());
+
+    let req = oxa_jev::decode_request_json(
+        r#"{"model":"m","state":"state","questions":{"q":{"type":"noul","instructions":"q?"}}}"#,
+        &Config::default(),
+    )
+    .unwrap()
+    .0;
+    let mut with_system_native = req;
+    with_system_native.system = vec![oxa_ir::SystemBlock::Text {
+        text: "state".into(),
+        role: String::new(),
+        native: vec![oxa_ir::NativeAnnotation {
+            source: "anthropic".into(),
+            kind: "cache_control".into(),
+            value: r#"{"type":"ephemeral"}"#.into(),
+            omission: None,
+            projection: None,
+        }],
+    }];
+    let (_, j_losses) = oxa_jev::encode_request(&with_system_native, &Config::default()).unwrap();
+    assert!(
+        j_losses
+            .iter()
+            .any(|l| l.path == "system[0].native[0]" && l.reason == LossReason::UnmappedField)
+    );
+}
