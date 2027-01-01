@@ -29,6 +29,8 @@ fn validate_change(change: &ToolChange, path: &str) -> Result<(), Error> {
     Ok(())
 }
 
+/// Validates compaction placement, positional tool-change bounds, and change
+/// shapes for directly constructed requests as well as decoded documents.
 pub fn validate_tool_availability(request: &Request) -> Result<(), Error> {
     for (i, message) in request.messages.iter().enumerate() {
         for (j, block) in message.content.iter().enumerate() {
@@ -60,6 +62,11 @@ pub fn validate_tool_availability(request: &Request) -> Result<(), Error> {
         }
     }
     for (i, item) in request.compaction_items.iter().enumerate() {
+        if item.encrypted_content.is_empty() {
+            return Err(Error::Custom(format!(
+                "ir: compaction_items[{i}].encrypted_content is required"
+            )));
+        }
         if item.after_message < -1 || item.after_message >= request.messages.len() as isize {
             return Err(Error::Custom(format!(
                 "ir: compaction_items[{i}].after_message is out of range"
