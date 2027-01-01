@@ -935,6 +935,19 @@ impl<'de> Deserialize<'de> for SourceWire {
     }
 }
 
+fn deserialize_present_resumption<'de, D>(deserializer: D) -> Result<Option<Value>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let value = Value::deserialize(deserializer)?;
+    if value.is_null() {
+        return Err(serde::de::Error::custom(
+            "stop_details.resumption must be an object",
+        ));
+    }
+    Ok(Some(value))
+}
+
 /// The Anthropic Messages wire response object.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -945,7 +958,12 @@ pub struct StopDetailsWire {
     pub category: Option<String>,
     #[serde(rename = "explanation")]
     pub explanation: Option<String>,
-    #[serde(rename = "resumption", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        rename = "resumption",
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_present_resumption"
+    )]
     pub resumption: Option<Value>,
 }
 
