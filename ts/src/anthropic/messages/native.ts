@@ -35,7 +35,10 @@ import {
   NATIVE_KIND_DISABLE_PARALLEL_TOOL_USE,
   NATIVE_KIND_PROMPT_CACHE_KEY,
   NATIVE_KIND_PROMPT_CACHE_OPTIONS,
+  NATIVE_KIND_RESUMPTION,
   NATIVE_SOURCE_OPENAI,
+  RESUMPTION_DECODE_LOSS_DETAIL,
+  RESUMPTION_LOSS_DETAIL,
   STREAM_OPTIONS_LOSS_DETAIL,
   PROMPT_CACHE_KEY_LOSS_DETAIL,
   PROMPT_CACHE_OPTIONS_LOSS_DETAIL,
@@ -778,6 +781,65 @@ export function decodeRequestNative(
     }
   }
 
+  // 7. resumption
+  if (
+    "resumption" in wire &&
+    wire.resumption !== undefined &&
+    wire.resumption !== null
+  ) {
+    if (typeof wire.resumption !== "object" || Array.isArray(wire.resumption)) {
+      throw new OxaError(
+        "invalid-input",
+        "anthropic: resumption must be an object or null",
+      );
+    }
+    const obj = wire.resumption as Record<string, JsonValue>;
+    const typ = obj.type;
+    if (typ !== "enabled" && typ !== "disabled") {
+      throw new OxaError(
+        "invalid-input",
+        `anthropic: resumption.type must be enabled or disabled`,
+      );
+    }
+    const hasToken = Object.prototype.hasOwnProperty.call(obj, "token");
+    if (typ === "disabled" && hasToken) {
+      throw new OxaError(
+        "invalid-input",
+        "anthropic: resumption token is not allowed with disabled",
+      );
+    }
+    let token: string | undefined;
+    if (hasToken && obj.token !== null) {
+      if (typeof obj.token !== "string") {
+        throw new OxaError(
+          "invalid-input",
+          "anthropic: resumption.token must be a string or null",
+        );
+      }
+      token = obj.token;
+    }
+    const canonical = canonicalizeJson({
+      ...(token === undefined ? {} : { token }),
+      type: typ,
+    } as JsonValue);
+    reqNative.push({
+      source: NATIVE_SOURCE_ANTHROPIC,
+      kind: NATIVE_KIND_RESUMPTION,
+      value: stringifyJson(canonical),
+      omission: {
+        field: "resumption",
+        reason: "unsupported-semantic" as const,
+        detail: RESUMPTION_LOSS_DETAIL,
+      },
+    });
+    losses.push({
+      path: "resumption",
+      field: "resumption",
+      reason: "unsupported-semantic",
+      detail: RESUMPTION_DECODE_LOSS_DETAIL,
+    });
+  }
+
   return {
     ...request,
     ...(reqNative.length > 0 ? { native: reqNative } : {}),
@@ -956,6 +1018,34 @@ export function encodeRequestNative(
             "anthropic: cannot specify disable_parallel_tool_use when tool_choice is none or not specified",
           );
         }
+        break;
+      }
+      case NATIVE_KIND_RESUMPTION: {
+        const parsed = JSON.parse(n.value) as Record<string, JsonValue>;
+        const typ = parsed.type;
+        if (typ !== "enabled" && typ !== "disabled") {
+          throw new OxaError(
+            "invalid-input",
+            `anthropic: resumption annotation type is invalid`,
+          );
+        }
+        if (typ === "disabled" && "token" in parsed) {
+          throw new OxaError(
+            "invalid-input",
+            "anthropic: resumption annotation token is not allowed with disabled",
+          );
+        }
+        const token = parsed.token;
+        if (token !== undefined && typeof token !== "string") {
+          throw new OxaError(
+            "invalid-input",
+            "anthropic: resumption annotation token must be a string",
+          );
+        }
+        wire.resumption = {
+          type: typ,
+          ...(typeof token === "string" ? { token } : {}),
+        };
         break;
       }
       default:

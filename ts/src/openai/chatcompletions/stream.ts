@@ -17,6 +17,7 @@ import {
   COMPACTION_ITEM_LOSS_DETAIL,
   WEB_SEARCH_HISTORY_LOSS_DETAIL,
   type Event,
+  type Resumption,
   type SignatureBinding,
   type SignatureCollector,
   type SignatureOrigin,
@@ -24,6 +25,7 @@ import {
   type Terminal,
   type Usage,
 } from "../../ir/index.js";
+import { RESUMPTION_LOSS_DETAIL } from "../../ir/native.js";
 import {
   isJsonNumber,
   jsonText,
@@ -1007,6 +1009,7 @@ export class ChatCompletionsStreamEncoder {
             event.stop_reason,
             event.usage,
             this.#terminalFacts ? event.terminal : undefined,
+            event.resumption,
           );
         } catch (error) {
           this.#eventOrdinal--;
@@ -1312,6 +1315,7 @@ export class ChatCompletionsStreamEncoder {
     stopReason: StopReason,
     usage: Usage,
     terminal?: Terminal,
+    resumption?: Resumption,
   ): ConversionResult<readonly ChatCompletionsChunk[]> {
     if (!this.#started || this.#active !== undefined)
       this.#lifecycle("message_delta out of grammar order");
@@ -1360,6 +1364,13 @@ export class ChatCompletionsStreamEncoder {
     }
     const finishReason = this.#finishReason(effectiveStopReason, losses);
     losses.push(...cacheWriteDetailsOmissions(usage));
+    if (resumption !== undefined)
+      losses.push({
+        path: "stop_details.resumption",
+        field: "resumption",
+        reason: "unsupported-semantic",
+        detail: RESUMPTION_LOSS_DETAIL,
+      });
     if (this.#orderingDegrade)
       losses.push({
         path: "events",

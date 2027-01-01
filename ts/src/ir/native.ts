@@ -28,6 +28,15 @@ export const NATIVE_KIND_MAX_COMPLETION_TOKENS = "max_completion_tokens";
 export const NATIVE_KIND_TOP_K = "top_k";
 export const NATIVE_KIND_DISABLE_PARALLEL_TOOL_USE =
   "disable_parallel_tool_use";
+export const NATIVE_KIND_RESUMPTION = "resumption";
+export const RESUMPTION_LOSS_DETAIL =
+  "Anthropic resumption token has no equivalent on the target face";
+export const RESUMPTION_DECODE_LOSS_DETAIL =
+  "Anthropic resumption has no IR equivalent";
+export const RESUMPTION_UNKNOWN_TYPE_LOSS_DETAIL =
+  "unknown Anthropic resumption type preserved as written";
+export const INCOMPLETE_CONTENT_LOSS_DETAIL =
+  "Anthropic incomplete_content is view-only and has no IR equivalent";
 export const NATIVE_KIND_PROMPT_CACHE_KEY = "prompt_cache_key";
 export const NATIVE_KIND_PROMPT_CACHE_OPTIONS = "prompt_cache_options";
 export const NATIVE_KIND_PROMPT_CACHE_BREAKPOINT = "prompt_cache_breakpoint";
@@ -628,6 +637,54 @@ function validateAnnotations(
             );
           }
           break;
+        case NATIVE_KIND_RESUMPTION: {
+          if (host !== "request") {
+            throw new OxaError(
+              "invalid-input",
+              `${path}: anthropic ${ann.kind} is only allowed on Request`,
+            );
+          }
+          if (
+            parsedJson === null ||
+            typeof parsedJson !== "object" ||
+            Array.isArray(parsedJson)
+          ) {
+            throw new OxaError(
+              "invalid-input",
+              `invalid resumption ${JSON.stringify(parsedJson)}`,
+            );
+          }
+          const obj = parsedJson as Record<string, unknown>;
+          for (const key of Object.keys(obj)) {
+            if (key !== "type" && key !== "token") {
+              throw new OxaError(
+                "invalid-input",
+                `invalid resumption member "${key}"`,
+              );
+            }
+          }
+          if (obj.type !== "enabled" && obj.type !== "disabled") {
+            throw new OxaError(
+              "invalid-input",
+              `invalid resumption type ${JSON.stringify(obj.type)}`,
+            );
+          }
+          if ("token" in obj) {
+            if (obj.type === "disabled") {
+              throw new OxaError(
+                "invalid-input",
+                "resumption token is not allowed with disabled",
+              );
+            }
+            if (typeof obj.token !== "string") {
+              throw new OxaError(
+                "invalid-input",
+                `invalid resumption token ${JSON.stringify(obj.token)}`,
+              );
+            }
+          }
+          break;
+        }
       }
     } else if (ann.source === NATIVE_SOURCE_OPENAI) {
       switch (ann.kind) {
@@ -1356,6 +1413,16 @@ function appendOmissionLoss(
         field,
         reason,
         ...(ann.omission?.detail ? { detail: ann.omission.detail } : {}),
+      });
+      return;
+    }
+    case NATIVE_KIND_RESUMPTION: {
+      if (target === "anthropic") return;
+      losses.push({
+        path,
+        field: ann.omission?.field || "resumption",
+        reason: ann.omission?.reason || "unsupported-semantic",
+        detail: ann.omission?.detail || RESUMPTION_LOSS_DETAIL,
       });
       return;
     }

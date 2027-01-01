@@ -19,6 +19,7 @@ import {
 } from "../../json/index.js";
 import type { ConversionResult, Loss } from "../../loss.js";
 import { mapModel } from "../../modelmap.js";
+import { RESUMPTION_LOSS_DETAIL } from "../../ir/native.js";
 import type { GeminiOptions } from "./request.js";
 import { encodeUsage } from "./response.js";
 
@@ -261,6 +262,13 @@ export class GeminiStreamEncoder {
             this.#error(message),
           );
           losses.push(...usage.losses);
+          if (event.resumption !== undefined)
+            losses.push({
+              path: "stop_details.resumption",
+              field: "resumption",
+              reason: "unsupported-semantic",
+              detail: RESUMPTION_LOSS_DETAIL,
+            });
           this.#terminal = true;
           return {
             value: [

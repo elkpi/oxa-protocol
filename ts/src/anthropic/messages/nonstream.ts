@@ -73,6 +73,8 @@ import {
   DOCUMENT_CONTEXT_LOSS_DETAIL,
   DOCUMENT_CITATIONS_LOSS_DETAIL,
   NATIVE_KIND_PROMPT_CACHE_BREAKPOINT,
+  INCOMPLETE_CONTENT_LOSS_DETAIL,
+  RESUMPTION_UNKNOWN_TYPE_LOSS_DETAIL,
   breakpointTranslationLosses,
 } from "../../ir/native.js";
 import type {
@@ -86,6 +88,7 @@ import type {
   ReasoningEffort,
   Request,
   Response,
+  Resumption,
   Terminal,
   TextBlock,
   TextCitation,
@@ -851,11 +854,8 @@ function decodeResponseObject(
     stopReason = "other";
     losses.push(loss("stop_reason", "stop_reason", "unmapped-value"));
   }
-  if (
-    nativeStop === "refusal" &&
-    wire.stop_details !== undefined &&
-    wire.stop_details !== null
-  ) {
+  let resumption: Resumption | undefined;
+  if (wire.stop_details !== undefined && wire.stop_details !== null) {
     if (
       typeof wire.stop_details !== "object" ||
       Array.isArray(wire.stop_details)
@@ -863,32 +863,85 @@ function decodeResponseObject(
       fail("anthropic: stop_details must be an object");
     }
     const details = wire.stop_details as Record<string, JsonValue>;
-    if (typeof details.type !== "string") {
-      fail("anthropic: stop_details.type must be a string");
-    }
-    if (details.type === "refusal") {
-      let category: string | undefined;
-      if (details.category !== undefined && details.category !== null) {
-        if (typeof details.category !== "string") {
-          fail("anthropic: stop_details.category must be a string or null");
-        }
-        category = details.category;
+    if ("resumption" in details && details.resumption !== undefined) {
+      if (
+        details.resumption === null ||
+        typeof details.resumption !== "object" ||
+        Array.isArray(details.resumption)
+      ) {
+        fail("anthropic: stop_details.resumption must be an object");
       }
-      let explanation: string | undefined;
-      if (details.explanation !== undefined && details.explanation !== null) {
-        if (typeof details.explanation !== "string") {
-          fail("anthropic: stop_details.explanation must be a string or null");
-        }
-        explanation = details.explanation;
+      const r = details.resumption as Record<string, JsonValue>;
+      if (typeof r.type !== "string" || r.type.length === 0) {
+        fail(
+          "anthropic: stop_details.resumption.type must be a non-empty string",
+        );
       }
-      if (explanation || category) {
-        content.push({
-          type: "refusal",
-          refusal: explanation ?? "",
-          ...(category === undefined ? {} : { category }),
+      if (
+        "token" in r &&
+        r.token !== undefined &&
+        r.token !== null &&
+        typeof r.token !== "string"
+      ) {
+        fail(
+          "anthropic: stop_details.resumption.token must be a string or null",
+        );
+      }
+      if (
+        r.type !== "available" &&
+        r.type !== "unavailable" &&
+        r.type !== "available_on_other_model"
+      ) {
+        losses.push({
+          path: "stop_details.resumption.type",
+          field: "type",
+          reason: "unmapped-value",
+          detail: RESUMPTION_UNKNOWN_TYPE_LOSS_DETAIL,
         });
       }
+      resumption = {
+        type: r.type,
+        ...(typeof r.token === "string" ? { token: r.token } : {}),
+      };
     }
+    if (nativeStop === "refusal") {
+      if (typeof details.type !== "string") {
+        fail("anthropic: stop_details.type must be a string");
+      }
+      if (details.type === "refusal") {
+        let category: string | undefined;
+        if (details.category !== undefined && details.category !== null) {
+          if (typeof details.category !== "string") {
+            fail("anthropic: stop_details.category must be a string or null");
+          }
+          category = details.category;
+        }
+        let explanation: string | undefined;
+        if (details.explanation !== undefined && details.explanation !== null) {
+          if (typeof details.explanation !== "string") {
+            fail(
+              "anthropic: stop_details.explanation must be a string or null",
+            );
+          }
+          explanation = details.explanation;
+        }
+        if (explanation || category) {
+          content.push({
+            type: "refusal",
+            refusal: explanation ?? "",
+            ...(category === undefined ? {} : { category }),
+          });
+        }
+      }
+    }
+  }
+  if (wire.incomplete_content !== undefined) {
+    losses.push({
+      path: "incomplete_content",
+      field: "incomplete_content",
+      reason: "unmapped-field",
+      detail: INCOMPLETE_CONTENT_LOSS_DETAIL,
+    });
   }
   const usage = object(wire.usage, "usage");
   return {
@@ -902,6 +955,7 @@ function decodeResponseObject(
             stop_sequence: string(wire.stop_sequence, "stop_sequence"),
           }
         : {}),
+      ...(resumption === undefined ? {} : { resumption }),
       usage: {
         input_tokens: whole(usage.input_tokens, "usage.input_tokens"),
         output_tokens: whole(usage.output_tokens, "usage.output_tokens"),
@@ -1431,6 +1485,47 @@ export function encodeResponse(
       : refusalBlock !== undefined
         ? ("refusal" as const)
         : response.stop_reason;
+  let wireResumption: JsonObject | undefined;
+  if (response.resumption !== undefined) {
+    if (!response.resumption.type) fail("ir: resumption type cannot be empty");
+    if (
+      response.resumption.token !== undefined &&
+      typeof response.resumption.token !== "string"
+    )
+      fail("ir: resumption token must be a string");
+    wireResumption = {
+      type: response.resumption.type,
+      ...(response.resumption.token === undefined
+        ? {}
+        : { token: response.resumption.token }),
+    };
+  }
+  let stopDetails: JsonObject | undefined;
+  if (stopReason === "refusal") {
+    stopDetails = {
+      type: "refusal",
+      category:
+        refusalBlock?.category && refusalBlock.category.length > 0
+          ? refusalBlock.category
+          : null,
+      explanation:
+        refusalBlock?.refusal && refusalBlock.refusal.length > 0
+          ? refusalBlock.refusal
+          : null,
+    };
+  }
+  if (wireResumption !== undefined) {
+    if (stopDetails === undefined) {
+      stopDetails = {
+        type: stopReason,
+        category: null,
+        explanation: null,
+        resumption: wireResumption,
+      };
+    } else {
+      stopDetails = { ...stopDetails, resumption: wireResumption };
+    }
+  }
   return {
     value: {
       id: response.id,
@@ -1450,21 +1545,7 @@ export function encodeResponse(
           : encoded;
       })(),
       stop_reason: stopReason,
-      ...(stopReason === "refusal"
-        ? {
-            stop_details: {
-              type: "refusal",
-              category:
-                refusalBlock?.category && refusalBlock.category.length > 0
-                  ? refusalBlock.category
-                  : null,
-              explanation:
-                refusalBlock?.refusal && refusalBlock.refusal.length > 0
-                  ? refusalBlock.refusal
-                  : null,
-            },
-          }
-        : {}),
+      ...(stopDetails === undefined ? {} : { stop_details: stopDetails }),
       ...(stopReason === "stop_sequence" && response.stop_sequence !== undefined
         ? { stop_sequence: response.stop_sequence }
         : {}),
