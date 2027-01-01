@@ -668,8 +668,62 @@ export function decodeRequest(document: JsonValue): Request {
   return request;
 }
 
+/** Validates positional tool-change boundaries and change targets. */
+export function validateToolChangeAvailability(request: Request): void {
+  request.messages.forEach((message, i) =>
+    message.content.forEach((block, j) => {
+      if (block.type === "compaction" && (i !== 0 || j !== 0))
+        invalid("ir: compaction block must be the first block of messages[0]");
+    }),
+  );
+  (request.tool_change_groups ?? []).forEach((group, i) => {
+    const message = group.message_index;
+    const content = group.content_index;
+    if (
+      !Number.isSafeInteger(message) ||
+      message < 0 ||
+      message > request.messages.length
+    )
+      invalid(`ir: tool_change_groups[${i}].message_index out of range`);
+    if (
+      !Number.isSafeInteger(content) ||
+      content < -1 ||
+      (content >= 0 &&
+        (message >= request.messages.length ||
+          content > request.messages[message]!.content.length))
+    )
+      invalid(`ir: tool_change_groups[${i}].content_index out of range`);
+    for (const [j, part] of group.parts.entries()) {
+      const path = `tool_change_groups[${i}].parts[${j}]`;
+      if (part.type === "text") continue;
+      if (part.type !== "tool_change" || part.change === undefined)
+        invalid(`ir: ${path} has an invalid part`);
+      const change = part.change;
+      if (
+        (change.op !== "add" && change.op !== "remove") ||
+        (change.tool === undefined) === (change.ref === undefined) ||
+        (change.op === "remove" && change.tool !== undefined)
+      )
+        invalid(`ir: ${path} has an invalid change target`);
+      if (change.ref !== undefined) {
+        const ref = change.ref;
+        const valid =
+          ref.type === "tool_reference"
+            ? Boolean(ref.name) && !ref.server_name
+            : ref.type === "mcp_tool_reference"
+              ? Boolean(ref.name && ref.server_name)
+              : ref.type === "mcp_toolset_reference"
+                ? !ref.name && Boolean(ref.server_name)
+                : false;
+        if (!valid) invalid(`ir: ${path} has an invalid tool reference`);
+      }
+    }
+  });
+}
+
 /** Enforces request conversation invariants INV-2 through INV-4. */
 export function validateRequest(request: Request): void {
+  validateToolChangeAvailability(request);
   validateNativeRequest(request);
   for (let i = 0; i < (request.compaction_items?.length ?? 0); i += 1) {
     const item = request.compaction_items![i]!;

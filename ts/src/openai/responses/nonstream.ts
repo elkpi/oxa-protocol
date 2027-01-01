@@ -1998,8 +1998,6 @@ export function encodeRequest(
       ].sort((a, b) => a - b);
       let start = 0;
       for (const boundary of boundaries) {
-        if (boundary < start || boundary > message.content.length)
-          fail(`tool_change_groups content_index out of range`);
         if (boundary > start) emitAssistantSegment(start, boundary);
         emitGroups(index, boundary, items);
         start = boundary;
@@ -2021,8 +2019,6 @@ export function encodeRequest(
     else {
       let start = 0;
       for (const boundary of boundaries) {
-        if (boundary < start || boundary > message.content.length)
-          fail(`tool_change_groups content_index out of range`);
         if (boundary > start)
           encodeUserMessage(
             items,
