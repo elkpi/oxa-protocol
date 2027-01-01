@@ -32,6 +32,18 @@ fn loss(path: &str, field: &str, reason: LossReason, detail: &str) -> Loss {
         detail: detail.to_string(),
     }
 }
+fn foreign_native_losses(native: &[NativeAnnotation], loc: &str, losses: &mut Vec<Loss>) {
+    for ann in native {
+        if ann.source != "google" {
+            losses.push(loss(
+                &format!("{loc}.native.{}", ann.kind),
+                &ann.kind,
+                LossReason::UnmappedField,
+                &format!("Gemini {} has no IR equivalent", ann.kind),
+            ));
+        }
+    }
+}
 
 fn unmapped(path: &str, field: &str) -> Loss {
     loss(
@@ -253,8 +265,10 @@ impl PartsEncoder<'_> {
                     thinking,
                     signature,
                     kind,
+                    native,
                     ..
                 } => {
+                    foreign_native_losses(native, &loc, losses);
                     let signature = resolve_gate_signature(
                         gate,
                         refs,
@@ -328,6 +342,7 @@ impl PartsEncoder<'_> {
                     media_type,
                     data,
                     url,
+                    native,
                     ..
                 } => {
                     if let Some(data) = data {
@@ -357,12 +372,14 @@ impl PartsEncoder<'_> {
                             "gemini: {loc} image carries neither data nor url"
                         )));
                     }
+                    foreign_native_losses(native, &loc, losses);
                 }
                 Block::Document {
                     media_type,
                     data,
                     url,
                     file_id,
+                    native,
                     ..
                 } => {
                     if file_id.is_some()
@@ -397,12 +414,14 @@ impl PartsEncoder<'_> {
                             "gemini: {loc} document carries neither data nor url"
                         )));
                     }
+                    foreign_native_losses(native, &loc, losses);
                 }
                 Block::ToolUse {
                     id,
                     name,
                     input,
                     signature,
+                    native,
                     ..
                 } => {
                     if id.is_empty() || name.is_empty() {
@@ -410,6 +429,7 @@ impl PartsEncoder<'_> {
                             "gemini: {loc} functionCall requires non-empty id and name"
                         )));
                     }
+                    foreign_native_losses(native, &loc, losses);
                     if !*saw_call && signature.as_deref().is_none_or(str::is_empty) {
                         losses.push(loss(
                             &loc,
@@ -451,6 +471,7 @@ impl PartsEncoder<'_> {
                     native,
                     ..
                 } => {
+                    foreign_native_losses(native, &loc, losses);
                     let call = call_of(calls, tool_use_id)?;
                     let (response, parts_children, native_text) = encode_function_response(
                         content,
@@ -492,12 +513,28 @@ impl PartsEncoder<'_> {
                         ..Part::default()
                     });
                 }
+                Block::CompactionItem { .. } => {
+                    losses.push(loss(
+                        &loc,
+                        "type",
+                        LossReason::UnsupportedSemantic,
+                        oxa_ir::COMPACTION_ITEM_LOSS_DETAIL,
+                    ));
+                }
                 Block::CustomToolUse { .. } | Block::CustomToolResult { .. } => {
                     losses.push(loss(
                         &loc,
                         "type",
                         LossReason::UnsupportedSemantic,
                         "Gemini has no custom tool representation",
+                    ));
+                }
+                Block::Compaction { .. } => {
+                    losses.push(loss(
+                        &loc,
+                        "type",
+                        LossReason::UnsupportedSemantic,
+                        "Anthropic compaction block cannot be represented on the target face",
                     ));
                 }
                 _ => {
@@ -536,12 +573,14 @@ fn encode_function_response(
             text,
             signature: None,
             phase,
+            native: inner_native,
             ..
         } = &content[0]
         && let Ok(parsed @ Value::Object(_)) = serde_json::from_str::<Value>(&raw_annotation)
         && crate::decode::function_response_text(&parsed, &raw_annotation)
             == (text.clone(), is_error)
     {
+        foreign_native_losses(inner_native, &format!("{path}.content[0]"), losses);
         losses.extend(oxa_ir::phase_omissions(
             &format!("{path}.content[0].phase"),
             phase.as_deref(),
@@ -561,8 +600,10 @@ fn encode_function_response(
             Block::Text {
                 text: inner_text,
                 phase,
+                native: inner_native,
                 ..
             } => {
+                foreign_native_losses(inner_native, &inner_path, losses);
                 losses.extend(oxa_ir::phase_omissions(
                     &format!("{inner_path}.phase"),
                     phase.as_deref(),
@@ -840,8 +881,17 @@ fn encode_request_with_plan(
             "gemini: async tool result \"running\" has no equivalent on the target face (spec/12 N-AN-24)",
         ));
     }
+    oxa_ir::validate_tool_availability(request).map_err(|err| Error::new(err.to_string()))?;
     oxa_ir::validate_native_request(request).map_err(|err| Error::new(err.to_string()))?;
     let mut losses = Vec::new();
+    for (index, _item) in request.compaction_items.iter().enumerate() {
+        losses.push(loss(
+            &format!("compaction_items[{index}]"),
+            "type",
+            LossReason::UnsupportedSemantic,
+            oxa_ir::COMPACTION_ITEM_LOSS_DETAIL,
+        ));
+    }
     for (index, group) in request.tool_change_groups.iter().enumerate() {
         if group.parts.is_empty() {
             losses.push(loss(
@@ -999,6 +1049,16 @@ fn encode_request_with_plan(
                         LossReason::UnmappedField,
                         "Gemini has no strict field",
                     ));
+                }
+                for ann in &tool.native {
+                    if ann.source != "google" {
+                        losses.push(loss(
+                            &format!("{path}.native.{}", ann.kind),
+                            &ann.kind,
+                            LossReason::UnmappedField,
+                            &format!("Gemini {} has no IR equivalent", ann.kind),
+                        ));
+                    }
                 }
                 out.tools.push(WireTool {
                     function_declarations: vec![declaration],
