@@ -71,6 +71,7 @@ export {
   decodeResponse,
   encodeRequest,
   encodeResponse,
+  hasRunningToolResults,
   validateCitation,
   validateCitationValue,
   validateRequest,

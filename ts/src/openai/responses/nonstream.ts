@@ -41,6 +41,7 @@ import {
   parseUsageInteger,
   validateCitation,
   validateRequest,
+  hasRunningToolResults,
   validateWebCitation,
   validateWebCitations,
   ENCRYPTED_CONTENT_LOSS_DETAIL,
@@ -1632,6 +1633,10 @@ export function encodeRequest(
   request: Request,
   options: NonstreamOptions = {},
 ): ConversionResult<JsonObject> {
+  if (hasRunningToolResults(request))
+    fail(
+      'async tool result "running" has no equivalent on the target face (spec/12 N-AN-24)',
+    );
   validateRequest(request);
   for (
     let messageIndex = 0;
@@ -2737,6 +2742,14 @@ function encodeUserMessage(
       continue;
     }
     if (result.block.type === "custom_tool_result") {
+      if (result.block.status === "failed")
+        losses.push(
+          loss(
+            `messages[${messageIndex}].content[${result.index}].status`,
+            "status",
+            "unmapped-field",
+          ),
+        );
       items.push({
         type: "custom_tool_call_output",
         call_id: result.block.tool_use_id,

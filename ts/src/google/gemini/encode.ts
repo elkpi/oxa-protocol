@@ -11,6 +11,7 @@ import {
   toolHost,
   validateTerminal,
   validateRequest,
+  hasRunningToolResults,
   validateUsage,
   phaseOmissions,
   thinkingKindOmissions,
@@ -362,6 +363,10 @@ function encodeRequestWithPlan(
   plan: StrictRequestPlan | undefined,
   options: GeminiEncodeOptions,
 ): ConversionResult<JsonObject> {
+  if (hasRunningToolResults(req))
+    fail(
+      'async tool result "running" has no equivalent on the target face (spec/12 N-AN-24)',
+    );
   validateRequest(req);
   const gate = requestSignatureGate(req, "generate_content", "gemini", options);
   const losses: Loss[] = [];
