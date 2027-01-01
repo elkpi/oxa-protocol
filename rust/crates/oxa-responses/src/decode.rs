@@ -1239,6 +1239,7 @@ fn decode_response_impl(
             stop_reason,
             stop_sequence: None,
             usage: decode_usage(wire.usage.as_ref())?,
+            resumption: None,
         },
         losses,
     ))

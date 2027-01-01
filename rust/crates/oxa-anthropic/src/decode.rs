@@ -648,7 +648,6 @@ pub fn decode_response(wire: &Response, config: &Config) -> Result<(IrResponse, 
         stop_sequence: non_empty(wire.stop_sequence.clone()),
         usage,
         resumption,
-        resumption: None,
     };
     Ok((resp, losses))
 }
