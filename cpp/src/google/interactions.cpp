@@ -249,7 +249,16 @@ StatusOr<ir::ToolChangeGroup> decode_system_input(
         if (!content->is_array()) return invalid("interactions: " + path + ".content must be an array");
         for (std::size_t i = 0; i < content->as_array().size(); ++i) {
             const std::string item_path = path + ".content[" + std::to_string(i) + "]";
-            auto block = content_block(content->as_array()[i], item_path, losses, false, input_audio, false);
+            // A system_input is not user content, so an audio item always takes
+            // the N-IX-4 drop detail regardless of the input-audio option.
+            const json::Value& entry = content->as_array()[i];
+            const json::Value* entry_type = entry.is_object() ? entry.get("type") : nullptr;
+            if (entry_type != nullptr && entry_type->is_string() && entry_type->as_string() == "audio") {
+                losses.push_back(make_loss(item_path, "type", "unsupported-semantic",
+                                           "Interactions media has no supported IR representation"));
+                continue;
+            }
+            auto block = content_block(entry, item_path, losses, false, input_audio, false);
             if (!block.ok()) return block.status();
             if (!block->has_value()) continue;
             if (const auto* text = std::get_if<ir::TextBlock>(&**block)) {
@@ -777,22 +786,82 @@ StatusOr<ir::TerminalConversion<ir::Response>> decode_response_with_terminal(
         std::move(conversion.losses)};
 }
 
+// Reports each annotation the Interactions face cannot carry (N-IX-23).
+static void native_annotation_losses(const std::vector<ir::NativeAnnotation>& native,
+                                     const std::string& base_path,
+                                     std::vector<ir::Loss>& losses) {
+    for (std::size_t k = 0; k < native.size(); ++k) {
+        losses.push_back(make_loss(base_path + "[" + std::to_string(k) + "]", native[k].kind,
+                                   "unmapped-field",
+                                   "Interactions has no native annotation representation"));
+    }
+}
+
+// Returns the native annotations of a block host that carries them, else nullptr.
+static const std::vector<ir::NativeAnnotation>* block_native_annotations(const ir::Block& block) {
+    if (const auto* b = std::get_if<ir::TextBlock>(&block)) return &b->native;
+    if (const auto* b = std::get_if<ir::ThinkingBlock>(&block)) return &b->native;
+    if (const auto* b = std::get_if<ir::ImageBlock>(&block)) return &b->native;
+    if (const auto* b = std::get_if<ir::DocumentBlock>(&block)) return &b->native;
+    if (const auto* b = std::get_if<ir::ToolUseBlock>(&block)) return &b->native;
+    return nullptr;
+}
+
+static void report_block_native(const ir::Block& block, const std::string& native_path,
+                                std::vector<ir::Loss>& losses) {
+    if (const auto* native = block_native_annotations(block))
+        native_annotation_losses(*native, native_path, losses);
+}
+
+static void report_tool_result_native(const ir::ToolResultBlock& result, const std::string& native_path,
+                                      std::vector<ir::Loss>& losses) {
+    for (std::size_t k = 0; k < result.native.size(); ++k) {
+        const auto& ann = result.native[k];
+        if (ann.source == "google" && ann.kind == "function_response") continue;
+        losses.push_back(make_loss(native_path + "[" + std::to_string(k) + "]", ann.kind, "unmapped-field",
+                                   "Interactions has no native annotation representation"));
+    }
+}
+
+// Reports the native annotations and non-empty extension members a
+// representable tool change carries (N-IX-23). An unrepresentable part is one
+// unsupported-semantic unit and never reaches this helper.
+static void change_member_losses(const ir::ToolChange& change, const std::string& part_path,
+                                 std::vector<ir::Loss>& losses) {
+    if (change.tool.has_value())
+        native_annotation_losses(change.tool->native, part_path + ".change.tool.native", losses);
+    if (change.ref.has_value() && !change.ref->extra.as_object().empty())
+        losses.push_back(make_loss(part_path + ".change.ref.extra", "extra", "unmapped-field",
+                                   "source-native tool change extension cannot be represented on the target face"));
+    native_annotation_losses(change.native, part_path + ".change.native", losses);
+    const std::pair<const char*, const json::Value*> extensions[] = {
+        {"extra", &change.extra}, {"tool_extra", &change.tool_extra}, {"definition_extra", &change.definition_extra}};
+    for (const auto& [field, value] : extensions) {
+        if (!value->as_object().empty())
+            losses.push_back(make_loss(part_path + ".change." + field, field, "unmapped-field",
+                                       "source-native tool change extension cannot be represented on the target face"));
+    }
+}
+
+
 static StatusOr<std::vector<std::vector<json::Value>>> tool_change_steps(
     const std::vector<ir::Message>& messages,
     const std::vector<ir::ToolChangeGroup>& groups,
     std::vector<ir::Loss>& losses) {
-    std::vector<std::vector<json::Value>> by_index(messages.size());
+    // messages.size() is the trailing bucket emitted after the last message.
+    std::vector<std::vector<json::Value>> by_index(messages.size() + 1);
     for (std::size_t i = 0; i < groups.size(); ++i) {
         const ir::ToolChangeGroup& group = groups[i];
         const std::string group_path = "tool_change_groups[" + std::to_string(i) + "]";
         const bool valid = group.content_index == -1 && group.message_index > 0 &&
-                           group.message_index < messages.size() &&
-                           messages[group.message_index].role == "user";
+                           group.message_index <= messages.size() &&
+                           (group.message_index == messages.size() ||
+                            messages[group.message_index].role == "user");
+        if (group.parts.empty()) {
+            losses.push_back(make_loss(group_path, "tools", "unsupported-semantic", "empty positional tool group cannot be represented on the target face"));
+            continue;
+        }
         if (!valid) {
-            if (group.parts.empty()) {
-                losses.push_back(make_loss(group_path, "tools", "unsupported-semantic", "empty positional tool group cannot be represented on the target face"));
-                continue;
-            }
             for (std::size_t j = 0; j < group.parts.size(); ++j) {
                 const bool is_text = group.parts[j].type == "text";
                 losses.push_back(make_loss(
@@ -804,10 +873,6 @@ static StatusOr<std::vector<std::vector<json::Value>>> tool_change_steps(
             }
             continue;
         }
-        if (group.parts.empty()) {
-            losses.push_back(make_loss(group_path, "tools", "unsupported-semantic", "empty positional tool group cannot be represented on the target face"));
-            continue;
-        }
         json::Value content = json::Value::array();
         json::Value removed_tools = json::Value::array();
         json::Value added_tools = json::Value::array();
@@ -815,6 +880,7 @@ static StatusOr<std::vector<std::vector<json::Value>>> tool_change_steps(
             const ir::ToolChangePart& part = group.parts[j];
             const std::string part_path = group_path + ".parts[" + std::to_string(j) + "]";
             if (part.type == "text") {
+                native_annotation_losses(part.native, part_path + ".native", losses);
                 content.push_back(text_item(part.text));
                 continue;
             }
@@ -830,6 +896,7 @@ static StatusOr<std::vector<std::vector<json::Value>>> tool_change_steps(
                     if (tool.strict.has_value()) {
                         losses.push_back(make_loss(part_path + ".change.tool.strict", "strict", "unmapped-field", "Interactions has no strict field"));
                     }
+                    change_member_losses(change, part_path, losses);
                     json::Value item = json::Value::object();
                     item.set("type", json::Value::string("function"));
                     item.set("name", json::Value::string(tool.name));
@@ -842,6 +909,7 @@ static StatusOr<std::vector<std::vector<json::Value>>> tool_change_steps(
             } else if (change.op == "remove") {
                 if (change.ref.has_value() && change.ref->type == "tool_reference") {
                     if (change.ref->name.empty()) return invalid("interactions: " + part_path + ".change.ref requires a name");
+                    change_member_losses(change, part_path, losses);
                     json::Value item = json::Value::object();
                     item.set("type", json::Value::string("function"));
                     item.set("name", json::Value::string(change.ref->name));
@@ -864,12 +932,12 @@ static StatusOr<std::vector<std::vector<json::Value>>> tool_change_steps(
     }
     return by_index;
 }
-
 static StatusOr<Conversion<json::Value>> encode_request_with_gate(
     const ir::Request& request, const Options& opts, const ir::SignatureGate* prepared_gate) {
     if (ir::has_running_tool_results(request)) {
         return invalid_argument("interactions: async tool result \"running\" has no equivalent on the target face (spec/12 N-AN-24)");
     }
+    OXA_RETURN_IF_ERROR(ir::validate_tool_availability(request));
     OXA_ASSIGN_OR_RETURN(auto signature_gate,
                          ir::signature_gate_for(request, ir::SIGNATURE_ORIGIN_INTERACTIONS,
                                                 "interactions", opts.signatures, prepared_gate));
@@ -877,6 +945,14 @@ static StatusOr<Conversion<json::Value>> encode_request_with_gate(
     std::vector<ir::Loss> losses;
     OXA_ASSIGN_OR_RETURN(auto group_steps,
                          tool_change_steps(request.messages, request.tool_change_groups, losses));
+    if (request.metadata.has_value() && !request.metadata->empty()) {
+        losses.push_back(make_loss("metadata", "metadata", "unmapped-field", "Interactions has no metadata field"));
+    }
+    for (std::size_t index = 0; index < request.compaction_items.size(); ++index) {
+        losses.push_back(make_loss("compaction_items[" + std::to_string(index) + "]", "type",
+                                   "unsupported-semantic",
+                                   std::string(ir::COMPACTION_ITEM_LOSS_DETAIL)));
+    }
     for (std::size_t i = 0; i < request.messages.size(); ++i) {
         const ir::Message& message = request.messages[i];
         if (message.role == "user") {
@@ -897,9 +973,11 @@ static StatusOr<Conversion<json::Value>> encode_request_with_gate(
                     if (result->content.empty()) return invalid("interactions: function result requires one text block");
                     std::string result_text;
                     std::size_t kept = 0;
+                    report_tool_result_native(*result, "messages[" + std::to_string(i) + "].content[" + std::to_string(j) + "].native", losses);
                     for (std::size_t k = 0; k < result->content.size(); ++k) {
                         const auto& part = result->content[k];
                         if (const auto* text_result = std::get_if<ir::TextBlock>(&part.block)) {
+                            native_annotation_losses(text_result->native, "messages[" + std::to_string(i) + "].content[" + std::to_string(j) + "].content[" + std::to_string(k) + "].native", losses);
                             if (text_result->citations.has_value() && !text_result->citations->empty()) {
                                 losses.push_back(citation_loss_at("messages[" + std::to_string(i) + "].content[" + std::to_string(j) + "].content[" + std::to_string(k) + "]"));
                             }
@@ -921,6 +999,7 @@ static StatusOr<Conversion<json::Value>> encode_request_with_gate(
                     if (result->is_error) step.set("is_error", json::Value::boolean(true));
                     input.push_back(std::move(step));
                 } else if (const auto* text = std::get_if<ir::TextBlock>(&block)) {
+                    report_block_native(block, "messages[" + std::to_string(i) + "].content[" + std::to_string(j) + "].native", losses);
                     if (text->signature.has_value() && !text->signature->empty()) losses.push_back(make_loss("messages[" + std::to_string(i) + "].content[" + std::to_string(j) + "]", "signature", "unmapped-field", "Interactions text content has no signature field"));
                     for (auto& loss : ir::phase_omissions(
                              "messages[" + std::to_string(i) + "].content[" + std::to_string(j) + "].phase", text->phase)) {
@@ -933,12 +1012,14 @@ static StatusOr<Conversion<json::Value>> encode_request_with_gate(
                         losses.push_back(make_loss("messages[" + std::to_string(i) + "].content[" + std::to_string(j) + "]", "type", "unsupported-semantic", "Interactions image has no supported representation"));
                     } else {
                         json::Value item = json::Value::object(); item.set("type", json::Value::string("image")); item.set("mime_type", json::Value::string(*image->media_type)); item.set("data", json::Value::string(*image->data)); content.push_back(std::move(item));
+                        report_block_native(block, "messages[" + std::to_string(i) + "].content[" + std::to_string(j) + "].native", losses);
                     }
                 } else if (const auto* document = std::get_if<ir::DocumentBlock>(&block)) {
                     if (document->url.has_value() || document->file_id.has_value() || !document->media_type.has_value() || *document->media_type != "application/pdf" || !document->data.has_value()) {
                         losses.push_back(make_loss("messages[" + std::to_string(i) + "].content[" + std::to_string(j) + "]", "type", "unsupported-semantic", "Interactions document has no supported representation"));
                     } else {
                         json::Value item = json::Value::object(); item.set("type", json::Value::string("document")); item.set("mime_type", json::Value::string(*document->media_type)); item.set("data", json::Value::string(*document->data)); content.push_back(std::move(item));
+                        report_block_native(block, "messages[" + std::to_string(i) + "].content[" + std::to_string(j) + "].native", losses);
                     }
                 } else if (const auto* audio = std::get_if<ir::AudioBlock>(&block)) {
                     const std::string block_path = "messages[" + std::to_string(i) + "].content[" + std::to_string(j) + "]";
@@ -957,8 +1038,11 @@ static StatusOr<Conversion<json::Value>> encode_request_with_gate(
                             losses.push_back(make_loss(block_path, "type", "unsupported-semantic", std::string(AUDIO_UNSUPPORTED_DETAIL)));
                         }
                     }
-                } else losses.push_back(make_loss("messages[" + std::to_string(i) + "].content[" + std::to_string(j) + "]", "type", "unsupported-semantic", "Interactions has no representation for this block"));
+                } else if (std::holds_alternative<ir::CompactionBlock>(block)) {
+                losses.push_back(make_loss("messages[" + std::to_string(i) + "].content[" + std::to_string(j) + "]", "type", "unsupported-semantic", "Anthropic compaction block cannot be represented on the target face"));
+            } else losses.push_back(make_loss("messages[" + std::to_string(i) + "].content[" + std::to_string(j) + "]", "type", "unsupported-semantic", "Interactions has no representation for this block"));
             } else if (const auto* text = std::get_if<ir::TextBlock>(&block)) {
+                report_block_native(block, "messages[" + std::to_string(i) + "].content[" + std::to_string(j) + "].native", losses);
                 if (text->signature.has_value() && !text->signature->empty()) losses.push_back(make_loss("messages[" + std::to_string(i) + "].content[" + std::to_string(j) + "]", "signature", "unmapped-field", "Interactions model_output steps have no signature field"));
                 for (auto& loss : ir::phase_omissions(
                          "messages[" + std::to_string(i) + "].content[" + std::to_string(j) + "].phase", text->phase)) {
@@ -986,11 +1070,13 @@ static StatusOr<Conversion<json::Value>> encode_request_with_gate(
                     return invalid("interactions: thought is empty");
                 }
                 json::Value step = json::Value::object(); step.set("type", json::Value::string("thought"));
+                report_block_native(block, block_path + ".native", losses);
                 if (!thought->thinking.empty()) { json::Value summary = json::Value::array(); summary.push_back(text_item(thought->thinking)); step.set("summary", std::move(summary)); }
                 if (signature.has_value()) step.set("signature", json::Value::string(*signature));
                 input.push_back(std::move(step));
             } else if (const auto* call = std::get_if<ir::ToolUseBlock>(&block)) {
                 if (call->id.empty() || call->name.empty()) return invalid("interactions: messages[" + std::to_string(i) + "].content[" + std::to_string(j) + "] tool_use requires id and name");
+                report_block_native(block, "messages[" + std::to_string(i) + "].content[" + std::to_string(j) + "].native", losses);
                 if (call->signature.has_value() && !call->signature->empty()) losses.push_back(make_loss("messages[" + std::to_string(i) + "].content[" + std::to_string(j) + "]", "signature", "unmapped-field", "Interactions function_call steps have no signature field"));
                 auto arguments = json::parse_lossless(call->input); if (!arguments.ok()) return arguments.status();
                 if (!arguments->is_object()) return invalid("interactions: function_call arguments must be an object");
@@ -1005,6 +1091,7 @@ static StatusOr<Conversion<json::Value>> encode_request_with_gate(
         }
         flush();
     }
+    for (auto& step : group_steps[request.messages.size()]) input.push_back(std::move(step));
     json::Value out = json::Value::object();
     out.set("model", json::Value::string(opts.model_map.map(request.model)));
     if (!request.system.empty()) {
@@ -1013,6 +1100,7 @@ static StatusOr<Conversion<json::Value>> encode_request_with_gate(
             if (request.system[i].role == "developer") losses.push_back(make_loss("system[" + std::to_string(i) + "]", "role", "degraded", "Interactions has no developer system tier"));
             if (i != 0) instruction += "\n\n";
             instruction += request.system[i].text;
+            native_annotation_losses(request.system[i].native, "system[" + std::to_string(i) + "].native", losses);
         }
         out.set("system_instruction", json::Value::string(std::move(instruction)));
     }
@@ -1039,6 +1127,10 @@ static StatusOr<Conversion<json::Value>> encode_request_with_gate(
             json::Value item = json::Value::object(); item.set("type", json::Value::string("function")); item.set("name", json::Value::string(tool.name));
             if (tool.has_description) item.set("description", json::Value::string(tool.description));
             if (tool.strict.has_value()) losses.push_back(make_loss("tools[" + std::to_string(ti) + "].strict", "strict", "unmapped-field", "Interactions has no strict field"));
+            for (std::size_t k = 0; k < tool.native.size(); ++k) {
+                if (tool.native[k].source == "google") continue;
+                losses.push_back(make_loss("tools[" + std::to_string(ti) + "].native[" + std::to_string(k) + "]", tool.native[k].kind, "unmapped-field", "Interactions has no native annotation representation"));
+            }
             // Keep the schema a real object for in-memory consumers while each
             // number retains its verified source token (spec/22 N-IX-8).
             item.set("parameters", json::detail::preserve_schema_numbers(tool.input_schema));
@@ -1153,6 +1245,7 @@ static StatusOr<Conversion<json::Value>> encode_response_with_status(
             flush();
             json::Value step = json::Value::object(); step.set("type", json::Value::string("thought")); if (!thought->thinking.empty()) { json::Value summary = json::Value::array(); summary.push_back(text_item(thought->thinking)); step.set("summary", std::move(summary)); } if (thought->signature) step.set("signature", json::Value::string(*thought->signature)); steps.push_back(std::move(step)); }
         else if (const auto* call = std::get_if<ir::ToolUseBlock>(&block)) { flush(); if (call->id.empty() || call->name.empty()) return invalid("interactions: content[" + std::to_string(index) + "] tool_use requires id and name"); if (call->signature.has_value() && !call->signature->empty()) losses.push_back(make_loss("content[" + std::to_string(index) + "]", "signature", "unmapped-field", "Interactions function_call steps have no signature field")); auto arguments = json::parse_lossless(call->input); if (!arguments.ok()) return arguments.status(); if (!arguments->is_object()) return invalid("interactions: function_call arguments must be an object"); json::Value step = json::Value::object(); step.set("type", json::Value::string("function_call")); step.set("id", json::Value::string(call->id)); step.set("name", json::Value::string(call->name)); step.set("arguments", json::Value::raw(call->input)); steps.push_back(std::move(step)); }
+        else if (std::holds_alternative<ir::CompactionItemBlock>(block)) losses.push_back(make_loss("content[" + std::to_string(index) + "]", "type", "unsupported-semantic", std::string(ir::COMPACTION_ITEM_LOSS_DETAIL)));
         else losses.push_back(make_loss("content[" + std::to_string(index) + "]", "type", "unsupported-semantic", "Interactions has no representation for this block"));
     }
     flush();

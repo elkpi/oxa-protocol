@@ -101,6 +101,7 @@ private:
     std::string id_;
     std::string model_;
     std::int64_t next_ = 0;
+    std::int64_t wire_next_ = 0;
     std::string open_;
     std::string block_kind_;
     bool citation_lossed_ = false;
