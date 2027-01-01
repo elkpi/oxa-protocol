@@ -435,8 +435,8 @@ func decodeToolResultStatus(w BlockWire, path string) (string, *ir.Loss, error) 
 	if w.Status == "" {
 		return "", nil, nil
 	}
-	if w.IsError {
-		return "", nil, fmt.Errorf("anthropic: %s.status cannot be combined with is_error: true", path)
+	if w.IsErrorSet || w.IsError {
+		return "", nil, fmt.Errorf("anthropic: %s.status cannot be combined with is_error", path)
 	}
 	switch w.Status {
 	case ir.ToolResultStatusRunning, ir.ToolResultStatusCompleted, ir.ToolResultStatusFailed:

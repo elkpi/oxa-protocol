@@ -521,7 +521,7 @@ func encodeRequestBlock(block ir.Block, ref ir.SignatureRef, gate *ir.SignatureG
 			return BlockWire{}, nil, false, fmt.Errorf("anthropic: %s.tool_use_id is required", path)
 		}
 		if b.Output.Text != nil {
-			return BlockWire{Type: BlockTypeToolResult, ToolUseID: b.ToolUseID, Content: *b.Output.Text}, nil, true, nil
+			return BlockWire{Type: BlockTypeToolResult, ToolUseID: b.ToolUseID, Content: *b.Output.Text, Status: b.Status}, nil, true, nil
 		}
 		content := make([]BlockWire, 0, len(b.Output.Content))
 		var losses []ir.Loss
