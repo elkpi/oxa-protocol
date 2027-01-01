@@ -1,0 +1,69 @@
+{
+  "name": "anthropic.nonstream.resumption-unknown-type-response-to-ir",
+  "description": "An unknown Anthropic resumption type is preserved with one unmapped-value loss (N-AN-25).",
+  "spec_version": "0.3.0",
+  "mode": "nonstream",
+  "conversion": "to-ir",
+  "source": {
+    "protocol": "anthropic"
+  },
+  "input": {
+    "id": "msg_res_1",
+    "type": "message",
+    "role": "assistant",
+    "model": "claude-sonnet-4-6",
+    "content": [
+      {
+        "type": "text",
+        "text": "Continued."
+      }
+    ],
+    "stop_reason": "end_turn",
+    "usage": {
+      "input_tokens": 10,
+      "output_tokens": 4
+    },
+    "stop_details": {
+      "type": "end_turn",
+      "resumption": {
+        "type": "future_state",
+        "token": "tok_future"
+      }
+    }
+  },
+  "expected_ir": {
+    "specVersion": "0.3.0",
+    "id": "msg_res_1",
+    "model": "claude-sonnet-4-6",
+    "content": [
+      {
+        "type": "text",
+        "text": "Continued."
+      }
+    ],
+    "stop_reason": "end_turn",
+    "usage": {
+      "input_tokens": 10,
+      "output_tokens": 4
+    },
+    "resumption": {
+      "type": "future_state",
+      "token": "tok_future"
+    }
+  },
+  "expected_losses": [
+    {
+      "path": "stop_details.resumption.type",
+      "field": "type",
+      "reason": "unmapped-value",
+      "detail": "unknown Anthropic resumption type preserved as written"
+    }
+  ],
+  "tags": [
+    "anthropic",
+    "response",
+    "resumption",
+    "loss",
+    "N-AN-25"
+  ]
+}

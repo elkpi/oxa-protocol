@@ -1,0 +1,69 @@
+{
+  "name": "anthropic.nonstream.resumption-request-to-ir",
+  "description": "Anthropic request resumption option is retained as a native annotation and reports one unsupported-semantic decode loss (N-AN-25).",
+  "spec_version": "0.3.0",
+  "mode": "nonstream",
+  "conversion": "to-ir",
+  "source": {
+    "protocol": "anthropic"
+  },
+  "input": {
+    "model": "claude-sonnet-4-6",
+    "max_tokens": 1024,
+    "resumption": {
+      "type": "enabled",
+      "token": "res_tok_abc"
+    },
+    "messages": [
+      {
+        "role": "user",
+        "content": "Hello"
+      }
+    ]
+  },
+  "expected_ir": {
+    "specVersion": "0.3.0",
+    "model": "claude-sonnet-4-6",
+    "params": {
+      "max_tokens": 1024
+    },
+    "messages": [
+      {
+        "role": "user",
+        "content": [
+          {
+            "type": "text",
+            "text": "Hello"
+          }
+        ]
+      }
+    ],
+    "native": [
+      {
+        "source": "anthropic",
+        "kind": "resumption",
+        "value": "{\"token\":\"res_tok_abc\",\"type\":\"enabled\"}",
+        "omission": {
+          "field": "resumption",
+          "reason": "unsupported-semantic",
+          "detail": "Anthropic resumption token has no equivalent on the target face"
+        }
+      }
+    ]
+  },
+  "expected_losses": [
+    {
+      "path": "resumption",
+      "field": "resumption",
+      "reason": "unsupported-semantic",
+      "detail": "Anthropic resumption has no IR equivalent"
+    }
+  ],
+  "tags": [
+    "anthropic",
+    "request",
+    "resumption",
+    "native",
+    "N-AN-25"
+  ]
+}

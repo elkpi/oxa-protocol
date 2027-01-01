@@ -1,0 +1,60 @@
+{
+  "name": "cross.nonstream.anthropic-to-chatcompletions-resumption-request",
+  "description": "Anthropic resumption request option is omitted on Chat Completions with the native omission loss (N-AN-25).",
+  "spec_version": "0.3.0",
+  "mode": "nonstream",
+  "conversion": "protocol-to-protocol",
+  "source": {
+    "protocol": "anthropic"
+  },
+  "target": {
+    "protocol": "chatcompletions"
+  },
+  "input": {
+    "model": "claude-sonnet-4-6",
+    "max_tokens": 1024,
+    "resumption": {
+      "type": "enabled",
+      "token": "res_tok_abc"
+    },
+    "messages": [
+      {
+        "role": "user",
+        "content": "Hello"
+      }
+    ]
+  },
+  "expected_output": {
+    "model": "claude-sonnet-4-6",
+    "messages": [
+      {
+        "role": "user",
+        "content": "Hello"
+      }
+    ],
+    "max_tokens": 1024
+  },
+  "expected_losses": [
+    {
+      "path": "resumption",
+      "field": "resumption",
+      "reason": "unsupported-semantic",
+      "detail": "Anthropic resumption has no IR equivalent"
+    },
+    {
+      "path": "native[0]",
+      "field": "resumption",
+      "reason": "unsupported-semantic",
+      "detail": "Anthropic resumption token has no equivalent on the target face"
+    }
+  ],
+  "tags": [
+    "cross",
+    "anthropic",
+    "chatcompletions",
+    "request",
+    "resumption",
+    "loss",
+    "N-AN-25"
+  ]
+}

@@ -25,7 +25,8 @@ precedence between spec, vectors, and schemas is defined in
   `unmapped-field` loss; the encoder never writes it. Other faces omit
   `Response.Resumption` and `MessageDelta.Resumption` with one
   `unsupported-semantic` loss at `stop_details.resumption`, field
-  `resumption`. The IR contract stays `0.3.0`.
+  `resumption`. The IR contract stays `0.3.0`; the shared suite is 1176
+  vectors.
 
 ## 4.5.0 - 2027-01-01
 

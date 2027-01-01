@@ -1,0 +1,60 @@
+{
+  "name": "anthropic.nonstream.resumption-refusal-response-to-ir",
+  "description": "A refusal stop_details carrying resumption decodes both refusal fields and the resumption object (N-AN-25).",
+  "spec_version": "0.3.0",
+  "mode": "nonstream",
+  "conversion": "to-ir",
+  "source": {
+    "protocol": "anthropic"
+  },
+  "input": {
+    "id": "msg_ref_res_1",
+    "type": "message",
+    "role": "assistant",
+    "model": "claude-sonnet-4-6",
+    "content": [],
+    "stop_reason": "refusal",
+    "stop_details": {
+      "type": "refusal",
+      "category": "cyber",
+      "explanation": "This request was declined because it could enable cyber harm.",
+      "resumption": {
+        "type": "available",
+        "token": "tok_ref"
+      }
+    },
+    "usage": {
+      "input_tokens": 12,
+      "output_tokens": 0
+    }
+  },
+  "expected_ir": {
+    "specVersion": "0.3.0",
+    "id": "msg_ref_res_1",
+    "model": "claude-sonnet-4-6",
+    "content": [
+      {
+        "type": "refusal",
+        "refusal": "This request was declined because it could enable cyber harm.",
+        "category": "cyber"
+      }
+    ],
+    "stop_reason": "refusal",
+    "usage": {
+      "input_tokens": 12,
+      "output_tokens": 0
+    },
+    "resumption": {
+      "type": "available",
+      "token": "tok_ref"
+    }
+  },
+  "expected_losses": [],
+  "tags": [
+    "anthropic",
+    "response",
+    "resumption",
+    "refusal",
+    "N-AN-25"
+  ]
+}

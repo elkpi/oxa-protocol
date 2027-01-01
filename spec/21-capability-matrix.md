@@ -244,10 +244,32 @@ Gemini grounding 网页引用是显式入口的非文档 `WebCitation` 伴随数
 
 4.6.0 的锁定集合（五语言全数执行通过）：
 
-- Anthropic resumption（N-AN-25）：同脸请求/响应与流式向量
-  `anthropic.nonstream.resumption-*`、`anthropic.stream.resumption-*`，
-  跨面向量 `cross.nonstream.anthropic-to-responses-resumption-request` 与
-  `cross.nonstream.responses-to-anthropic-resumption-response`。
+- Anthropic resumption（N-AN-25）：同脸向量
+  `anthropic.nonstream.resumption-request-to-ir`、
+  `anthropic.nonstream.resumption-request-from-ir`、
+  `anthropic.nonstream.resumption-disabled-request-to-ir`、
+  `anthropic.nonstream.resumption-empty-token-request-to-ir`、
+  `anthropic.nonstream.resumption-empty-token-request-from-ir`、
+  `anthropic.nonstream.resumption-response-to-ir`、
+  `anthropic.nonstream.resumption-response-from-ir`、
+  `anthropic.nonstream.resumption-empty-token-response-to-ir`、
+  `anthropic.nonstream.resumption-unknown-type-response-to-ir`、
+  `anthropic.nonstream.resumption-refusal-response-to-ir`、
+  `anthropic.nonstream.resumption-refusal-response-from-ir`、
+  `anthropic.nonstream.incomplete-content-response-to-ir`、
+  `anthropic.stream.resumption-to-ir`、
+  `anthropic.stream.resumption-from-ir`、
+  `anthropic.stream.resumption-unknown-type-to-ir`、
+  `anthropic.stream.stop-details-without-resumption-to-ir`；
+  跨面向量 `cross.nonstream.anthropic-to-responses-resumption-request`、
+  `cross.nonstream.anthropic-to-responses-resumption-response`、
+  `cross.nonstream.anthropic-to-gemini-resumption-request`、
+  `cross.nonstream.anthropic-to-gemini-resumption-response`、
+  `cross.nonstream.anthropic-to-chatcompletions-resumption-request`、
+  `cross.nonstream.anthropic-to-chatcompletions-resumption-response`、
+  `cross.nonstream.anthropic-to-interactions-resumption-request`、
+  `cross.nonstream.anthropic-to-interactions-resumption-response` 与
+  `cross.stream.anthropic-to-responses-resumption`。
 
 ## 10. 参考
 
