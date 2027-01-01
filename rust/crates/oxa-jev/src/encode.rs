@@ -33,6 +33,7 @@ pub fn encode_request(
             "async tool result \"running\" has no equivalent on the target face (spec/12 N-AN-24)",
         ));
     }
+    oxa_ir::validate_tool_availability(request).map_err(|err| Error::new(err.to_string()))?;
     let mut losses = Vec::new();
     let format = request
         .params
@@ -133,6 +134,14 @@ fn request_losses(request: &IrRequest) -> Vec<Loss> {
     if !request.native.is_empty() {
         losses.push(jev10("native", "native"));
     }
+    for (index, _item) in request.compaction_items.iter().enumerate() {
+        losses.push(Loss {
+            path: format!("compaction_items[{index}]"),
+            field: "type".to_owned(),
+            reason: LossReason::UnsupportedSemantic,
+            detail: oxa_ir::COMPACTION_ITEM_LOSS_DETAIL.to_owned(),
+        });
+    }
     if !request.tool_change_groups.is_empty() {
         losses.push(Loss {
             path: "tool_change_groups".to_owned(),
@@ -164,6 +173,17 @@ fn state_from_ir(
         .map(|(id, question)| (id.as_str(), question.kind.as_str()))
         .collect();
     let mut losses = Vec::new();
+    for (index, block) in request.system.iter().enumerate() {
+        let oxa_ir::SystemBlock::Text { native, .. } = block;
+        for (k, ann) in native.iter().enumerate() {
+            losses.push(Loss {
+                path: format!("system[{index}].native[{k}]"),
+                field: ann.kind.clone(),
+                reason: LossReason::UnmappedField,
+                detail: "Jev has no native annotation representation".to_owned(),
+            });
+        }
+    }
     for (index, message) in request.messages.iter().enumerate() {
         for (block_index, block) in message.content.iter().enumerate() {
             oxa_ir::validate_block_standard_fields(
@@ -485,7 +505,11 @@ pub fn encode_response(
                 path: format!("content[{index}]"),
                 field: "type".to_owned(),
                 reason: LossReason::UnsupportedSemantic,
-                detail: "N-JEV-15: non-text blocks are excluded from answers".to_owned(),
+                detail: if matches!(_other, Block::CompactionItem { .. }) {
+                    oxa_ir::COMPACTION_ITEM_LOSS_DETAIL.to_owned()
+                } else {
+                    "N-JEV-15: non-text blocks are excluded from answers".to_owned()
+                },
             }),
         }
     }
