@@ -2267,6 +2267,11 @@ static StatusOr<Conversion<json::Value>> encode_response_internal(
     OXA_ASSIGN_OR_RETURN(json::Value usage, encode_usage_wire(resp.usage));
     append_losses(losses, ir::cache_write_details_omissions(resp.usage));
     out.set("usage", std::move(usage));
+    if (resp.resumption.has_value()) {
+        losses.push_back(make_cc_loss(
+            "stop_details.resumption", "resumption", ir::LOSS_UNSUPPORTED_SEMANTIC,
+            std::string(ir::RESUMPTION_LOSS_DETAIL)));
+    }
 
     return Conversion<json::Value>{std::move(out), std::move(losses)};
 }
@@ -3334,6 +3339,11 @@ StatusOr<Conversion<std::vector<json::Value>>> StreamEncoder::apply(const ir::Ev
             }
             OXA_ASSIGN_OR_RETURN(auto fr_res, encode_finish_reason(effective_reason));
             if (fr_res.second.has_value()) losses.push_back(std::move(*fr_res.second));
+            if (md->resumption.has_value()) {
+                losses.push_back(make_cc_loss(
+                    "stop_details.resumption", "resumption", ir::LOSS_UNSUPPORTED_SEMANTIC,
+                    std::string(ir::RESUMPTION_LOSS_DETAIL)));
+            }
             OXA_RETURN_IF_ERROR(ir::validate_usage(md->usage));
             append_losses(losses, ir::cache_write_details_omissions(md->usage));
             if (ordering_degrade_) {

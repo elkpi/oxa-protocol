@@ -966,6 +966,11 @@ static StatusOr<Conversion<json::Value>> encode_response_with_status(
     out.set("usage", std::move(usage));
     auto usage_loss_list = usage_losses(response.usage);
     losses.insert(losses.end(), std::make_move_iterator(usage_loss_list.begin()), std::make_move_iterator(usage_loss_list.end()));
+    if (response.resumption.has_value()) {
+        losses.push_back(make_loss("stop_details.resumption", "resumption",
+                                   std::string(ir::LOSS_UNSUPPORTED_SEMANTIC),
+                                   std::string(ir::RESUMPTION_LOSS_DETAIL)));
+    }
     return Conversion<json::Value>{std::move(out), std::move(losses)};
 }
 

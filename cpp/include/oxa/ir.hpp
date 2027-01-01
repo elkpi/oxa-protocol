@@ -56,6 +56,16 @@ inline constexpr std::string_view NATIVE_KIND_DISABLE_PARALLEL_TOOL_USE = "disab
 inline constexpr std::string_view NATIVE_KIND_PROMPT_CACHE_KEY = "prompt_cache_key";
 inline constexpr std::string_view NATIVE_KIND_PROMPT_CACHE_OPTIONS = "prompt_cache_options";
 inline constexpr std::string_view NATIVE_KIND_PROMPT_CACHE_BREAKPOINT = "prompt_cache_breakpoint";
+inline constexpr std::string_view NATIVE_KIND_RESUMPTION = "resumption";
+
+inline constexpr std::string_view RESUMPTION_LOSS_DETAIL =
+    "Anthropic resumption token has no equivalent on the target face";
+inline constexpr std::string_view RESUMPTION_DECODE_LOSS_DETAIL =
+    "Anthropic resumption has no IR equivalent";
+inline constexpr std::string_view RESUMPTION_UNKNOWN_TYPE_LOSS_DETAIL =
+    "unknown Anthropic resumption type preserved as written";
+inline constexpr std::string_view INCOMPLETE_CONTENT_LOSS_DETAIL =
+    "Anthropic incomplete_content is view-only and has no IR equivalent";
 
 inline constexpr std::string_view CACHE_CONTROL_LOSS_DETAIL =
     "anthropic-native cache breakpoint; the target face has no cache_control representation";
@@ -619,6 +629,11 @@ std::vector<Loss> thinking_kind_omissions(std::string path, const std::optional<
 std::vector<Loss> cache_write_details_omissions(const Usage& usage);
 std::vector<Loss> cache_write_usage_omissions(const Usage& usage);
 
+struct Resumption {
+    std::string type;
+    std::optional<std::string> token;  // empty string is present; nullopt is absent
+};
+
 struct Response {
     std::string id;
     std::string model;
@@ -626,6 +641,7 @@ struct Response {
     std::string stop_reason;
     std::optional<std::string> stop_sequence;  // only when stop_reason is stop_sequence
     Usage usage;
+    std::optional<Resumption> resumption = std::nullopt;
 };
 
 // ---- terminal companion (spec/01 §4.1) --------------------------------------
@@ -755,6 +771,8 @@ struct MessageDelta {
     // Non-document web citation companion (spec/01 §4.3). Never serialized by
     // dump_event and never read by a default encoder.
     std::vector<WebCitation> citations = {};
+    // Optional opaque Anthropic resumption token (spec/12 N-AN-25).
+    std::optional<Resumption> resumption = std::nullopt;
 };
 
 struct MessageDone {};

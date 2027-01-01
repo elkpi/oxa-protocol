@@ -613,6 +613,47 @@ inline Status decode_request_native(
         });
     }
 
+    // 6. Resumption
+    if (const auto* res = wire.find("resumption"); res != nullptr && !res->is_null()) {
+        if (!res->is_object()) {
+            return invalid_argument("anthropic: resumption must be an object or null");
+        }
+        const auto* type_val = res->find("type");
+        if (type_val == nullptr || !type_val->is_string() ||
+            (type_val->as_string() != "enabled" && type_val->as_string() != "disabled")) {
+            return invalid_argument("anthropic: resumption.type must be enabled or disabled");
+        }
+        const std::string kind = type_val->as_string();
+        const auto* token_val = res->find("token");
+        if (kind == "disabled" && token_val != nullptr) {
+            return invalid_argument("anthropic: resumption token is not allowed with disabled");
+        }
+        std::optional<std::string> token;
+        if (token_val != nullptr && !token_val->is_null()) {
+            if (!token_val->is_string()) {
+                return invalid_argument("anthropic: resumption.token must be a string or null");
+            }
+            token = token_val->as_string();
+        }
+        json::Value canonical = json::Value::object();
+        if (token.has_value()) canonical.set("token", json::Value::string(*token));
+        canonical.set("type", json::Value::string(kind));
+        req.native.push_back(ir::NativeAnnotation{
+            std::string(ir::NATIVE_SOURCE_ANTHROPIC),
+            std::string(ir::NATIVE_KIND_RESUMPTION),
+            json::serialize(canonical),
+            ir::NativeOmission{"resumption", std::string(ir::LOSS_UNSUPPORTED_SEMANTIC),
+                               std::string(ir::RESUMPTION_LOSS_DETAIL)},
+            std::nullopt,
+        });
+        losses.push_back(ir::Loss{
+            "resumption",
+            "resumption",
+            std::string(ir::LOSS_UNSUPPORTED_SEMANTIC),
+            std::string(ir::RESUMPTION_DECODE_LOSS_DETAIL),
+        });
+    }
+
     return ok_status();
 }
 
@@ -758,6 +799,27 @@ inline Status encode_request_native(
                     tc->set("disable_parallel_tool_use", json::Value::boolean(parsed->as_bool()));
                 }
             }
+        } else if (n.kind == ir::NATIVE_KIND_RESUMPTION) {
+            auto parsed = json::parse(n.value);
+            if (!parsed.ok() || !parsed->is_object()) {
+                return invalid_argument("anthropic: resumption annotation is invalid");
+            }
+            const auto* type_val = parsed->find("type");
+            if (type_val == nullptr || !type_val->is_string() ||
+                (type_val->as_string() != "enabled" && type_val->as_string() != "disabled")) {
+                return invalid_argument("anthropic: resumption annotation type is invalid");
+            }
+            const auto* token_val = parsed->find("token");
+            if (type_val->as_string() == "disabled" && token_val != nullptr) {
+                return invalid_argument("anthropic: resumption annotation token is not allowed with disabled");
+            }
+            if (token_val != nullptr && !token_val->is_string()) {
+                return invalid_argument("anthropic: resumption annotation token must be a string");
+            }
+            json::Value res = json::Value::object();
+            res.set("type", json::Value::string(type_val->as_string()));
+            if (token_val != nullptr) res.set("token", json::Value::string(token_val->as_string()));
+            wire.set("resumption", std::move(res));
         } else {
             losses.push_back(ir::Loss{
                 "native[" + std::to_string(i) + "]",

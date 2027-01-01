@@ -3959,6 +3959,11 @@ static StatusOr<Conversion<json::Value>> encode_response_internal(
         usage.set("output_tokens_details", std::move(details));
     }
     out.set("usage", std::move(usage));
+    if (resp.resumption.has_value()) {
+        losses.push_back(make_resp_loss(
+            "stop_details.resumption", "resumption", ir::LOSS_UNSUPPORTED_SEMANTIC,
+            std::string(ir::RESUMPTION_LOSS_DETAIL)));
+    }
 
     return Conversion<json::Value>{std::move(out), std::move(losses)};
 }
@@ -6341,6 +6346,11 @@ StatusOr<Conversion<std::vector<json::Value>>> StreamEncoder::apply(const ir::Ev
                         "citations", ir::LOSS_UNSUPPORTED_SEMANTIC,
                         "Responses streaming cannot attach citations after the text block closed"));
                 }
+            }
+            if (md->resumption.has_value()) {
+                terminal_result.second.push_back(make_resp_loss(
+                    "stop_details.resumption", "resumption", ir::LOSS_UNSUPPORTED_SEMANTIC,
+                    std::string(ir::RESUMPTION_LOSS_DETAIL)));
             }
             if (!terminal_result.first.has_value()) {
                 delta_ = true;

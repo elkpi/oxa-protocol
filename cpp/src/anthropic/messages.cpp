@@ -1114,6 +1114,57 @@ StatusOr<EncodedDocument> encode_document_block(const ir::DocumentBlock& doc, co
 
 }  // namespace
 
+static bool known_resumption_type(const std::string& type) {
+    return type == "available" || type == "unavailable" ||
+           type == "available_on_other_model";
+}
+
+static StatusOr<ir::Resumption> parse_response_resumption(
+    const json::Value& res, const std::string& type_loss_path,
+    std::vector<ir::Loss>& losses) {
+    if (!res.is_object()) {
+        return invalid_argument("anthropic: stop_details.resumption must be an object");
+    }
+    const auto* type_val = res.find("type");
+    if (type_val == nullptr || !type_val->is_string() ||
+        type_val->as_string().empty()) {
+        return invalid_argument(
+            "anthropic: stop_details.resumption.type must be a non-empty string");
+    }
+    const auto* token_val = res.find("token");
+    if (token_val != nullptr && !token_val->is_string() && !token_val->is_null()) {
+        return invalid_argument(
+            "anthropic: stop_details.resumption.token must be a string or null");
+    }
+    ir::Resumption out;
+    out.type = type_val->as_string();
+    if (token_val != nullptr && token_val->is_string()) {
+        out.token = token_val->as_string();
+    }
+    if (!known_resumption_type(out.type)) {
+        losses.push_back(make_ant_loss(
+            type_loss_path, "type", ir::LOSS_UNMAPPED_VALUE,
+            std::string(ir::RESUMPTION_UNKNOWN_TYPE_LOSS_DETAIL)));
+    }
+    return out;
+}
+
+static Status validate_ir_resumption(const ir::Resumption& res) {
+    if (res.type.empty()) {
+        return invalid_argument("anthropic: resumption type cannot be empty");
+    }
+    return ok_status();
+}
+
+static json::Value wire_resumption(const ir::Resumption& res) {
+    json::Value out = json::Value::object();
+    out.set("type", json::Value::string(res.type));
+    if (res.token.has_value()) {
+        out.set("token", json::Value::string(*res.token));
+    }
+    return out;
+}
+
 static StatusOr<Conversion<ir::Request>> decode_request_unchecked(const json::Value& wire,
                                                  const Options& opts) {
     if (!wire.is_object()) return invalid_argument("anthropic: request must be an object");
@@ -2373,8 +2424,13 @@ static StatusOr<Conversion<ir::Response>> decode_response_unchecked(const json::
     resp.stop_reason = std::move(stop_reason);
     if (sr_loss.has_value()) losses.push_back(std::move(*sr_loss));
 
-    if (resp.stop_reason == ir::STOP_REFUSAL) {
-        if (const auto* sd = wire.find("stop_details"); sd && sd->is_object()) {
+    if (const auto* sd = wire.find("stop_details"); sd != nullptr && !sd->is_null()) {
+        if (!sd->is_object()) return invalid_argument("anthropic: stop_details must be an object");
+        if (const auto* res = sd->find("resumption"); res != nullptr) {
+            OXA_ASSIGN_OR_RETURN(resp.resumption, parse_response_resumption(
+                *res, "stop_details.resumption.type", losses));
+        }
+        if (resp.stop_reason == ir::STOP_REFUSAL) {
             const auto* tv = sd->find("type");
             if (tv && tv->is_string() && tv->as_string() == "refusal") {
                 std::string expl;
@@ -2386,6 +2442,11 @@ static StatusOr<Conversion<ir::Response>> decode_response_unchecked(const json::
                 }
             }
         }
+    }
+    if (wire.find("incomplete_content") != nullptr) {
+        losses.push_back(make_ant_loss(
+            "incomplete_content", "incomplete_content", ir::LOSS_UNMAPPED_FIELD,
+            std::string(ir::INCOMPLETE_CONTENT_LOSS_DETAIL)));
     }
 
     if (const auto* seq = wire.find("stop_sequence"); seq && seq->is_string() && !seq->as_string().empty()) {
@@ -2606,6 +2667,19 @@ StatusOr<Conversion<json::Value>> encode_response(const ir::Response& resp,
             sd.set("explanation", json::Value::null());
         }
         out.set("stop_details", std::move(sd));
+    }
+    if (resp.resumption.has_value()) {
+        OXA_RETURN_IF_ERROR(validate_ir_resumption(*resp.resumption));
+        json::Value* sd = out.find("stop_details");
+        if (sd == nullptr) {
+            json::Value made = json::Value::object();
+            made.set("type", json::Value::string(ant_sr));
+            made.set("category", json::Value::null());
+            made.set("explanation", json::Value::null());
+            out.set("stop_details", std::move(made));
+            sd = out.find("stop_details");
+        }
+        sd->set("resumption", wire_resumption(*resp.resumption));
     }
     if (resp.stop_sequence.has_value() && !resp.stop_sequence->empty()) {
         out.set("stop_sequence", json::Value::string(*resp.stop_sequence));
@@ -3019,6 +3093,21 @@ StatusOr<std::vector<ir::Event>> StreamDecoder::feed_unchecked(const json::Value
             if (loss.has_value()) losses_.push_back(std::move(*loss));
         }
         if (const auto* ssv = d->find("stop_sequence"); ssv && ssv->is_string()) stop_seq_ = ssv->as_string();
+        if (const auto* sd = d->find("stop_details"); sd != nullptr && !sd->is_null()) {
+            if (!sd->is_object()) {
+                return invalid_argument("anthropic: delta.stop_details must be an object");
+            }
+            if (const auto* res = sd->find("resumption"); res != nullptr) {
+                OXA_ASSIGN_OR_RETURN(
+                    resumption_, parse_response_resumption(
+                                     *res, "delta.stop_details.resumption.type",
+                                     losses_));
+            } else {
+                losses_.push_back(make_ant_loss(
+                    "delta.stop_details", "stop_details", ir::LOSS_UNMAPPED_FIELD,
+                    "stop_details is not mapped on the streaming path without a resumption object"));
+            }
+        }
 
         if (const auto* uv = chunk.find("usage"); uv && uv->is_object()) {
             if (const auto* it = uv->find("input_tokens"); it && it->is_int()) usage_.input_tokens = it->as_int();
@@ -3042,7 +3131,7 @@ StatusOr<std::vector<ir::Event>> StreamDecoder::feed_unchecked(const json::Value
         std::string sr = decoded_stop_reason_;
         std::optional<std::string> seq;
         if (sr == ir::STOP_STOP_SEQUENCE) seq = stop_seq_;
-        events.push_back(ir::MessageDelta{sr, seq, usage_});
+        events.push_back(ir::MessageDelta{sr, seq, usage_, std::nullopt, {}, resumption_});
         events.push_back(ir::MessageDone{});
         return events;
     }
@@ -3537,6 +3626,15 @@ StatusOr<Conversion<std::vector<json::Value>>> StreamEncoder::apply(const ir::Ev
             delta.set("stop_reason", json::Value::string(asr));
             if (md->stop_sequence.has_value() && !md->stop_sequence->empty()) {
                 delta.set("stop_sequence", json::Value::string(*md->stop_sequence));
+            }
+            if (md->resumption.has_value()) {
+                OXA_RETURN_IF_ERROR(validate_ir_resumption(*md->resumption));
+                json::Value sdet = json::Value::object();
+                sdet.set("type", json::Value::string(asr));
+                sdet.set("category", json::Value::null());
+                sdet.set("explanation", json::Value::null());
+                sdet.set("resumption", wire_resumption(*md->resumption));
+                delta.set("stop_details", std::move(sdet));
             }
             chunk.set("delta", std::move(delta));
             json::Value usage = json::Value::object();

@@ -710,6 +710,11 @@ StatusOr<Conversion<std::vector<json::Value>>> StreamEncoder::apply(const ir::Ev
             }
             const ir::Usage& usage = terminal->usage;
             OXA_ASSIGN_OR_RETURN(json::Value usage_metadata, encode_usage_metadata(usage, losses));
+            if (terminal->resumption.has_value()) {
+                losses.push_back(make_loss("stop_details.resumption", "resumption",
+                                           std::string(ir::LOSS_UNSUPPORTED_SEMANTIC),
+                                           std::string(ir::RESUMPTION_LOSS_DETAIL)));
+            }
             json::Value candidate = json::Value::object();
             candidate.set("index", json::Value::integer(0));
             candidate.set("finishReason", json::Value::string(finish));

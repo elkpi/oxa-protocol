@@ -5,10 +5,11 @@
 namespace oxa::anthropic::messages {
 inline const detail::AuditProfile& wire_profile() {
     static const detail::AuditProfile profile{
-        {{"request", {{"model", ""}, {"system", "system_block[]"}, {"messages", "message[]"}, {"max_tokens", ""}, {"temperature", ""}, {"top_p", ""}, {"top_k", ""}, {"stop_sequences", ""}, {"tools", "tool[]"}, {"tool_choice", "tool_choice"}, {"thinking", "thinking_config"}, {"output_config", "output_config"}, {"cache_control", "cache_control"}, {"context_management", "context_management"}, {"metadata", "metadata"}}},
+        {{"request", {{"model", ""}, {"system", "system_block[]"}, {"messages", "message[]"}, {"max_tokens", ""}, {"temperature", ""}, {"top_p", ""}, {"top_k", ""}, {"stop_sequences", ""}, {"tools", "tool[]"}, {"tool_choice", "tool_choice"}, {"thinking", "thinking_config"}, {"output_config", "output_config"}, {"cache_control", "cache_control"}, {"context_management", "context_management"}, {"metadata", "metadata"}, {"resumption", "resumption"}}},
          {"metadata", {{"user_id", ""}}},
-         {"response", {{"id", ""}, {"type", ""}, {"role", ""}, {"model", ""}, {"content", "response_block[]"}, {"stop_reason", ""}, {"stop_sequence", ""}, {"stop_details", "stop_details"}, {"usage", "usage"}}},
-         {"stop_details", {{"type", ""}, {"category", ""}, {"explanation", ""}}},
+         {"response", {{"id", ""}, {"type", ""}, {"role", ""}, {"model", ""}, {"content", "response_block[]"}, {"stop_reason", ""}, {"stop_sequence", ""}, {"stop_details", "stop_details"}, {"incomplete_content", ""}, {"usage", "usage"}}},
+         {"stop_details", {{"type", ""}, {"category", ""}, {"explanation", ""}, {"resumption", "resumption"}}},
+         {"resumption", {{"type", ""}, {"token", ""}}},
          {"message", {{"role", ""}, {"content", "block[]"}, {"clear_at", ""}, {"output_config", ""}}},
          {"system_block", {{"type", ""}, {"text", ""}, {"cache_control", "cache_control"}}},
          {"tool", {{"type", ""}, {"name", ""}, {"description", ""}, {"input_schema", ""}, {"strict", ""}, {"cache_control", "cache_control"}, {"defer_loading", ""}, {"eager_input_streaming", ""}}},
@@ -53,7 +54,7 @@ inline const detail::AuditProfile& wire_profile() {
          {"block_stop", {{"type", ""}, {"index", ""}}},
          {"message_delta", {{"type", ""}, {"delta", "stop_delta"}, {"usage", "usage"}}},
          {"message_stop", {{"type", ""}}},
-         {"stop_delta", {{"stop_reason", ""}, {"stop_sequence", ""}}},
+         {"stop_delta", {{"stop_reason", ""}, {"stop_sequence", ""}, {"stop_details", "stop_details"}}},
          {"text_delta", {{"type", ""}, {"text", ""}}},
          {"json_delta", {{"type", ""}, {"partial_json", ""}}},
          {"thinking_delta", {{"type", ""}, {"thinking", ""}}},

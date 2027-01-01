@@ -1360,6 +1360,11 @@ StatusOr<Conversion<json::Value>> encode_response(const ir::Response& resp, cons
     }
     if (resp.usage.input_tokens_details.has_value()) usage_detail("input_tokens_details");
     if (resp.usage.output_tokens_details.has_value()) usage_detail("output_tokens_details");
+    if (resp.resumption.has_value()) {
+        collector.add(json::Value{}, "stop_details.resumption", "resumption",
+                      ir::LOSS_UNSUPPORTED_SEMANTIC,
+                      std::string(ir::RESUMPTION_LOSS_DETAIL));
+    }
 
     json::Value usage = json::Value::object();
     usage.set("input_tokens", json::Value::integer(resp.usage.input_tokens));
