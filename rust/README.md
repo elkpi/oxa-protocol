@@ -1,6 +1,6 @@
 # oxa Rust implementation
 
-The Rust workspace targets **4.4.1**. Rust emits IR documents
+The Rust workspace targets **4.5.0**. Rust emits IR documents
 with `specVersion: 0.3.0` and accepts `0.1.0`, `0.2.0`, and `0.3.0`; implementation
 and IR contract versions are independent version axes.
 
@@ -58,6 +58,16 @@ can still build and test outside the monorepo.
 - [x] `oxa-sse` — byte-level SSE frame adapter (spec/20 §6)
 - [x] streaming text (M6), tool-argument aggregation (M7), and reasoning blocks
       with signatures (M9) across all three faces
+
+## 4.5.0 迁移说明
+
+Spec 4.5.0 为公开类型增加可选字段和入口：
+
+- `oxa_ir::Block::ToolResult` 与 `Block::CustomToolResult` 增加
+  `status: Option<String>`；下游构造或穷尽匹配这些变体时需要补字段或 `..`。
+- `oxa_ir` 导出 `validate_async_tool_pairing` 与 `has_running_tool_results`。
+- `oxa_anthropic::BlockWire` 增加 `status` 与 `is_error_set`；wire 结构体字面量
+  需列出该字段或以 `..Default::default()` 结束。
 
 ## 4.4.0 迁移说明
 

@@ -34,5 +34,7 @@ package oxa
 // plain-text/content document sources, and text-only system placement after
 // server tool results (spec/10 N-CC-19, spec/12 N-AN-15/N-AN-16).
 // v4.4.1 is a cross-language performance release with no protocol behavior
-// changes. Every language wave passes the shared 1132-vector suite (spec/README).
-const Version = "4.4.1"
+// changes.
+// v4.5.0 adds Anthropic async tool results (spec/01 INV-3a, spec/12 N-AN-24).
+// Every language wave passes the shared 1151-vector suite (spec/README).
+const Version = "4.5.0"
