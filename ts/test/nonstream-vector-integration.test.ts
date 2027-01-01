@@ -54,7 +54,7 @@ test("runs Anthropic cross request vectors across faces including native roundtr
       interactions,
       responses,
     }),
-    67,
+    68,
   );
 });
 
@@ -101,7 +101,7 @@ test("runs Interactions requests across the other conversational faces", () => {
       chatcompletions,
       responses,
     }),
-    14,
+    16,
   );
 });
 

@@ -5,6 +5,8 @@ import type {
   Request,
   Response,
   Tool,
+  ToolChangeGroup,
+  ToolChangePart,
   Usage,
 } from "../../ir/types.js";
 import {
@@ -97,6 +99,7 @@ const steps = new Set([
   "thought",
   "function_call",
   "function_result",
+  "system_input",
 ]);
 
 function fail(message: string): never {
@@ -202,7 +205,11 @@ export function decodeRequest(
   if (typeof wire.model !== "string" || !wire.model)
     fail("interactions: request model is required");
   if (wire.input === undefined) fail("interactions: input is required");
-  const messages = decodeInput(wire.input, losses, options.inputAudio === true);
+  const { messages, groups } = decodeInput(
+    wire.input,
+    losses,
+    options.inputAudio === true,
+  );
   // INV-2: the projection must start with a user message. Interactions has no
   // web-search history exception, so an assistant-first projection is invalid.
   if (!messages.length || messages[0]!.role !== "user")
@@ -299,6 +306,7 @@ export function decodeRequest(
             ],
           }),
       messages,
+      ...(groups.length ? { tool_change_groups: groups } : {}),
       ...(wire.tools === undefined ? {} : { tools: tools(wire.tools, losses) }),
       ...(generated?.tool_choice ? { tool_choice: generated.tool_choice } : {}),
       ...(Object.keys(params).length ? { params } : {}),
@@ -512,6 +520,7 @@ export function encodeRequest(
       .join("\n\n");
   const requestStepValues = requestSteps(
     request.messages,
+    request.tool_change_groups ?? [],
     losses,
     gate,
     options.inputAudio === true,
@@ -748,29 +757,37 @@ function decodeInput(
   value: JsonValue,
   losses: Loss[],
   inputAudio: boolean,
-): Message[] {
+): { messages: Message[]; groups: ToolChangeGroup[] } {
   if (typeof value === "string")
-    return [{ role: "user", content: [{ type: "text", text: value }] }];
+    return {
+      messages: [{ role: "user", content: [{ type: "text", text: value }] }],
+      groups: [],
+    };
   if (isJsonArray(value)) {
     if (!value.length) fail("interactions: input is empty");
     if (stepLike(value[0]!)) {
       const messages: Message[] = [];
+      const groups: ToolChangeGroup[] = [];
       let prevKind = "";
       value.forEach((step, index) => {
+        const current = obj(step, `input[${index}]`);
+        if (index === 0 && current.type === "system_input")
+          fail("interactions: input[0] cannot be a system_input step");
         const projected = requestStep(
-          obj(step, `input[${index}]`),
+          current,
           `input[${index}]`,
           messages,
+          groups,
           losses,
           prevKind,
           inputAudio,
         );
         // Only a step that projected IR content advances the joining history.
-        if (projected) prevKind = (step as JsonObject).type as string;
+        if (projected) prevKind = current.type as string;
       });
       if (!messages.length)
         fail("interactions: input has no representable content");
-      return messages;
+      return { messages, groups };
     }
     const content = value.flatMap((item, index) => {
       const block = contentBlock(
@@ -785,24 +802,29 @@ function decodeInput(
     });
     if (!content.length)
       fail("interactions: input has no representable content");
-    return [{ role: "user", content }];
+    return { messages: [{ role: "user", content }], groups: [] };
   }
   const single = obj(value, "input");
   if (stepLike(single)) {
     const messages: Message[] = [];
-    requestStep(single, "input", messages, losses, "", inputAudio);
+    const groups: ToolChangeGroup[] = [];
+    if (single.type === "system_input")
+      fail("interactions: input cannot begin with a system_input step");
+    requestStep(single, "input", messages, groups, losses, "", inputAudio);
     if (!messages.length)
       fail("interactions: input has no representable content");
-    return messages;
+    return { messages, groups };
   }
   const block = contentBlock(single, "input", losses, false, inputAudio, true);
   if (!block) fail("interactions: input has no representable content");
-  return [{ role: "user", content: [block] }];
+  return { messages: [{ role: "user", content: [block] }], groups: [] };
 }
+
 function requestStep(
   step: JsonObject,
   path: string,
   messages: Message[],
+  groups: ToolChangeGroup[],
   losses: Loss[],
   prevKind: string,
   inputAudio: boolean,
@@ -874,6 +896,10 @@ function requestStep(
     if (block) appendToOpen("user", [block]);
     return block !== undefined;
   }
+  if (kind === "system_input") {
+    groups.push(systemInput(step, path, messages.length, losses, inputAudio));
+    return false;
+  }
   losses.push(
     loss(
       path,
@@ -885,6 +911,100 @@ function requestStep(
     ),
   );
   return false;
+}
+function systemInput(
+  step: JsonObject,
+  path: string,
+  messageIndex: number,
+  losses: Loss[],
+  inputAudio: boolean,
+): ToolChangeGroup {
+  const parts: ToolChangePart[] = [];
+  if (step.content !== undefined) {
+    list(step.content, `${path}.content`).forEach((item, index) => {
+      const itemPath = `${path}.content[${index}]`;
+      const block = contentBlock(
+        item,
+        itemPath,
+        losses,
+        false,
+        inputAudio,
+        false,
+      );
+      if (!block) return;
+      if (block.type === "text") parts.push({ type: "text", text: block.text });
+      else
+        losses.push(
+          loss(
+            itemPath,
+            "type",
+            "unsupported-semantic",
+            "Interactions system_input content has no supported IR representation",
+          ),
+        );
+    });
+  }
+  if (step.removed_tools !== undefined) {
+    list(step.removed_tools, `${path}.removed_tools`).forEach((item, index) => {
+      const itemPath = `${path}.removed_tools[${index}]`;
+      const entry = obj(item, itemPath);
+      if (entry.type !== "function")
+        fail(`interactions: ${itemPath} requires type function`);
+      const name = text(entry.name, `${itemPath}.name`);
+      if (!name) fail(`interactions: ${itemPath} requires a non-empty name`);
+      auditUnknown(entry, ["type", "name"], itemPath, losses);
+      parts.push({
+        type: "tool_change",
+        change: { op: "remove", ref: { type: "tool_reference", name } },
+      });
+    });
+  }
+  if (step.added_tools !== undefined) {
+    list(step.added_tools, `${path}.added_tools`).forEach((item, index) => {
+      const itemPath = `${path}.added_tools[${index}]`;
+      const entry = obj(item, itemPath);
+      if (entry.type !== "function") {
+        losses.push(
+          loss(
+            itemPath,
+            "type",
+            "unsupported-semantic",
+            "Interactions tool has no supported IR representation",
+          ),
+        );
+        return;
+      }
+      const name = text(entry.name, `${itemPath}.name`);
+      if (!name) fail(`interactions: ${itemPath} function requires a name`);
+      const parameters = obj(entry.parameters, `${itemPath}.parameters`);
+      auditUnknown(
+        entry,
+        ["type", "name", "description", "parameters"],
+        itemPath,
+        losses,
+      );
+      parts.push({
+        type: "tool_change",
+        change: {
+          op: "add",
+          tool: {
+            name,
+            input_schema: parameters,
+            ...(typeof entry.description === "string"
+              ? { description: entry.description }
+              : {}),
+          },
+        },
+      });
+    });
+  }
+  auditUnknown(
+    step,
+    ["type", "content", "added_tools", "removed_tools"],
+    path,
+    losses,
+  );
+  return { message_index: messageIndex, content_index: -1, parts };
 }
 function responseStep(
   step: JsonObject,
@@ -1470,13 +1590,17 @@ function validate(messages: readonly Message[]): void {
 }
 function requestSteps(
   messages: readonly Message[],
+  groups: readonly ToolChangeGroup[],
   losses: Loss[],
   gate?: SignatureGate,
   inputAudio = false,
 ): JsonValue[] {
   const stepsOut: JsonValue[] = [];
+  const groupSteps = toolChangeSteps(messages, groups, losses);
   messages.forEach((message, i) => {
     if (message.role === "user") {
+      const pending = groupSteps.get(i);
+      if (pending?.length) stepsOut.push(...pending);
       let content: JsonValue[] = [];
       message.content.forEach((block, j) => {
         if (block.type === "tool_result") {
@@ -1623,6 +1747,140 @@ function requestSteps(
       });
   });
   return stepsOut;
+}
+function toolChangeSteps(
+  messages: readonly Message[],
+  groups: readonly ToolChangeGroup[],
+  losses: Loss[],
+): Map<number, JsonObject[]> {
+  const byIndex = new Map<number, JsonObject[]>();
+  groups.forEach((group, i) => {
+    const valid =
+      group.content_index === -1 &&
+      group.message_index > 0 &&
+      group.message_index < messages.length &&
+      messages[group.message_index]!.role === "user";
+    if (!valid) {
+      if (!group.parts.length) {
+        losses.push(
+          loss(
+            `tool_change_groups[${i}]`,
+            "tools",
+            "unsupported-semantic",
+            "empty positional tool group cannot be represented on the target face",
+          ),
+        );
+        return;
+      }
+      group.parts.forEach((part, j) => {
+        const textPart = part.type === "text";
+        losses.push(
+          loss(
+            `tool_change_groups[${i}].parts[${j}]`,
+            textPart ? "type" : "op",
+            "unsupported-semantic",
+            textPart
+              ? "positional system text has no equivalent on the target face"
+              : "positional tool availability change cannot be represented on the target face",
+          ),
+        );
+      });
+      return;
+    }
+    if (!group.parts.length) {
+      losses.push(
+        loss(
+          `tool_change_groups[${i}]`,
+          "tools",
+          "unsupported-semantic",
+          "empty positional tool group cannot be represented on the target face",
+        ),
+      );
+      return;
+    }
+    const content: JsonValue[] = [];
+    const removedTools: JsonValue[] = [];
+    const addedTools: JsonValue[] = [];
+    for (const [j, part] of group.parts.entries()) {
+      const partPath = `tool_change_groups[${i}].parts[${j}]`;
+      if (part.type === "text") {
+        content.push({ type: "text", text: part.text });
+        continue;
+      }
+      if (part.type !== "tool_change" || part.change === undefined)
+        fail(`interactions: ${partPath} is invalid`);
+      const change = part.change;
+      if (change.op === "add") {
+        if (
+          change.tool !== undefined &&
+          (change.tool.type === undefined || change.tool.type === "function") &&
+          "input_schema" in change.tool
+        ) {
+          if (!change.tool.name)
+            fail(`interactions: ${partPath}.change.tool requires a name`);
+          const parameters = obj(
+            change.tool.input_schema,
+            `${partPath}.change.tool.parameters`,
+          );
+          if (change.tool.strict !== undefined)
+            losses.push(
+              loss(
+                `${partPath}.change.tool.strict`,
+                "strict",
+                "unmapped-field",
+                "Interactions has no strict field",
+              ),
+            );
+          addedTools.push({
+            type: "function",
+            name: change.tool.name,
+            ...(change.tool.description
+              ? { description: change.tool.description }
+              : {}),
+            parameters,
+          });
+        } else
+          losses.push(
+            loss(
+              partPath,
+              "op",
+              "unsupported-semantic",
+              "positional tool availability change cannot be represented on the target face",
+            ),
+          );
+      } else if (change.op === "remove") {
+        if (
+          change.ref?.type === "tool_reference" &&
+          change.ref.name !== undefined
+        ) {
+          if (!change.ref.name)
+            fail(`interactions: ${partPath}.change.ref requires a name`);
+          removedTools.push({ type: "function", name: change.ref.name });
+        } else
+          losses.push(
+            loss(
+              partPath,
+              "op",
+              "unsupported-semantic",
+              "positional tool availability change cannot be represented on the target face",
+            ),
+          );
+      } else fail(`interactions: ${partPath}.change op is invalid`);
+    }
+    if (!content.length && !removedTools.length && !addedTools.length) return;
+    const step: Record<string, JsonValue> = {
+      ...(group.extra ?? {}),
+      type: "system_input",
+      ...(content.length ? { content } : {}),
+      ...(removedTools.length ? { removed_tools: removedTools } : {}),
+      ...(addedTools.length ? { added_tools: addedTools } : {}),
+      ...(group.id !== undefined && group.id !== "" ? { id: group.id } : {}),
+    };
+    const bucket = byIndex.get(group.message_index);
+    if (bucket) bucket.push(step as JsonObject);
+    else byIndex.set(group.message_index, [step as JsonObject]);
+  });
+  return byIndex;
 }
 function responseSteps(blocks: readonly Block[], losses: Loss[]): JsonValue[] {
   const stepsOut: JsonValue[] = [];
