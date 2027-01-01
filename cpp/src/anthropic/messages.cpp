@@ -752,17 +752,19 @@ StatusOr<std::pair<std::vector<ir::Block>, std::vector<ir::Loss>>> decode_conten
                 if (!sv->is_string()) {
                     return invalid_argument("anthropic: " + block_path() + ".status must be a string");
                 }
-                if (item.find("is_error") != nullptr) {
-                    return invalid_argument("anthropic: " + block_path() + ".status cannot be combined with is_error");
-                }
                 const std::string& s = sv->as_string();
-                if (s == ir::TOOL_RESULT_STATUS_RUNNING || s == ir::TOOL_RESULT_STATUS_COMPLETED ||
-                    s == ir::TOOL_RESULT_STATUS_FAILED) {
-                    tr_status = s;
-                } else {
-                    losses.push_back(make_ant_loss(
-                        block_path() + ".status", "status", ir::LOSS_UNMAPPED_VALUE,
-                        "unknown async status treated as a final result (N-AN-24)"));
+                if (!s.empty()) {
+                    if (item.find("is_error") != nullptr) {
+                        return invalid_argument("anthropic: " + block_path() + ".status cannot be combined with is_error");
+                    }
+                    if (s == ir::TOOL_RESULT_STATUS_RUNNING || s == ir::TOOL_RESULT_STATUS_COMPLETED ||
+                        s == ir::TOOL_RESULT_STATUS_FAILED) {
+                        tr_status = s;
+                    } else {
+                        losses.push_back(make_ant_loss(
+                            block_path() + ".status", "status", ir::LOSS_UNMAPPED_VALUE,
+                            "unknown async status treated as a final result (N-AN-24)"));
+                    }
                 }
             }
             if (custom_call_ids && custom_call_ids->count(tcid_str)) {
