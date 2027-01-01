@@ -6,6 +6,7 @@ import json
 from collections.abc import Sequence
 from typing import Any
 
+from oxa.ir import COMPACTION_ITEM_LOSS_DETAIL
 from oxa.ir.loss import Loss
 from oxa.ir import (
     LOSS_UNSUPPORTED_SEMANTIC,
@@ -27,6 +28,7 @@ from oxa.ir.standard_fields import (
 )
 from oxa.ir.types import (
     AudioBlock,
+    CompactionItemBlock,
     DocumentBlock,
     ImageBlock,
     Request,
@@ -195,7 +197,14 @@ def _encode_request(
         raise InteractionsError(
             'interactions: async tool result "running" has no equivalent on the target face (spec/12 N-AN-24)'
         )
+    from oxa.ir.codec import validate_tool_availability
+
+    validate_tool_availability(req)
     losses: list[Loss] = []
+    if req.metadata:
+        losses.append(Loss("metadata", "metadata", "unmapped-field", "Interactions has no metadata field"))
+    for index, _item in enumerate(req.compaction_items):
+        losses.append(Loss(f"compaction_items[{index}]", "type", LOSS_UNSUPPORTED_SEMANTIC, COMPACTION_ITEM_LOSS_DETAIL))
     out: dict[str, Any] = {"model": table.map(req.model) if table is not None else req.model}
     if req.system:
         parts = []
@@ -203,6 +212,7 @@ def _encode_request(
             if block.role == "developer":
                 losses.append(Loss(f"system[{index}]", "role", "degraded", "Interactions has no developer system tier"))
             parts.append(block.text)
+            _native_annotation_losses(block.native, f"system[{index}].native", losses)
         out["system_instruction"] = "\n\n".join(parts)
     steps = _request_steps(req.messages, losses, signature_gate=signature_gate, input_audio=input_audio, groups=req.tool_change_groups)
     if not steps:
@@ -223,6 +233,9 @@ def _encode_request(
                 item["description"] = tool.description
             if tool.strict is not None:
                 losses.append(Loss(f"tools[{index}].strict", "strict", "unmapped-field", "Interactions has no strict field"))
+            for k, annotation in enumerate(tool.native):
+                if annotation.source != "google":
+                    losses.append(Loss(f"tools[{index}].native[{k}]", annotation.kind, "unmapped-field", "Interactions has no native annotation representation"))
             item["parameters"] = tool.input_schema
             tools.append(item)
         if tools:
@@ -394,8 +407,13 @@ def _request_steps(
                         raise InteractionsError(f"interactions: messages[{i}].content[{j}] function result content must be text")
                     result_text = ""
                     kept = 0
+                    for k, ann in enumerate(block.native):
+                        if ann.source == "google" and ann.kind == "function_response":
+                            continue
+                        losses.append(Loss(f"messages[{i}].content[{j}].native[{k}]", ann.kind, "unmapped-field", "Interactions has no native annotation representation"))
                     for k, part in enumerate(block.content):
                         if isinstance(part, TextBlock):
+                            _native_annotation_losses(part.native, f"messages[{i}].content[{j}].content[{k}].native", losses)
                             if part.citations:
                                 losses.append(_citation_loss(f"messages[{i}].content[{j}].content[{k}]"))
                             losses.extend(
@@ -428,6 +446,7 @@ def _request_steps(
                     block, f"messages[{i}].content[{j}]"
                 )
                 if isinstance(block, TextBlock):
+                    _native_annotation_losses(block.native, f"messages[{i}].content[{j}].native", losses)
                     if block.signature:
                         losses.append(Loss(f"messages[{i}].content[{j}]", "signature", "unmapped-field", "Interactions model_output steps have no signature field"))
                     losses.extend(
@@ -444,6 +463,7 @@ def _request_steps(
                             f"messages[{i}].content[{j}].kind", block.kind
                         )
                     )
+                    _native_annotation_losses(block.native, f"messages[{i}].content[{j}].native", losses)
                     if signature_gate is None:
                         steps.append(_thought(block))
                     else:
@@ -460,6 +480,7 @@ def _request_steps(
                 elif isinstance(block, ToolUseBlock):
                     if not block.id or not block.name:
                         raise InteractionsError(f"interactions: messages[{i}].content[{j}] tool_use requires id and name")
+                    _native_annotation_losses(block.native, f"messages[{i}].content[{j}].native", losses)
                     if block.signature:
                         losses.append(Loss(f"messages[{i}].content[{j}]", "signature", "unmapped-field", "Interactions function_call steps have no signature field"))
                     steps.append({"type": "function_call", "id": block.id, "name": block.name, "arguments": _RawObject(block.input)})
@@ -470,8 +491,13 @@ def _request_steps(
                         "unsupported-semantic",
                         AUDIO_UNSUPPORTED_DETAIL if input_audio else "Interactions has no representation for this block",
                     ))
+                elif getattr(block, "type", "") == "compaction":
+                    losses.append(Loss(f"messages[{i}].content[{j}]", "type", "unsupported-semantic", "Anthropic compaction block cannot be represented on the target face"))
                 else:
                     losses.append(Loss(f"messages[{i}].content[{j}]", "type", "unsupported-semantic", "Interactions has no representation for this block"))
+    pending = group_steps.get(len(messages))
+    if pending:
+        steps.extend(pending)
     return steps
 
 
@@ -483,13 +509,16 @@ def _tool_change_steps(
         valid = (
             group.content_index == -1
             and group.message_index > 0
-            and group.message_index < len(messages)
-            and messages[group.message_index].role == "user"
+            and group.message_index <= len(messages)
+            and (
+                group.message_index == len(messages)
+                or messages[group.message_index].role == "user"
+            )
         )
+        if not group.parts:
+            losses.append(Loss(f"tool_change_groups[{i}]", "tools", LOSS_UNSUPPORTED_SEMANTIC, "empty positional tool group cannot be represented on the target face"))
+            continue
         if not valid:
-            if not group.parts:
-                losses.append(Loss(f"tool_change_groups[{i}]", "tools", LOSS_UNSUPPORTED_SEMANTIC, "empty positional tool group cannot be represented on the target face"))
-                continue
             for j, part in enumerate(group.parts):
                 is_text = part.type == "text"
                 losses.append(Loss(
@@ -499,15 +528,13 @@ def _tool_change_steps(
                     "positional system text has no equivalent on the target face" if is_text else "positional tool availability change cannot be represented on the target face",
                 ))
             continue
-        if not group.parts:
-            losses.append(Loss(f"tool_change_groups[{i}]", "tools", LOSS_UNSUPPORTED_SEMANTIC, "empty positional tool group cannot be represented on the target face"))
-            continue
         content: list[dict[str, Any]] = []
         removed_tools: list[dict[str, Any]] = []
         added_tools: list[dict[str, Any]] = []
         for j, part in enumerate(group.parts):
             part_path = f"tool_change_groups[{i}].parts[{j}]"
             if part.type == "text":
+                _native_annotation_losses(part.native, f"{part_path}.native", losses)
                 content.append({"type": "text", "text": part.text or ""})
                 continue
             if part.type != "tool_change" or part.change is None:
@@ -520,6 +547,7 @@ def _tool_change_steps(
                         raise InteractionsError(f"interactions: {part_path}.change.tool requires a name and an object input_schema")
                     if tool.strict is not None:
                         losses.append(Loss(f"{part_path}.change.tool.strict", "strict", "unmapped-field", "Interactions has no strict field"))
+                    _change_member_losses(change, part_path, losses)
                     item: dict[str, Any] = {"type": "function", "name": tool.name}
                     if tool.description:
                         item["description"] = tool.description
@@ -532,6 +560,7 @@ def _tool_change_steps(
                 if ref is not None and ref.type == "tool_reference":
                     if not ref.name:
                         raise InteractionsError(f"interactions: {part_path}.change.ref requires a name")
+                    _change_member_losses(change, part_path, losses)
                     removed_tools.append({"type": "function", "name": ref.name})
                 else:
                     losses.append(Loss(part_path, "op", LOSS_UNSUPPORTED_SEMANTIC, "positional tool availability change cannot be represented on the target face"))
@@ -551,6 +580,30 @@ def _tool_change_steps(
             step["id"] = group.id
         by_index.setdefault(group.message_index, []).append(step)
     return by_index
+
+
+def _native_annotation_losses(
+    native: Any, base_path: str, losses: list[Loss]
+) -> None:
+    """Reports each annotation the Interactions face cannot carry (N-IX-23)."""
+    for k, annotation in enumerate(native or ()):
+        losses.append(Loss(f"{base_path}[{k}]", annotation.kind, "unmapped-field", "Interactions has no native annotation representation"))
+
+
+def _change_member_losses(
+    change: Any, part_path: str, losses: list[Loss]
+) -> None:
+    """Reports the native annotations and non-empty extension members a
+    representable tool change carries (N-IX-23). An unrepresentable part is
+    one unsupported-semantic unit and never reaches this helper."""
+    if change.tool is not None:
+        _native_annotation_losses(change.tool.native, f"{part_path}.change.tool.native", losses)
+    if change.ref is not None and change.ref.extra:
+        losses.append(Loss(f"{part_path}.change.ref.extra", "extra", "unmapped-field", "source-native tool change extension cannot be represented on the target face"))
+    _native_annotation_losses(change.native, f"{part_path}.change.native", losses)
+    for field, extra in (("extra", change.extra), ("tool_extra", change.tool_extra), ("definition_extra", change.definition_extra)):
+        if extra:
+            losses.append(Loss(f"{part_path}.change.{field}", field, "unmapped-field", "source-native tool change extension cannot be represented on the target face"))
 
 
 def _response_steps(blocks: list[Any], losses: list[Loss]) -> list[dict[str, Any]]:
@@ -587,6 +640,8 @@ def _response_steps(blocks: list[Any], losses: list[Loss]) -> list[dict[str, Any
             if block.signature:
                 losses.append(Loss(f"content[{index}]", "signature", "unmapped-field", "Interactions function_call steps have no signature field"))
             steps.append({"type": "function_call", "id": block.id, "name": block.name, "arguments": _RawObject(block.input)})
+        elif isinstance(block, CompactionItemBlock):
+            losses.append(Loss(f"content[{index}]", "type", "unsupported-semantic", COMPACTION_ITEM_LOSS_DETAIL))
         else:
             losses.append(Loss(f"content[{index}]", "type", "unsupported-semantic", "Interactions has no representation for this block"))
     flush()
@@ -595,6 +650,7 @@ def _response_steps(blocks: list[Any], losses: list[Loss]) -> list[dict[str, Any
 
 def _content(block: Any, path: str, losses: list[Loss], input_audio: bool = False) -> dict[str, Any] | None:
     if isinstance(block, TextBlock):
+        _native_annotation_losses(block.native, f"{path}.native", losses)
         if block.signature:
             losses.append(Loss(path, "signature", "unmapped-field", "Interactions text content has no signature field"))
         losses.extend(phase_omissions(f"{path}.phase", block.phase))
@@ -605,11 +661,13 @@ def _content(block: Any, path: str, losses: list[Loss], input_audio: bool = Fals
         if block.url or not block.data or not block.media_type:
             losses.append(Loss(path, "type", "unsupported-semantic", "Interactions image has no supported representation"))
             return None
+        _native_annotation_losses(block.native, f"{path}.native", losses)
         return {"type": "image", "mime_type": block.media_type, "data": block.data}
     if isinstance(block, DocumentBlock):
         if block.url or block.file_id or block.media_type != "application/pdf" or not block.data:
             losses.append(Loss(path, "type", "unsupported-semantic", "Interactions document has no supported representation"))
             return None
+        _native_annotation_losses(block.native, f"{path}.native", losses)
         return {"type": "document", "mime_type": block.media_type, "data": block.data}
     if isinstance(block, AudioBlock):
         source = block.source
