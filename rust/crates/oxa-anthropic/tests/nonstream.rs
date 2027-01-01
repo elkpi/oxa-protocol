@@ -33,6 +33,27 @@ fn loss_with<'a>(losses: &'a [oxa_ir::Loss], path: &str, field: &str) -> &'a oxa
 }
 
 #[test]
+fn stop_details_resumption_rejects_explicit_null() {
+    let wire = serde_json::json!({
+        "id": "msg_r",
+        "type": "message",
+        "role": "assistant",
+        "model": "claude",
+        "content": [],
+        "stop_reason": "end_turn",
+        "stop_details": {"type": "end_turn", "resumption": null},
+        "usage": {"input_tokens": 1, "output_tokens": 2}
+    });
+    let err = serde_json::from_value::<Response>(wire)
+        .expect_err("an explicit null stop_details.resumption must be a structural error");
+    assert!(
+        err.to_string()
+            .contains("stop_details.resumption must be an object"),
+        "{err}"
+    );
+}
+
+#[test]
 fn max_tokens_must_be_positive() {
     let mut wire = minimal_request();
     wire["max_tokens"] = serde_json::json!(0);
