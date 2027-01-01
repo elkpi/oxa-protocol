@@ -75,6 +75,7 @@ export {
   validateCitation,
   validateCitationValue,
   validateRequest,
+  validateToolChangeAvailability,
   validateToolPairs,
 } from "./nonstream.js";
 export { decodeEventStream, encodeEventStream } from "./codec.js";
