@@ -1,0 +1,117 @@
+{
+  "name": "cross.nonstream.anthropic-to-chatcompletions-async-custom-failed-request",
+  "description": "A failed custom tool result renders its body and reports one unmapped-field loss on status (N-AN-24).",
+  "spec_version": "0.3.0",
+  "mode": "nonstream",
+  "conversion": "protocol-to-protocol",
+  "source": {
+    "protocol": "anthropic"
+  },
+  "target": {
+    "protocol": "chatcompletions"
+  },
+  "input": {
+    "model": "claude-sonnet-4-5",
+    "max_tokens": 1024,
+    "tools": [
+      {
+        "name": "code_exec",
+        "description": "Executes text verbatim.",
+        "input_schema": {
+          "type": "object",
+          "properties": {
+            "input": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "input"
+          ]
+        }
+      }
+    ],
+    "messages": [
+      {
+        "role": "user",
+        "content": "run code"
+      },
+      {
+        "role": "assistant",
+        "content": [
+          {
+            "type": "tool_use",
+            "id": "toolu_custom",
+            "name": "code_exec",
+            "input": {
+              "input": "sleep 600"
+            }
+          }
+        ]
+      },
+      {
+        "role": "user",
+        "content": [
+          {
+            "type": "tool_result",
+            "tool_use_id": "toolu_custom",
+            "content": "code_exec exited with status 1.",
+            "status": "failed"
+          }
+        ]
+      }
+    ]
+  },
+  "expected_output": {
+    "model": "claude-sonnet-4-5",
+    "max_tokens": 1024,
+    "tools": [
+      {
+        "type": "custom",
+        "custom": {
+          "name": "code_exec",
+          "description": "Executes text verbatim."
+        }
+      }
+    ],
+    "messages": [
+      {
+        "role": "user",
+        "content": "run code"
+      },
+      {
+        "role": "assistant",
+        "content": "",
+        "tool_calls": [
+          {
+            "id": "toolu_custom",
+            "type": "custom",
+            "custom": {
+              "name": "code_exec",
+              "input": "sleep 600"
+            }
+          }
+        ]
+      },
+      {
+        "role": "tool",
+        "content": "code_exec exited with status 1.",
+        "tool_call_id": "toolu_custom"
+      }
+    ]
+  },
+  "expected_losses": [
+    {
+      "path": "messages[2].content[0].status",
+      "field": "status",
+      "reason": "unmapped-field",
+      "detail": "Chat Completions tool messages have no status field"
+    }
+  ],
+  "tags": [
+    "cross",
+    "tools",
+    "request",
+    "n-an-24",
+    "async-tool-result"
+  ]
+}

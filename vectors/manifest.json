@@ -14,6 +14,17 @@
       "sha256": "3b2e7e1eb9e8b7d0a2789a91ae3144f068a9d0a43f31b8bc93b8da9f780cd505"
     },
     {
+      "name": "anthropic.nonstream.async-custom-tool-running-request-from-ir",
+      "file": "anthropic/nonstream/async-custom-tool-running-request-from-ir.json",
+      "tags": [
+        "request",
+        "tools",
+        "n-an-24",
+        "async-tool-result"
+      ],
+      "sha256": "8624fb03cfb11486da209f1e2a600511e38b906ccfcf57ccdcc80a1a2a4fe22b"
+    },
+    {
       "name": "anthropic.nonstream.async-custom-tool-running-request-to-ir",
       "file": "anthropic/nonstream/async-custom-tool-running-request-to-ir.json",
       "tags": [
@@ -3799,6 +3810,18 @@
       "sha256": "c96291a31903c32bacbc13ea8de4e4a43b08ee2a86553bb9cf9ac74de7f4bba8"
     },
     {
+      "name": "cross.nonstream.anthropic-to-chatcompletions-async-custom-failed-request",
+      "file": "cross/nonstream/anthropic-to-chatcompletions-async-custom-failed-request.json",
+      "tags": [
+        "cross",
+        "tools",
+        "request",
+        "n-an-24",
+        "async-tool-result"
+      ],
+      "sha256": "d184a11e3ab820be06b48335a20696d305fc8768b4a0fbf8718562a83c44da66"
+    },
+    {
       "name": "cross.nonstream.anthropic-to-chatcompletions-async-failed-request",
       "file": "cross/nonstream/anthropic-to-chatcompletions-async-failed-request.json",
       "tags": [
@@ -4249,6 +4272,18 @@
         "async-tool-result"
       ],
       "sha256": "52187adf2d2eafbfa96f943005edde9fd2bb57c50595f305353409c0fcbb1f82"
+    },
+    {
+      "name": "cross.nonstream.anthropic-to-responses-async-custom-failed-request",
+      "file": "cross/nonstream/anthropic-to-responses-async-custom-failed-request.json",
+      "tags": [
+        "cross",
+        "tools",
+        "request",
+        "n-an-24",
+        "async-tool-result"
+      ],
+      "sha256": "fb42bf5a8c1271fec1d3c7be0a0ba58e82a470f663db45087d473c95ad753f71"
     },
     {
       "name": "cross.nonstream.anthropic-to-responses-budget-request",
