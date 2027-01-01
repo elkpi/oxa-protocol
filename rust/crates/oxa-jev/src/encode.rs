@@ -28,6 +28,11 @@ pub fn encode_request(
     request: &IrRequest,
     config: &Config,
 ) -> Result<(WireRequest, Vec<Loss>), Error> {
+    if oxa_ir::has_running_tool_results(request) {
+        return Err(fail(
+            "async tool result \"running\" has no equivalent on the target face (spec/12 N-AN-24)",
+        ));
+    }
     let mut losses = Vec::new();
     let format = request
         .params

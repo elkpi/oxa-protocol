@@ -342,6 +342,8 @@ pub enum Block {
         tool_use_id: String,
         #[serde(rename = "output")]
         output: CustomToolOutput,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        status: Option<String>,
         #[serde(rename = "native", default, skip_serializing_if = "Vec::is_empty")]
         native: Vec<NativeAnnotation>,
     },
@@ -420,6 +422,8 @@ pub enum Block {
         content: Vec<Block>,
         #[serde(rename = "is_error", default, skip_serializing_if = "Option::is_none")]
         is_error: Option<bool>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        status: Option<String>,
         #[serde(rename = "native", default, skip_serializing_if = "Vec::is_empty")]
         native: Vec<NativeAnnotation>,
     },
@@ -692,11 +696,13 @@ impl std::fmt::Debug for Block {
             Block::CustomToolResult {
                 tool_use_id,
                 output,
+                status,
                 native,
             } => f
                 .debug_struct("CustomToolResult")
                 .field("tool_use_id", tool_use_id)
                 .field("output", output)
+                .field("status", status)
                 .field("native", native)
                 .finish(),
             Block::ApplyPatchToolUse {
@@ -739,12 +745,14 @@ impl std::fmt::Debug for Block {
                 tool_use_id,
                 content,
                 is_error,
+                status,
                 native,
             } => f
                 .debug_struct("ToolResult")
                 .field("tool_use_id", tool_use_id)
                 .field("content", content)
                 .field("is_error", is_error)
+                .field("status", status)
                 .field("native", native)
                 .finish(),
             Block::Refusal {

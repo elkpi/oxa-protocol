@@ -256,6 +256,11 @@ fn encode_request_impl(
     config: &Config,
     signature_gate: Option<&oxa_ir::SignatureGate>,
 ) -> Result<(Request, Vec<Loss>), Error> {
+    if oxa_ir::has_running_tool_results(req) {
+        return Err(Error::new(
+            "chatcompletions: async tool result \"running\" has no equivalent on the target face (spec/12 N-AN-24)",
+        ));
+    }
     oxa_ir::validate_tool_availability(req).map_err(|e| Error::new(e.to_string()))?;
     for tool in req.tools.iter().flatten() {
         tool.validate_strict().map_err(Error::new)?;
@@ -331,11 +336,7 @@ fn encode_request_impl(
                     custom: Some(crate::types::CustomToolWire {
                         name: tool.name.clone(),
                         description: tool.description.clone(),
-                        format: Some(fmt.unwrap_or(crate::types::CustomFormatWire {
-                            kind: "text".to_string(),
-                            syntax: None,
-                            definition: None,
-                        })),
+                        format: fmt,
                     }),
                 });
                 continue;

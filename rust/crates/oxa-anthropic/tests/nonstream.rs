@@ -302,6 +302,7 @@ fn unsupported_tool_result_content_is_dropped_with_a_loss() {
             role: oxa_ir::Role::User,
             content: vec![oxa_ir::Block::ToolResult {
                 tool_use_id: "call_1".to_string(),
+                status: None,
                 native: Vec::new(),
                 content: vec![oxa_ir::Block::ToolUse {
                     id: "nested_1".to_string(),

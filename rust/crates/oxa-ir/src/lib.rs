@@ -76,9 +76,9 @@ pub use schema_dialect::{
 pub use signature::{
     SignatureBinding, SignatureCollector, SignatureGate, SignatureOptions, SignatureOrigin,
     SignatureRef, SignatureSubject, SignatureTarget, bind_signature, block_signature,
-    call_fingerprint, encode_strict_request_with_signatures, request_signature_ref,
-    response_signature_bindings, response_signature_ref, signature_fingerprint, signature_subject,
-    validate_tool_pairs,
+    call_fingerprint, encode_strict_request_with_signatures, has_running_tool_results,
+    request_signature_ref, response_signature_bindings, response_signature_ref,
+    signature_fingerprint, signature_subject, validate_async_tool_pairing, validate_tool_pairs,
 };
 pub use standard_fields::{
     MESSAGE_PHASE_COMMENTARY, MESSAGE_PHASE_FINAL_ANSWER, THINKING_KIND_REASONING_TEXT,

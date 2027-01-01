@@ -219,10 +219,40 @@ fn check_block_shapes(document: &Value) -> Result<(), Error> {
                 if let Some(content) = block.get("content") {
                     check_blocks(content, allow_audio)?;
                 }
+                let status = block.get("status").and_then(Value::as_str).unwrap_or("");
+                let is_error = block
+                    .get("is_error")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                match status {
+                    "" => {}
+                    "failed" if !is_error => {
+                        return Err(Error::Custom(
+                            "ir: tool_result status \"failed\" implies is_error".into(),
+                        ));
+                    }
+                    "running" | "completed" if is_error => {
+                        return Err(Error::Custom(format!(
+                            "ir: tool_result status {status:?} conflicts with is_error"
+                        )));
+                    }
+                    "failed" | "running" | "completed" => {}
+                    other => {
+                        return Err(Error::Custom(format!(
+                            "ir: invalid tool_result status {other:?}"
+                        )));
+                    }
+                }
             }
             Some("custom_tool_result") => {
                 if let Some(output) = block.get("output") {
                     check_blocks(output, allow_audio)?;
+                }
+                let status = block.get("status").and_then(Value::as_str).unwrap_or("");
+                if !matches!(status, "" | "running" | "completed" | "failed") {
+                    return Err(Error::Custom(format!(
+                        "ir: invalid custom_tool_result status {status:?}"
+                    )));
                 }
             }
             _ => {}
@@ -703,6 +733,9 @@ pub fn to_json<T: Serialize>(value: &T) -> Result<String, Error> {
     if document.get("messages").is_some() {
         let request: crate::Request = serde_json::from_str(&serde_json::to_string(&document)?)?;
         crate::validate_tool_availability(&request)?;
+        if crate::signature::has_status_or_custom(&request) {
+            crate::validate_tool_pairs(&request)?;
+        }
     }
     check_citations(&document)?;
     check_params(&document)?;
@@ -732,6 +765,9 @@ pub fn from_json<T: DeserializeOwned>(json: &str) -> Result<T, Error> {
     if document.get("messages").is_some() {
         let request: crate::Request = serde_json::from_str(&serde_json::to_string(&document)?)?;
         crate::validate_tool_availability(&request)?;
+        if crate::signature::has_status_or_custom(&request) {
+            crate::validate_tool_pairs(&request)?;
+        }
     }
     check_citations(&document)?;
     check_params(&document)?;

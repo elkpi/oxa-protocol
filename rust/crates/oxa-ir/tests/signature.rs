@@ -31,6 +31,7 @@ fn tool_result(id: &str) -> Block {
             phase: None,
         }],
         is_error: None,
+        status: None,
         native: Vec::new(),
     }
 }

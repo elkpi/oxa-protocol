@@ -1285,6 +1285,7 @@ fn encode_request_block(
         Block::CustomToolResult {
             tool_use_id,
             output,
+            status,
             ..
         } => {
             if tool_use_id.is_empty() {
@@ -1298,6 +1299,7 @@ fn encode_request_block(
                         kind: BLOCK_TYPE_TOOL_RESULT.to_string(),
                         tool_use_id: tool_use_id.clone(),
                         content: Some(ContentValue::Text(t.clone())),
+                        status: status.clone(),
                         ..BlockWire::default()
                     },
                     Vec::new(),
@@ -1323,6 +1325,7 @@ fn encode_request_block(
                             kind: BLOCK_TYPE_TOOL_RESULT.to_string(),
                             tool_use_id: tool_use_id.clone(),
                             content: Some(ContentValue::Blocks(content_wires)),
+                            status: status.clone(),
                             ..BlockWire::default()
                         },
                         losses,
@@ -1795,6 +1798,7 @@ fn encode_tool_result_block(
         tool_use_id,
         content,
         is_error,
+        status,
         native,
     } = block
     else {
@@ -1928,7 +1932,8 @@ fn encode_tool_result_block(
             kind: BLOCK_TYPE_TOOL_RESULT.to_string(),
             tool_use_id: tool_use_id.clone(),
             content: Some(ContentValue::Blocks(wire_content)),
-            is_error: is_error == &Some(true),
+            is_error: status.as_deref().is_none_or(str::is_empty) && is_error == &Some(true),
+            status: status.clone().filter(|s| !s.is_empty()),
             cache_control: crate::native::get_block_cache_control(native),
             ..BlockWire::default()
         },

@@ -1055,6 +1055,7 @@ pub(crate) fn decode_output_run(
                 tool_use_id: item.call_id.clone(),
                 content: content_blocks,
                 is_error: None,
+                status: None,
                 native: Vec::new(),
             });
         } else {
@@ -1130,6 +1131,7 @@ pub(crate) fn decode_output_run(
             content.push(Block::CustomToolResult {
                 tool_use_id: item.call_id.clone(),
                 output: custom,
+                status: None,
                 native: Vec::new(),
             });
         }
@@ -1704,6 +1706,7 @@ pub(crate) fn encode_user_message(
             Block::CustomToolResult {
                 tool_use_id,
                 output,
+                status,
                 ..
             } => {
                 let out = match output {
@@ -1758,6 +1761,14 @@ pub(crate) fn encode_user_message(
                         OutputValue::Parts(parts)
                     }
                 };
+                if status.as_deref() == Some("failed") {
+                    losses.push(loss(
+                        format!("{path}.content[{i}].status"),
+                        "status",
+                        LossReason::UnmappedField,
+                        "Responses custom_tool_call_output items have no status field",
+                    ));
+                }
                 items.push(InputItem {
                     kind: ITEM_TYPE_CUSTOM_TOOL_CALL_OUTPUT.to_string(),
                     call_id: tool_use_id.clone(),

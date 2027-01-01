@@ -264,6 +264,7 @@ fn changed_calls_invalidate_saved_bindings() {
                             phase: None,
                         }],
                         is_error: None,
+                        status: None,
                         native: Vec::new(),
                     }],
                 },

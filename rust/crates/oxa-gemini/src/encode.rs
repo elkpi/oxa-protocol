@@ -835,6 +835,11 @@ fn encode_request_with_plan(
     schema_plan: Option<&oxa_ir::StrictRequestPlan>,
     gate: Option<&oxa_ir::SignatureGate>,
 ) -> Result<(WireRequest, Vec<Loss>), Error> {
+    if oxa_ir::has_running_tool_results(request) {
+        return Err(Error::new(
+            "gemini: async tool result \"running\" has no equivalent on the target face (spec/12 N-AN-24)",
+        ));
+    }
     oxa_ir::validate_native_request(request).map_err(|err| Error::new(err.to_string()))?;
     let mut losses = Vec::new();
     let mut out = WireRequest::default();

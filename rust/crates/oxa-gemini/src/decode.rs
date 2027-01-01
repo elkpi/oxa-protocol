@@ -1073,6 +1073,7 @@ fn decode_function_response(
         tool_use_id: call_id,
         content,
         is_error: if is_error { Some(true) } else { None },
+        status: None,
         native,
     })
 }

@@ -530,6 +530,7 @@ pub(crate) fn decode_tool_result_run(
             content.push(Block::CustomToolResult {
                 tool_use_id: call_id,
                 output,
+                status: None,
                 native: Vec::new(),
             });
         } else {
@@ -537,6 +538,7 @@ pub(crate) fn decode_tool_result_run(
                 tool_use_id: call_id,
                 content: blocks,
                 is_error: None,
+                status: None,
                 native: Vec::new(),
             });
         }
@@ -1273,10 +1275,11 @@ pub(crate) fn encode_tool_result(block: &Block, path: &str) -> (Message, Vec<Los
     if let Block::CustomToolResult {
         tool_use_id,
         output,
+        status,
         ..
     } = block
     {
-        return match output {
+        let (message, mut losses) = match output {
             oxa_ir::CustomToolOutput::Text(t) => (
                 Message {
                     role: ROLE_TOOL.to_string(),
@@ -1345,6 +1348,15 @@ pub(crate) fn encode_tool_result(block: &Block, path: &str) -> (Message, Vec<Los
                 )
             }
         };
+        if status.as_deref() == Some("failed") {
+            losses.push(loss(
+                format!("{path}.status"),
+                "status",
+                LossReason::UnmappedField,
+                "Chat Completions tool messages have no status field",
+            ));
+        }
+        return (message, losses);
     }
     let Block::ToolResult {
         tool_use_id,

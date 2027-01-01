@@ -429,6 +429,7 @@ fn shape(name: &str, object: &RawObject<'_>) -> Option<&'static [(&'static str, 
             ("tool_use_id", ""),
             ("content", "block[]"),
             ("is_error", ""),
+            ("status", ""),
             ("cache_control", ""),
         ]),
         "tool_reference" => Some(&[

@@ -302,6 +302,7 @@ mod tests {
     fn block_validation_recurses_into_tool_results() {
         let nested = Block::ToolResult {
             tool_use_id: "t1".into(),
+            status: None,
             content: vec![Block::Text {
                 text: "ok".into(),
                 citations: None,
