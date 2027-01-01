@@ -58,6 +58,13 @@ func TestDecodeResponseResumptionUnknownTypeDetail(t *testing.T) {
 	}
 }
 
+func TestDecodeResponseResumptionRejectsExplicitNull(t *testing.T) {
+	raw := `{"id":"m","type":"message","role":"assistant","model":"x","content":[],"stop_reason":"end_turn","stop_details":{"type":"end_turn","resumption":null},"usage":{"input_tokens":1,"output_tokens":2}}`
+	if _, _, err := DecodeResponseJSON([]byte(raw)); err == nil {
+		t.Fatal("DecodeResponseJSON accepted an explicit null stop_details.resumption")
+	}
+}
+
 func TestDecodeResponseIncompleteContentLoss(t *testing.T) {
 	raw := `{"id":"m","type":"message","role":"assistant","model":"x","content":[],"stop_reason":"end_turn","incomplete_content":{"type":"text","text":"x"},"usage":{"input_tokens":1,"output_tokens":2}}`
 	_, losses, err := DecodeResponseJSON([]byte(raw))
