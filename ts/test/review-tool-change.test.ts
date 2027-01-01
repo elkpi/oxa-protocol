@@ -63,19 +63,20 @@ for (const [name, encode] of [
   ["interactions", encodeInteractions],
   ["jev", encodeJev],
 ] as const) {
-  test(`${name} rejects out-of-range compaction item placement`, () => {
+  test(`${name} rejects invalid compaction item placement`, () => {
     assert.doesNotThrow(() =>
       encode({
         ...base,
         compaction_items: [{ encrypted_content: "cipher", after_message: -1 }],
       }),
     );
-    for (const after_message of [-2, base.messages.length]) {
+    for (const item of [
+      { encrypted_content: "cipher", after_message: -2 },
+      { encrypted_content: "cipher", after_message: base.messages.length },
+      { encrypted_content: "", after_message: -1 },
+    ]) {
       assert.throws(() =>
-        encode({
-          ...base,
-          compaction_items: [{ encrypted_content: "cipher", after_message }],
-        } as Request),
+        encode({ ...base, compaction_items: [item] } as Request),
       );
     }
   });
