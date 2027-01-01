@@ -708,6 +708,7 @@ export function validateRequest(request: Request): void {
     invalid(
       "INV-2: first message must be user or an assistant web search history",
     );
+  const hasStatus = hasToolResultStatus(request);
   for (let index = 0; index < request.messages.length; index += 1) {
     const message = request.messages[index]!;
     if (message.content.length === 0)
@@ -735,24 +736,10 @@ export function validateRequest(request: Request): void {
         block.tool_use_id === ""
       )
         invalid("tool result tool_use_id must not be empty");
-      if (block.type === "tool_result") {
-        try {
-          validateToolResultStatus(block.status, block.is_error);
-        } catch (error) {
-          invalid(error instanceof Error ? error.message : String(error));
-        }
-      } else if (block.type === "custom_tool_result") {
-        try {
-          validateCustomToolResultStatus(block.status);
-        } catch (error) {
-          invalid(error instanceof Error ? error.message : String(error));
-        }
-      }
     }
-    if (!hasToolResultStatus(request))
-      validateToolTurn(request.messages, index);
+    if (!hasStatus) validateToolTurn(request.messages, index);
   }
-  if (hasToolResultStatus(request)) validateToolResultPairs(request.messages);
+  if (hasStatus) validateToolResultPairs(request.messages);
 }
 
 export function hasToolResultStatus(request: Request): boolean {
@@ -834,12 +821,33 @@ function decodeCustomToolResultStatus(
 function validateToolResultPairs(messages: Request["messages"]): void {
   type Call = { id: string; kind: string };
   type Result = { id: string; kind: string; running: boolean };
+  const rejectNestedResults = (blocks: readonly Block[]): void => {
+    for (const b of blocks) {
+      if (b.type === "tool_result") {
+        for (const nested of b.content)
+          if (
+            nested.type === "tool_result" ||
+            nested.type === "custom_tool_result" ||
+            nested.type === "apply_patch_tool_result"
+          )
+            invalid("INV-3: nested tool results cannot answer a tool use");
+        rejectNestedResults(b.content);
+      } else if (
+        b.type === "custom_tool_result" &&
+        b.output !== undefined &&
+        typeof b.output !== "string"
+      ) {
+        rejectNestedResults(b.output);
+      }
+    }
+  };
   let pending: Call[] = [];
   const open = new Map<string, string>();
   for (let i = 0; i < messages.length; i += 1) {
     const m = messages[i]!;
     const calls: Call[] = [];
     const results: Result[] = [];
+    rejectNestedResults(m.content);
     for (const b of m.content) {
       switch (b.type) {
         case "tool_use":

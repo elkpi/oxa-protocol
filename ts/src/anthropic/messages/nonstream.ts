@@ -1865,23 +1865,26 @@ function decodeContent(
       const toolUseId = string(block.tool_use_id, `${blockPath}.tool_use_id`);
       let status: "running" | "completed" | "failed" | undefined;
       if (block.status !== undefined && block.status !== null) {
-        if (Object.prototype.hasOwnProperty.call(block, "is_error"))
-          fail(`${blockPath}.status cannot be combined with is_error`);
         if (typeof block.status !== "string")
           fail(`${blockPath}.status must be a string`);
-        if (
-          block.status === "running" ||
-          block.status === "completed" ||
-          block.status === "failed"
-        ) {
-          status = block.status;
-        } else {
-          losses.push({
-            path: `${blockPath}.status`,
-            field: "status",
-            reason: "unmapped-value",
-            detail: "unknown async status treated as a final result (N-AN-24)",
-          });
+        if (block.status !== "") {
+          if (Object.prototype.hasOwnProperty.call(block, "is_error"))
+            fail(`${blockPath}.status cannot be combined with is_error`);
+          if (
+            block.status === "running" ||
+            block.status === "completed" ||
+            block.status === "failed"
+          ) {
+            status = block.status;
+          } else {
+            losses.push({
+              path: `${blockPath}.status`,
+              field: "status",
+              reason: "unmapped-value",
+              detail:
+                "unknown async status treated as a final result (N-AN-24)",
+            });
+          }
         }
       }
       if (customCallIds?.has(toolUseId)) {

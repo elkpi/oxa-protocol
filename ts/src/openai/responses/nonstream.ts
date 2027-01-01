@@ -2742,14 +2742,6 @@ function encodeUserMessage(
       continue;
     }
     if (result.block.type === "custom_tool_result") {
-      if (result.block.status === "failed")
-        losses.push(
-          loss(
-            `messages[${messageIndex}].content[${result.index}].status`,
-            "status",
-            "unmapped-field",
-          ),
-        );
       items.push({
         type: "custom_tool_call_output",
         call_id: result.block.tool_use_id,
@@ -2761,6 +2753,15 @@ function encodeUserMessage(
           officialAudioOutput,
         ),
       });
+      if (result.block.status === "failed")
+        losses.push(
+          loss(
+            `messages[${messageIndex}].content[${result.index}].status`,
+            "status",
+            "unmapped-field",
+            "Responses custom_tool_call_output items have no status field",
+          ),
+        );
       continue;
     }
     let output = "";
@@ -4137,8 +4138,13 @@ function encodeSystemPlan(system: Request["system"]): {
   return instructions === undefined ? { items } : { instructions, items };
 }
 
-function loss(path: string, field: string, reason: LossReason): Loss {
-  return { path, field, reason };
+function loss(
+  path: string,
+  field: string,
+  reason: LossReason,
+  detail?: string,
+): Loss {
+  return { path, field, reason, ...(detail === undefined ? {} : { detail }) };
 }
 function optionalArray(
   value: JsonValue | undefined,
