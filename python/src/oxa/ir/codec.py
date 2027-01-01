@@ -1524,6 +1524,7 @@ def _validate_tool_change(change: ToolChange) -> None:
 
 
 def validate_tool_availability(req: Request) -> None:
+    """Validates compaction placement, positional tool-change bounds, and change shapes."""
     for i, message in enumerate(req.messages):
         for j, block in enumerate(message.content):
             if isinstance(block, CompactionBlock):
@@ -1531,6 +1532,8 @@ def validate_tool_availability(req: Request) -> None:
                 if block.content is not None and (not isinstance(block.content, str) or not block.content): raise CodecError("invalid compaction content")
                 for change in block.tool_changes or (): _validate_tool_change(change)
     for i, item in enumerate(req.compaction_items):
+        if not isinstance(item.encrypted_content, str) or not item.encrypted_content:
+            raise CodecError(f"ir: compaction_items[{i}].encrypted_content is required")
         after = item.after_message
         if type(after) is not int or after < -1 or after >= len(req.messages):
             raise CodecError(f"ir: compaction_items[{i}].after_message is out of range")

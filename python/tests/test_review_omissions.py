@@ -85,29 +85,31 @@ class ToolChangeValidationTest(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     encode(base_request(bad_shape))
 
-    def test_out_of_range_compaction_items_are_rejected(self) -> None:
+    def test_invalid_compaction_items_are_rejected(self) -> None:
         for name, encode in self.encoders().items():
             with self.subTest(face=name):
+                base = base_request([])
                 encode(
                     dataclasses.replace(
-                        base_request([]),
+                        base,
                         compaction_items=[
                             CompactionItem(encrypted_content="cipher", after_message=-1)
                         ],
                     )
                 )
-                for after in (-2, len(base_request([]).messages)):
-                    with self.subTest(face=name, after=after):
+                for item in (
+                    CompactionItem(encrypted_content="cipher", after_message=-2),
+                    CompactionItem(
+                        encrypted_content="cipher", after_message=len(base.messages)
+                    ),
+                    CompactionItem(encrypted_content="", after_message=-1),
+                ):
+                    with self.subTest(face=name, item=item):
                         with self.assertRaises(ValueError):
                             encode(
                                 dataclasses.replace(
-                                    base_request([]),
-                                    compaction_items=[
-                                        CompactionItem(
-                                            encrypted_content="cipher",
-                                            after_message=after,
-                                        )
-                                    ],
+                                    base,
+                                    compaction_items=[item],
                                 )
                             )
 
