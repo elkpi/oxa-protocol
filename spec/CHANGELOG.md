@@ -5,6 +5,26 @@ implementations. The spec follows [Semantic Versioning](https://semver.org/);
 precedence between spec, vectors, and schemas is defined in
 [README.md](README.md#source-of-truth-precedence).
 
+## 4.5.0 - 2027-01-01
+
+- Anthropic async tool results (spec/01 INV-3a, spec/12 N-AN-24, spec/13
+  §2): a request `tool_result` MAY carry `status` (`running` / `completed`
+  / `failed`). `running` leaves the call open; a later user message MAY
+  carry further results for an open call (progress updates keep it open,
+  any other result closes it). `ToolResultBlock` and
+  `CustomToolResultBlock` gain an optional IR `status`; `failed` implies
+  `IsError: true`, the other values imply `IsError: false`, and the wire
+  spelling round-trips (`status: "failed"` renders as `status`, an
+  `is_error: true` block without `status` renders as `is_error`). A block
+  stating `status` alongside `is_error: true` is a structural error; an
+  unknown status value records one `unmapped-value` loss and decodes as a
+  final result. The `wait` tool declaration keeps its spec/16 named native
+  mapping. Cross-face: a request carrying any `running` result is a
+  structural error on every non-Anthropic target and produces no document;
+  `completed` converts as the default with no loss; `failed` follows each
+  target's existing `is_error` rules. The IR contract stays `0.3.0`; the
+  shared suite is 1148 vectors.
+
 ## 4.4.1 - 2026-12-26
 
 - Cross-language performance optimizations only. No normative protocol rule,

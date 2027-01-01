@@ -130,7 +130,7 @@ render 1:1 with their omitempty semantics.
 | `{type: "document", source: {type: "content", content: string}}` | `DocumentBlock{ContentText}` | N-AN-16 |
 | `{type: "document", source: {type: "content", content: block array}}` | `DocumentBlock{Content}` | N-AN-16; items are text or image blocks |
 | `{type: "tool_use", id, name, input}` | `ToolUseBlock{ID, Name, Input}` | raw input, N-AN-4 |
-| `{type: "tool_result", tool_use_id, content, is_error}` | `ToolResultBlock{ToolUseID, Content, IsError}` | content is string or block array, decoded recursively by N-AN-5 |
+| `{type: "tool_result", tool_use_id, content, is_error, status}` | `ToolResultBlock{ToolUseID, Content, IsError, Status}` | content is string or block array, decoded recursively by N-AN-5; `status` per N-AN-24 |
 | `{type: "tool_reference", tool_name}` | `ToolReferenceBlock{ToolName}` | 1:1; N-AN-21 (since 2.5.3) |
 | other block types | — | one whole-block unsupported-semantic loss (N-AN-9) |
 | `source.type` ∉ {`base64`, `url`} | — | unsupported-semantic loss |
@@ -562,6 +562,40 @@ Each rule has a stable ID usable as a vector tag.
 only this origin for `thinking` (spec/01 §3.10). On rejection keep the
 thinking text and apply spec/02 §4.3 once in place of the unsigned warning.
 
+- **N-AN-24 (async tool results, since 4.5.0).** A request-defined tool
+  call MAY be answered with a `tool_result` block that carries `status`:
+  `"running"`, `"completed"`, or `"failed"` (spec/01 INV-3a). Nothing in
+  the tool definition selects this in; the `wait` tool declaration
+  (`{"type": "wait_20261101", "name": "wait"}`) needs no additional
+  mapping beyond spec/16's named native declaration.
+  - **Decode.** A block with `status` present and `is_error: true` is a
+    structural error (`status` never combines with `is_error: true`; a
+    `false` `is_error` beside `status` reads as unstated). `status:
+    "failed"` sets `IsError: true`; `running` and `completed` set
+    `IsError: false`; an absent `status` leaves `IsError` as decoded from
+    `is_error`. An unknown `status` value records one `unmapped-value`
+    loss at `messages[i].content[j].status` and is treated as a final
+    (closed) result with no IR `status`. An explicit `null` `status`
+    counts as absent (the same rule as other string host fields); any
+    other non-string `status` is a structural error. The same rules apply
+    to a `tool_result` answered as a custom tool: the
+    `CustomToolResultBlock` carries `status` verbatim (`failed` marks a
+    failed result; the type has no `is_error`).
+  - **Encode.** A block with `Status` renders `status` verbatim and omits
+    `is_error`; a block with no `Status` renders `is_error: true` only
+    when `IsError` is set. `running` MUST render. A `CustomToolResultBlock`
+    with `status` renders `status` verbatim on the wire block.
+  - **INV-3a.** The request decoder accepts late results for open calls
+    per spec/01 INV-3a and tracks open calls; both the accumulated and the
+    replaced history shape are accepted.
+  - **Cross-face.** A request carrying any `running` result is a
+    structural error on every non-Anthropic target and produces no
+    document. `completed` converts as the default (no status) with no
+    loss. `failed` sets `IsError` and follows the target's existing
+    `is_error` rules; a `failed` `CustomToolResultBlock` on a target
+    without an error representation reports one `unmapped-field` loss at
+    the block, field `status`, and still renders the result body.
+
 ## 8. Loss Catalog
 
 Buckets follow [spec/02 §9](02-loss-policy.md#9-loss-conventions--derived-and-envelope-fields): DERIVED and
@@ -605,6 +639,7 @@ ENVELOPE fields are exempt; everything else MUST record a loss.
 | IR block type with no Messages equivalent in its position | unsupported-semantic | IR → request | N-AN-5 |
 | IR tool-choice mode with no Messages equivalent | unsupported-semantic | IR → request | N-AN-6 |
 | unknown `stop_reason` value | unmapped-value | response → IR | maps to IR `other` |
+| `messages[i].content[j].status` unknown value | unmapped-value | request → IR | unknown async status treated as a final result (N-AN-24) |
 | unrecognized non-exempt property on a recognized Messages object | unmapped-field | request/response → IR | one loss per present property; see spec/02 §4; unknown block types remain one whole-block loss (N-AN-9) |
 | missing/non-positive `max_tokens`, missing `stop_reason`, malformed blocks | structural error | as noted | not losses; conversion fails |
 | IR `text` / `tool_use` block `signature` (message content, response content, or nested tool result content) | unmapped-field | IR → request/response | since 3.4.0 (spec/01 §3.4): one loss per block at the block path + `.signature`; Anthropic Messages has no host field |

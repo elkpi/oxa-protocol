@@ -12,6 +12,14 @@ Anthropic Messages face 支持请求/响应、流式、原生请求配置保真�
 
 ## 决策记录
 
+### Async tool results（v4.5.0）
+- 日期：2027-01-01
+- 问题：Anthropic GA async tools 在 `tool_result` 上携带 `status`（`running`/`completed`/`failed`）。oxa 之前丢掉该字段：`running` 被改写成普通终态结果（假成功），晚到结果落在 INV-3 的孤儿结构错误里。
+- 选定方案：`ToolResultBlock`/`CustomToolResultBlock` 增加可选 `status`（custom 类型原本没有 is_error，`status` 是其唯一生命周期表达，wire 上两种工具的应答块同为 `tool_result`，只加一处会让 custom 调用直接变成孤儿错误）。INV-3 放宽为 INV-3a：open 调用允许后续 user 消息追加结果。`failed`/`is_error` 两种 wire 拼写经 IR `status`/`IsError` 字段组合各自无损回写，不加 native kind。跨脸：携带 `running` 的请求整体结构拒绝（省略加 loss 会让目标面收到没有结果的 `tool_calls`，是假成功）；`completed` 等价缺省零损失；`failed` 走各面现有 `is_error` 规则。
+- 放弃方案：把 `running` 折算成普通终态结果；把 `status` 塞进 `NativeAnnotation`（块级、响应侧不可用，且 IR 级配对校验需要结构化字段）；只给普通 function 结果加 `status`。
+- 规范落点：`spec/01`（INV-3a、两个结果块）、`spec/12 N-AN-24`、`spec/13 §2`、`spec/10/11/18/22/17` loss catalog。
+- 验证与发布：v4.5.0，16 条向量锁定（同脸 14、跨脸 2）；结构错误由各语言单测锁定。
+
 ### 明文与 content document source（v4.4.0）
 
 - 日期：2026-12-24
