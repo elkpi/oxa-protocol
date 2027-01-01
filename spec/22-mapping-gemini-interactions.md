@@ -467,7 +467,9 @@ generated media, and `total_thought_tokens` have conservative behavior
 above. They are not supported losslessly. A request carrying any
 `status: "running"` tool result (spec/12 N-AN-24) is a structural error on
 encode: async tool results have no Interactions representation and no
-document is produced. Message boundaries are also not
+document is produced.
+
+Message boundaries are also not
 fully representable: the wire has no marker between adjacent same-role steps,
 so two adjacent assistant messages, or an independent user message directly
 after a tool-result message, share a wire form and decode into one message
