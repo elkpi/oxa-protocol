@@ -1213,7 +1213,7 @@ func MarshalRequest(req *Request) ([]byte, error) {
 	if req == nil {
 		return nil, fmt.Errorf("ir: nil request")
 	}
-	if err := validateCompactionAndToolChangeGroups(req); err != nil {
+	if err := ValidateToolChangeAvailability(req); err != nil {
 		return nil, err
 	}
 	if req.Params.Verbosity != "" && !validVerbosity(req.Params.Verbosity) {

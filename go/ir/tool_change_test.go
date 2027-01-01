@@ -104,3 +104,23 @@ func TestToolReferencePreservesExtensionFields(t *testing.T) {
 		t.Fatalf("want %s, got %s", input, output)
 	}
 }
+
+func TestMarshalRequestRejectsInvalidCompactionItems(t *testing.T) {
+	req := &Request{
+		Model:    "m",
+		Messages: []Message{{Role: RoleUser, Content: []Block{TextBlock{Text: "hi"}}}},
+	}
+	for _, item := range []CompactionItem{
+		{EncryptedContent: "", AfterMessage: -1},
+		{EncryptedContent: "cipher", AfterMessage: 1},
+	} {
+		req.CompactionItems = []CompactionItem{item}
+		if _, err := MarshalRequest(req); err == nil {
+			t.Fatalf("MarshalRequest accepted invalid compaction item %+v", item)
+		}
+	}
+	req.CompactionItems = []CompactionItem{{EncryptedContent: "cipher", AfterMessage: -1}}
+	if _, err := MarshalRequest(req); err != nil {
+		t.Fatalf("MarshalRequest rejected valid compaction item: %v", err)
+	}
+}
