@@ -408,7 +408,7 @@ StatusOr<Conversion<std::vector<json::Value>>> StreamEncoder::apply(const ir::Ev
                 delta.set("type", json::Value::string("text"));
                 delta.set("text", json::Value::string(text->text));
                 json::Value ev = event_object("step.delta");
-                ev.set("index", json::Value::integer(next_));
+                ev.set("index", json::Value::integer(wire_next_));
                 ev.set("delta", std::move(delta));
                 initial_delta = std::move(ev);
             }
@@ -428,7 +428,7 @@ StatusOr<Conversion<std::vector<json::Value>>> StreamEncoder::apply(const ir::Ev
                 delta.set("type", json::Value::string("thought_summary"));
                 delta.set("content", std::move(content));
                 json::Value ev = event_object("step.delta");
-                ev.set("index", json::Value::integer(next_));
+                ev.set("index", json::Value::integer(wire_next_));
                 ev.set("delta", std::move(delta));
                 initial_delta = std::move(ev);
             }
@@ -452,6 +452,12 @@ StatusOr<Conversion<std::vector<json::Value>>> StreamEncoder::apply(const ir::Ev
             call_blocks_seen_ = true;
             losses.push_back(make_loss("block", "type", "unsupported-semantic", "Interactions has no representation for this block"));
             return Conversion<std::vector<json::Value>>{std::move(events), std::move(losses)};
+        } else if (const auto* compaction = std::get_if<ir::CompactionItemBlock>(&block_start->block)) {
+            if (compaction->encrypted_content.empty()) return invalid("interactions: compaction item encrypted_content is required");
+            open_ = "drop";
+            block_kind_ = "other";
+            losses.push_back(make_loss("events[" + std::to_string(ordinal) + "].block", "type", std::string(ir::LOSS_UNSUPPORTED_SEMANTIC), std::string(ir::COMPACTION_ITEM_LOSS_DETAIL)));
+            return Conversion<std::vector<json::Value>>{std::move(events), std::move(losses)};
         } else {
             open_ = "drop";
             if (block_kind_ == "apply_patch") call_blocks_seen_ = true;
@@ -459,7 +465,7 @@ StatusOr<Conversion<std::vector<json::Value>>> StreamEncoder::apply(const ir::Ev
             return Conversion<std::vector<json::Value>>{std::move(events), std::move(losses)};
         }
         json::Value raw = event_object("step.start");
-        raw.set("index", json::Value::integer(next_));
+        raw.set("index", json::Value::integer(wire_next_));
         raw.set("step", std::move(step));
         events.push_back(std::move(raw));
         if (initial_delta.has_value()) events.push_back(std::move(*initial_delta));
@@ -510,7 +516,7 @@ StatusOr<Conversion<std::vector<json::Value>>> StreamEncoder::apply(const ir::Ev
             return invalid("interactions: unsupported delta for the open block");
         }
         json::Value raw = event_object("step.delta");
-        raw.set("index", json::Value::integer(next_));
+        raw.set("index", json::Value::integer(wire_next_));
         raw.set("delta", std::move(payload));
         events.push_back(std::move(raw));
     } else if (const auto* block_stop = std::get_if<ir::ContentBlockStop>(&event)) {
@@ -541,7 +547,7 @@ StatusOr<Conversion<std::vector<json::Value>>> StreamEncoder::apply(const ir::Ev
                 delta.set("type", json::Value::string("arguments_delta"));
                 delta.set("arguments", json::Value::string(tool_input_));
                 json::Value fragment_event = event_object("step.delta");
-                fragment_event.set("index", json::Value::integer(next_));
+                fragment_event.set("index", json::Value::integer(wire_next_));
                 fragment_event.set("delta", std::move(delta));
                 events.push_back(std::move(fragment_event));
             }
@@ -551,7 +557,7 @@ StatusOr<Conversion<std::vector<json::Value>>> StreamEncoder::apply(const ir::Ev
             delta.set("type", json::Value::string("thought_signature"));
             delta.set("signature", json::Value::string(signature_));
             json::Value signed_event = event_object("step.delta");
-            signed_event.set("index", json::Value::integer(next_));
+            signed_event.set("index", json::Value::integer(wire_next_));
             signed_event.set("delta", std::move(delta));
             events.push_back(std::move(signed_event));
             signature_.clear();
@@ -561,14 +567,15 @@ StatusOr<Conversion<std::vector<json::Value>>> StreamEncoder::apply(const ir::Ev
             delta.set("type", json::Value::string("thought_signature"));
             delta.set("signature", json::Value::string(signature_pending_));
             json::Value signed_event = event_object("step.delta");
-            signed_event.set("index", json::Value::integer(next_));
+            signed_event.set("index", json::Value::integer(wire_next_));
             signed_event.set("delta", std::move(delta));
             events.push_back(std::move(signed_event));
             signature_pending_.clear();
         }
         json::Value raw = event_object("step.stop");
-        raw.set("index", json::Value::integer(next_));
+        raw.set("index", json::Value::integer(wire_next_));
         next_ += 1;
+        wire_next_ += 1;
         open_.clear();
         block_kind_.clear();
         citation_lossed_ = false;
