@@ -41,6 +41,9 @@ func EncodeRequestStrictSchema(req *ir.Request, opts ...Option) (*Request, []ir.
 // encodeRequest renders req. plan, when set, is the strict-schema plan whose
 // hosts select the schema member of each site.
 func encodeRequest(req *ir.Request, o *options, plan *ir.StrictRequestPlan) (*Request, []ir.Loss, error) {
+	if ir.HasRunningToolResults(req) {
+		return nil, nil, fmt.Errorf("gemini: async tool result %q has no equivalent on the target face (spec/12 N-AN-24)", ir.ToolResultStatusRunning)
+	}
 	if err := ir.ValidateNativeRequest(req); err != nil {
 		return nil, nil, err
 	}

@@ -68,9 +68,13 @@ type CustomToolUseBlock struct {
 }
 
 type CustomToolResultBlock struct {
-	ToolUseID string             `json:"tool_use_id"`
-	Output    CustomToolOutput   `json:"output"`
-	Native    []NativeAnnotation `json:"native,omitempty"`
+	ToolUseID string           `json:"tool_use_id"`
+	Output    CustomToolOutput `json:"output"`
+	// Status is the Anthropic async tool-result lifecycle (spec/01 INV-3a,
+	// spec/13 §2): "running", "completed", or "failed"; empty when the wire
+	// stated none. The type has no is_error field.
+	Status string             `json:"status,omitempty"`
+	Native []NativeAnnotation `json:"native,omitempty"`
 }
 
 type CustomToolOutput struct {
@@ -223,15 +227,20 @@ func validateToolChoice(t *ToolChoice) error {
 
 func ValidateCustomConversation(req *Request) error {
 	hasCustom := false
+	hasStatus := false
 	for _, m := range req.Messages {
 		for _, b := range m.Content {
-			switch b.(type) {
+			switch v := b.(type) {
 			case CustomToolUseBlock, CustomToolResultBlock, ApplyPatchToolUseBlock, ApplyPatchToolResultBlock:
 				hasCustom = true
+			case ToolResultBlock:
+				if v.Status != "" {
+					hasStatus = true
+				}
 			}
 		}
 	}
-	if !hasCustom {
+	if !hasCustom && !hasStatus {
 		return nil
 	}
 	validFirst := len(req.Messages) > 0 && req.Messages[0].Role == RoleUser
@@ -249,12 +258,22 @@ func ValidateCustomConversation(req *Request) error {
 }
 
 // validateToolPairs checks INV-3/4 for all call types, including plain
-// function-only histories used by checked signature replay.
+// function-only histories used by checked signature replay, plus the
+// INV-3a open-call relaxation (spec/01, since 4.5.0): a result with
+// Status "running" leaves its call open, and later user messages may carry
+// further results for an open call until one closes it.
 func validateToolPairs(req *Request) error {
 	type call struct{ id, kind string }
+	type result struct {
+		id      string
+		kind    string
+		running bool
+	}
 	var pending []call
+	open := map[string]string{} // call id -> kind; latest result was "running"
 	for i, m := range req.Messages {
-		var calls, results []call
+		var calls []call
+		var results []result
 		for _, b := range m.Content {
 			switch v := b.(type) {
 			case ToolUseBlock:
@@ -262,23 +281,13 @@ func validateToolPairs(req *Request) error {
 			case CustomToolUseBlock:
 				calls = append(calls, call{v.ID, "custom"})
 			case ToolResultBlock:
-				results = append(results, call{v.ToolUseID, "function"})
+				results = append(results, result{v.ToolUseID, "function", v.Status == ToolResultStatusRunning})
 			case CustomToolResultBlock:
-				results = append(results, call{v.ToolUseID, "custom"})
+				results = append(results, result{v.ToolUseID, "custom", v.Status == ToolResultStatusRunning})
 			case ApplyPatchToolUseBlock:
 				calls = append(calls, call{v.ID, ToolTypeApplyPatch})
 			case ApplyPatchToolResultBlock:
-				results = append(results, call{v.ToolUseID, ToolTypeApplyPatch})
-			}
-		}
-		if len(results) > 0 || len(pending) > 0 {
-			if m.Role != RoleUser || len(results) != len(pending) {
-				return fmt.Errorf("ir: messages[%d] tool results do not match preceding calls (INV-3)", i)
-			}
-			for j, r := range results {
-				if r != pending[j] {
-					return fmt.Errorf("ir: messages[%d] tool result identity/type/order mismatch (INV-3)", i)
-				}
+				results = append(results, result{v.ToolUseID, ToolTypeApplyPatch, false})
 			}
 		}
 		if len(calls) > 0 && m.Role != RoleAssistant {
@@ -290,6 +299,56 @@ func validateToolPairs(req *Request) error {
 				return fmt.Errorf("ir: duplicate or empty call id (INV-3)")
 			}
 			seen[c.id] = true
+		}
+		if len(results) > 0 || len(pending) > 0 {
+			if m.Role != RoleUser {
+				return fmt.Errorf("ir: messages[%d] tool results do not match preceding calls (INV-3)", i)
+			}
+			answered := make([]bool, len(pending))
+			answerOrder := 0
+			seenLate := map[string]bool{}
+			for _, r := range results {
+				match := -1
+				for pi, p := range pending {
+					if p.id == r.id {
+						match = pi
+						break
+					}
+				}
+				if match >= 0 {
+					if answered[match] {
+						return fmt.Errorf("ir: messages[%d] duplicate tool result for call %q (INV-3)", i, r.id)
+					}
+					if pending[match].kind != r.kind {
+						return fmt.Errorf("ir: messages[%d] tool result identity/type/order mismatch (INV-3)", i)
+					}
+					if match < answerOrder {
+						return fmt.Errorf("ir: messages[%d] tool result identity/type/order mismatch (INV-3)", i)
+					}
+					answered[match] = true
+					answerOrder = match + 1
+					if r.running {
+						open[r.id] = r.kind
+					}
+					continue
+				}
+				kind, isOpen := open[r.id]
+				if !isOpen || seenLate[r.id] {
+					return fmt.Errorf("ir: messages[%d] orphan tool result for call %q (INV-3)", i, r.id)
+				}
+				if kind != r.kind {
+					return fmt.Errorf("ir: messages[%d] tool result identity/type/order mismatch (INV-3)", i)
+				}
+				seenLate[r.id] = true
+				if !r.running {
+					delete(open, r.id)
+				}
+			}
+			for _, a := range answered {
+				if !a {
+					return fmt.Errorf("ir: messages[%d] tool results do not match preceding calls (INV-3)", i)
+				}
+			}
 		}
 		pending = calls
 	}

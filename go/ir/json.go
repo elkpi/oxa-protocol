@@ -54,6 +54,7 @@ type wireToolResultBlock struct {
 	ToolUseID string            `json:"tool_use_id"`
 	Content   []json.RawMessage `json:"content"`
 	IsError   bool              `json:"is_error,omitempty"`
+	Status    string            `json:"status,omitempty"`
 }
 
 type wireThinkingBlock struct {
@@ -150,6 +151,9 @@ func MarshalBlock(b Block) (json.RawMessage, error) {
 		if v.ToolUseID == "" {
 			return nil, fmt.Errorf("ir: custom result requires tool_use_id")
 		}
+		if err := validateCustomToolResultStatus(v.Status); err != nil {
+			return nil, err
+		}
 		return json.Marshal(struct {
 			Type string `json:"type"`
 			CustomToolResultBlock
@@ -224,12 +228,15 @@ func MarshalBlock(b Block) (json.RawMessage, error) {
 			Type: BlockTypeToolUse, ID: v.ID, Name: v.Name, Input: v.Input, Signature: v.Signature,
 		})
 	case ToolResultBlock:
+		if err := validateToolResultStatus(v.Status, v.IsError); err != nil {
+			return nil, err
+		}
 		content, err := marshalBlocks(v.Content)
 		if err != nil {
 			return nil, err
 		}
 		return json.Marshal(wireToolResultBlock{
-			Type: BlockTypeToolResult, ToolUseID: v.ToolUseID, Content: content, IsError: v.IsError,
+			Type: BlockTypeToolResult, ToolUseID: v.ToolUseID, Content: content, IsError: v.IsError, Status: v.Status,
 		})
 	case RefusalBlock:
 		if err := validateMessagePhase(v.Phase); err != nil {
@@ -303,6 +310,7 @@ func UnmarshalBlock(data []byte) (Block, error) {
 		var w struct {
 			ToolUseID string          `json:"tool_use_id"`
 			Output    json.RawMessage `json:"output"`
+			Status    string          `json:"status,omitempty"`
 		}
 		if err := json.Unmarshal(data, &w); err != nil {
 			return nil, err
@@ -310,11 +318,14 @@ func UnmarshalBlock(data []byte) (Block, error) {
 		if w.ToolUseID == "" {
 			return nil, fmt.Errorf("ir: custom result requires tool_use_id")
 		}
+		if err := validateCustomToolResultStatus(w.Status); err != nil {
+			return nil, err
+		}
 		var output CustomToolOutput
 		if err := output.UnmarshalJSON(w.Output); err != nil {
 			return nil, err
 		}
-		return CustomToolResultBlock{ToolUseID: w.ToolUseID, Output: output}, nil
+		return CustomToolResultBlock{ToolUseID: w.ToolUseID, Output: output, Status: w.Status}, nil
 	case BlockTypeText:
 		var w wireTextBlock
 		if err := json.Unmarshal(data, &w); err != nil {
@@ -418,6 +429,9 @@ func UnmarshalBlock(data []byte) (Block, error) {
 		if err := json.Unmarshal(data, &w); err != nil {
 			return nil, err
 		}
+		if err := validateToolResultStatus(w.Status, w.IsError); err != nil {
+			return nil, err
+		}
 		content := make([]Block, 0, len(w.Content))
 		for i, raw := range w.Content {
 			b, err := UnmarshalBlock(raw)
@@ -427,7 +441,7 @@ func UnmarshalBlock(data []byte) (Block, error) {
 			content = append(content, b)
 		}
 		return ToolResultBlock{
-			ToolUseID: w.ToolUseID, Content: content, IsError: w.IsError,
+			ToolUseID: w.ToolUseID, Content: content, IsError: w.IsError, Status: w.Status,
 		}, nil
 	case BlockTypeRefusal:
 		var w wireRefusalBlock
@@ -527,6 +541,9 @@ func marshalRequestBlock(b Block) (json.RawMessage, error) {
 		if v.ToolUseID == "" {
 			return nil, fmt.Errorf("ir: custom result requires tool_use_id")
 		}
+		if err := validateCustomToolResultStatus(v.Status); err != nil {
+			return nil, err
+		}
 		var outputRaw json.RawMessage
 		if v.Output.Text != nil {
 			b, err := json.Marshal(*v.Output.Text)
@@ -549,8 +566,9 @@ func marshalRequestBlock(b Block) (json.RawMessage, error) {
 			Type      string             `json:"type"`
 			ToolUseID string             `json:"tool_use_id"`
 			Output    json.RawMessage    `json:"output"`
+			Status    string             `json:"status,omitempty"`
 			Native    []NativeAnnotation `json:"native,omitempty"`
-		}{BlockTypeCustomToolResult, v.ToolUseID, outputRaw, v.Native})
+		}{BlockTypeCustomToolResult, v.ToolUseID, outputRaw, v.Status, v.Native})
 	case TextBlock:
 		if err := validateMessagePhase(v.Phase); err != nil {
 			return nil, err
@@ -672,6 +690,9 @@ func marshalRequestBlock(b Block) (json.RawMessage, error) {
 			Native    []NativeAnnotation `json:"native,omitempty"`
 		}{BlockTypeToolUse, v.ID, v.Name, v.Input, v.Signature, v.Native})
 	case ToolResultBlock:
+		if err := validateToolResultStatus(v.Status, v.IsError); err != nil {
+			return nil, err
+		}
 		content, err := marshalRequestBlocks(v.Content)
 		if err != nil {
 			return nil, err
@@ -681,8 +702,9 @@ func marshalRequestBlock(b Block) (json.RawMessage, error) {
 			ToolUseID string             `json:"tool_use_id"`
 			Content   []json.RawMessage  `json:"content"`
 			IsError   bool               `json:"is_error,omitempty"`
+			Status    string             `json:"status,omitempty"`
 			Native    []NativeAnnotation `json:"native,omitempty"`
-		}{BlockTypeToolResult, v.ToolUseID, content, v.IsError, v.Native})
+		}{BlockTypeToolResult, v.ToolUseID, content, v.IsError, v.Status, v.Native})
 	case RefusalBlock:
 		if err := validateMessagePhase(v.Phase); err != nil {
 			return nil, err
@@ -764,6 +786,7 @@ func unmarshalRequestBlock(data []byte) (Block, error) {
 		var w struct {
 			ToolUseID string             `json:"tool_use_id"`
 			Output    json.RawMessage    `json:"output"`
+			Status    string             `json:"status,omitempty"`
 			Native    []NativeAnnotation `json:"native,omitempty"`
 		}
 		if err := json.Unmarshal(data, &w); err != nil {
@@ -771,6 +794,9 @@ func unmarshalRequestBlock(data []byte) (Block, error) {
 		}
 		if w.ToolUseID == "" {
 			return nil, fmt.Errorf("ir: custom result requires tool_use_id")
+		}
+		if err := validateCustomToolResultStatus(w.Status); err != nil {
+			return nil, err
 		}
 		var output CustomToolOutput
 		trimmed := bytes.TrimSpace(w.Output)
@@ -793,7 +819,7 @@ func unmarshalRequestBlock(data []byte) (Block, error) {
 		} else {
 			return nil, fmt.Errorf("ir: custom output must be a string or content list")
 		}
-		return CustomToolResultBlock{ToolUseID: w.ToolUseID, Output: output, Native: w.Native}, nil
+		return CustomToolResultBlock{ToolUseID: w.ToolUseID, Output: output, Status: w.Status, Native: w.Native}, nil
 	case BlockTypeText:
 		var w struct {
 			Text      string             `json:"text"`
@@ -963,9 +989,13 @@ func unmarshalRequestBlock(data []byte) (Block, error) {
 			ToolUseID string             `json:"tool_use_id"`
 			Content   []json.RawMessage  `json:"content"`
 			IsError   bool               `json:"is_error,omitempty"`
+			Status    string             `json:"status,omitempty"`
 			Native    []NativeAnnotation `json:"native,omitempty"`
 		}
 		if err := json.Unmarshal(data, &w); err != nil {
+			return nil, err
+		}
+		if err := validateToolResultStatus(w.Status, w.IsError); err != nil {
 			return nil, err
 		}
 		content := make([]Block, 0, len(w.Content))
@@ -977,7 +1007,7 @@ func unmarshalRequestBlock(data []byte) (Block, error) {
 			content = append(content, b)
 		}
 		return ToolResultBlock{
-			ToolUseID: w.ToolUseID, Content: content, IsError: w.IsError, Native: w.Native,
+			ToolUseID: w.ToolUseID, Content: content, IsError: w.IsError, Status: w.Status, Native: w.Native,
 		}, nil
 	case BlockTypeRefusal:
 		var w struct {

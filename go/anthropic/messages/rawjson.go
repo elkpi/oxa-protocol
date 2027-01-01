@@ -380,6 +380,15 @@ func blockFromRaw(raw []byte, node *rawJSONNode) (BlockWire, error) {
 				return BlockWire{}, err
 			}
 			block.IsError = value
+		case "status":
+			if value.kind == 'n' {
+				continue
+			}
+			text, err := rawJSONStringNode(raw, value)
+			if err != nil {
+				return BlockWire{}, err
+			}
+			block.Status = text
 		case "tool_name":
 			block.hasToolName = true
 			text, err := rawJSONStringNode(raw, value)
@@ -508,12 +517,14 @@ func rawJSONBlockFieldCaseVariant(name string) bool {
 	switch name {
 	case "type", "text", "cache_control", "tool", "thinking", "signature",
 		"data", "id", "name", "input", "tool_use_id", "content", "is_error",
+		"status",
 		"tool_name", "caller", "source", "title", "context", "citations":
 		return false
 	}
 	switch strings.ToLower(name) {
 	case "type", "text", "cache_control", "tool", "thinking", "signature",
 		"data", "id", "name", "input", "tool_use_id", "content", "is_error",
+		"status",
 		"tool_name", "caller", "source", "title", "context", "citations":
 		return true
 	}
@@ -918,7 +929,7 @@ func schemaForRawTypeSeen(t reflect.Type, seen map[reflect.Type]*rawJSONSchema) 
 			case BlockTypeToolUse:
 				return rawObjectSchema(t, []string{"type", "id", "name", "input", "cache_control"}, nil, seen)
 			case BlockTypeToolResult:
-				return rawObjectSchema(t, []string{"type", "tool_use_id", "content", "is_error", "cache_control"},
+				return rawObjectSchema(t, []string{"type", "tool_use_id", "content", "is_error", "status", "cache_control"},
 					map[string]*rawJSONSchema{
 						"content": {variant: func(content *rawJSONNode) *rawJSONSchema {
 							if content != nil && content.kind == '[' {
@@ -1149,7 +1160,7 @@ func schemaForResponseBlock(seen map[reflect.Type]*rawJSONSchema) *rawJSONSchema
 		case BlockTypeToolUse:
 			return rawObjectSchema(t, []string{"type", "id", "name", "input"}, nil, seen)
 		case BlockTypeToolResult:
-			return rawObjectSchema(t, []string{"type", "tool_use_id", "content", "is_error"},
+			return rawObjectSchema(t, []string{"type", "tool_use_id", "content", "is_error", "status"},
 				map[string]*rawJSONSchema{
 					"content": {variant: func(content *rawJSONNode) *rawJSONSchema {
 						if content != nil && content.kind == '[' {

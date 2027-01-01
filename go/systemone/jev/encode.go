@@ -15,6 +15,9 @@ import (
 // format, state is the template-stripped system text, and everything the
 // evaluation protocol cannot express reports a loss.
 func EncodeRequest(req *ir.Request, opts ...Option) (*Request, []ir.Loss, error) {
+	if ir.HasRunningToolResults(req) {
+		return nil, nil, fmt.Errorf("jev: async tool result %q has no equivalent on the target face (spec/12 N-AN-24)", ir.ToolResultStatusRunning)
+	}
 	o := newOptions(opts...)
 	var losses []ir.Loss
 

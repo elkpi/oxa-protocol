@@ -26,6 +26,9 @@ func EncodeRequest(req *ir.Request, opts ...Option) (*Request, []ir.Loss, error)
 	if req == nil {
 		return nil, nil, fmt.Errorf("chatcompletions: nil request")
 	}
+	if ir.HasRunningToolResults(req) {
+		return nil, nil, fmt.Errorf("chatcompletions: async tool result %q has no equivalent on the target face (spec/12 N-AN-24)", ir.ToolResultStatusRunning)
+	}
 	if err := ir.ValidateToolChangePositions(req); err != nil {
 		return nil, nil, err
 	}

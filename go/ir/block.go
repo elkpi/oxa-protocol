@@ -251,12 +251,23 @@ type DocumentBlock struct {
 	Native      []NativeAnnotation
 }
 
+// Anthropic async tool-result lifecycle values (spec/12 N-AN-24, since 4.5.0).
+const (
+	ToolResultStatusRunning   = "running"
+	ToolResultStatusCompleted = "completed"
+	ToolResultStatusFailed    = "failed"
+)
+
 // ToolResultBlock is the outcome of a tool invocation, supplied by the caller.
 type ToolResultBlock struct {
 	ToolUseID string
 	Content   []Block
 	IsError   bool
-	Native    []NativeAnnotation
+	// Status is the Anthropic async tool-result lifecycle (spec/01 INV-3a):
+	// "running", "completed", or "failed"; empty when the wire stated none.
+	// failed implies IsError; running and completed imply !IsError.
+	Status string
+	Native []NativeAnnotation
 }
 
 func (WebSearchCallBlock) isBlock() {}
