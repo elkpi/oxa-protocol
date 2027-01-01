@@ -36,6 +36,7 @@ import { collectOmittedNativeRequestLosses } from "../../ir/native.js";
 import {
   parseUsageInteger,
   validateRequest,
+  hasRunningToolResults,
   ENCRYPTED_CONTENT_LOSS_DETAIL,
   STREAM_OPTIONS_LOSS_DETAIL,
   PROMPT_CACHE_KEY_LOSS_DETAIL,
@@ -781,6 +782,10 @@ export function encodeRequest(
   request: Request,
   options: ChatCompletionsEncodeOptions = {},
 ): ConversionResult<JsonObject> {
+  if (hasRunningToolResults(request))
+    fail(
+      'async tool result "running" has no equivalent on the target face (spec/12 N-AN-24)',
+    );
   validateRequest(request);
   for (
     let messageIndex = 0;
@@ -913,6 +918,14 @@ export function encodeRequest(
       losses.push(loss(`messages[${index}]`, "ordering", "degraded"));
     for (const result of results) {
       if (result.block.type === "custom_tool_result") {
+        if (result.block.status === "failed")
+          losses.push(
+            loss(
+              `messages[${index}].content[${result.index}].status`,
+              "status",
+              "unmapped-field",
+            ),
+          );
         messages.push(
           encodeCustomToolResult(
             result.block,

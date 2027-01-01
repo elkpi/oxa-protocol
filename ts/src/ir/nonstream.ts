@@ -92,6 +92,7 @@ import {
   type ToolChange,
   type ToolChoice,
   type ToolResultBlock,
+  type ToolResultStatus,
   type Usage,
   type NativeAnnotation,
   type CompactionItem,
@@ -734,9 +735,198 @@ export function validateRequest(request: Request): void {
         block.tool_use_id === ""
       )
         invalid("tool result tool_use_id must not be empty");
+      if (block.type === "tool_result") {
+        try {
+          validateToolResultStatus(block.status, block.is_error);
+        } catch (error) {
+          invalid(error instanceof Error ? error.message : String(error));
+        }
+      } else if (block.type === "custom_tool_result") {
+        try {
+          validateCustomToolResultStatus(block.status);
+        } catch (error) {
+          invalid(error instanceof Error ? error.message : String(error));
+        }
+      }
     }
-    validateToolTurn(request.messages, index);
+    if (!hasToolResultStatus(request))
+      validateToolTurn(request.messages, index);
   }
+  if (hasToolResultStatus(request)) validateToolResultPairs(request.messages);
+}
+
+export function hasToolResultStatus(request: Request): boolean {
+  for (const message of request.messages)
+    for (const block of message.content)
+      if (
+        (block.type === "tool_result" || block.type === "custom_tool_result") &&
+        block.status !== undefined
+      )
+        return true;
+  return false;
+}
+
+export function hasRunningToolResults(request: Request): boolean {
+  for (const message of request.messages)
+    for (const block of message.content)
+      if (
+        (block.type === "tool_result" || block.type === "custom_tool_result") &&
+        block.status === "running"
+      )
+        return true;
+  return false;
+}
+
+function validateToolResultStatus(
+  status: ToolResultStatus | undefined,
+  isError: boolean | undefined,
+): void {
+  switch (status) {
+    case undefined:
+      return;
+    case "failed":
+      if (isError !== true)
+        fail('ir: tool_result status "failed" implies is_error');
+      return;
+    case "running":
+    case "completed":
+      if (isError === true)
+        fail(`ir: tool_result status "${status}" conflicts with is_error`);
+      return;
+    default:
+      fail(`ir: invalid tool_result status "${status as string}"`);
+  }
+}
+
+function validateCustomToolResultStatus(
+  status: ToolResultStatus | undefined,
+): void {
+  switch (status) {
+    case undefined:
+    case "running":
+    case "completed":
+    case "failed":
+      return;
+    default:
+      fail(`ir: invalid custom_tool_result status "${status as string}"`);
+  }
+}
+
+function decodeToolResultStatus(
+  value: JsonValue | undefined,
+  isError: boolean | undefined,
+): ToolResultStatus | undefined {
+  if (value === undefined) return undefined;
+  const status = string(value, "block.status") as ToolResultStatus;
+  validateToolResultStatus(status, isError);
+  return status;
+}
+
+function decodeCustomToolResultStatus(
+  value: JsonValue | undefined,
+): ToolResultStatus | undefined {
+  if (value === undefined) return undefined;
+  const status = string(value, "block.status") as ToolResultStatus;
+  validateCustomToolResultStatus(status);
+  return status;
+}
+
+function validateToolResultPairs(messages: Request["messages"]): void {
+  type Call = { id: string; kind: string };
+  type Result = { id: string; kind: string; running: boolean };
+  let pending: Call[] = [];
+  const open = new Map<string, string>();
+  for (let i = 0; i < messages.length; i += 1) {
+    const m = messages[i]!;
+    const calls: Call[] = [];
+    const results: Result[] = [];
+    for (const b of m.content) {
+      switch (b.type) {
+        case "tool_use":
+          calls.push({ id: b.id, kind: "function" });
+          break;
+        case "custom_tool_use":
+          calls.push({ id: b.id, kind: "custom" });
+          break;
+        case "apply_patch_tool_use":
+          calls.push({ id: b.id, kind: "apply_patch" });
+          break;
+        case "tool_result":
+          results.push({
+            id: b.tool_use_id,
+            kind: "function",
+            running: b.status === "running",
+          });
+          break;
+        case "custom_tool_result":
+          results.push({
+            id: b.tool_use_id,
+            kind: "custom",
+            running: b.status === "running",
+          });
+          break;
+        case "apply_patch_tool_result":
+          results.push({
+            id: b.tool_use_id,
+            kind: "apply_patch",
+            running: false,
+          });
+          break;
+      }
+    }
+    if (calls.length > 0 && m.role !== "assistant")
+      invalid("ir: tool calls require assistant role (INV-3)");
+    const seen = new Set<string>();
+    for (const c of calls) {
+      if (c.id === "" || seen.has(c.id))
+        invalid("ir: duplicate or empty call id (INV-3)");
+      seen.add(c.id);
+    }
+    if (results.length > 0 || pending.length > 0) {
+      if (m.role !== "user")
+        invalid(
+          `ir: messages[${i}] tool results do not match preceding calls (INV-3)`,
+        );
+      const answered = pending.map(() => false);
+      let answerOrder = 0;
+      const seenLate = new Set<string>();
+      for (const r of results) {
+        const match = pending.findIndex((p) => p.id === r.id);
+        if (match >= 0) {
+          if (answered[match])
+            invalid(
+              `ir: messages[${i}] duplicate tool result for call "${r.id}" (INV-3)`,
+            );
+          if (pending[match]!.kind !== r.kind || match < answerOrder)
+            invalid(
+              `ir: messages[${i}] tool result identity/type/order mismatch (INV-3)`,
+            );
+          answered[match] = true;
+          answerOrder = match + 1;
+          if (r.running) open.set(r.id, r.kind);
+          continue;
+        }
+        const kind = open.get(r.id);
+        if (kind === undefined || seenLate.has(r.id))
+          invalid(
+            `ir: messages[${i}] orphan tool result for call "${r.id}" (INV-3)`,
+          );
+        if (kind !== r.kind)
+          invalid(
+            `ir: messages[${i}] tool result identity/type/order mismatch (INV-3)`,
+          );
+        seenLate.add(r.id);
+        if (!r.running) open.delete(r.id);
+      }
+      if (answered.some((a) => !a))
+        invalid(
+          `ir: messages[${i}] tool results do not match preceding calls (INV-3)`,
+        );
+    }
+    pending = calls;
+  }
+  if (pending.length > 0)
+    invalid("ir: tool calls require following results (INV-3)");
 }
 
 function rejectRequestAudio(blocks: readonly Block[], path: string): void {
@@ -763,6 +953,10 @@ function rejectRequestAudio(blocks: readonly Block[], path: string): void {
  * reject those two shapes.
  */
 export function validateToolPairs(request: Request): void {
+  if (hasToolResultStatus(request)) {
+    validateToolResultPairs(request.messages);
+    return;
+  }
   for (let index = 0; index < request.messages.length; index += 1)
     validateToolTurn(request.messages, index, true);
 }
@@ -1102,6 +1296,7 @@ function encodeBlockBase(
         input: block.input,
       };
     case "custom_tool_result":
+      validateCustomToolResultStatus(block.status);
       return {
         type: block.type,
         tool_use_id: block.tool_use_id,
@@ -1109,6 +1304,7 @@ function encodeBlockBase(
           typeof block.output === "string"
             ? block.output
             : block.output.map(childEncoder),
+        ...(block.status === undefined ? {} : { status: block.status }),
       };
     case "apply_patch_tool_use":
       return {
@@ -1135,11 +1331,13 @@ function encodeBlockBase(
         ...(block.extra === undefined ? {} : { extra: block.extra }),
       };
     case "tool_result":
+      validateToolResultStatus(block.status, block.is_error);
       return {
         type: "tool_result",
         tool_use_id: block.tool_use_id,
         content: block.content.map(childEncoder),
         ...(block.is_error === undefined ? {} : { is_error: block.is_error }),
+        ...(block.status === undefined ? {} : { status: block.status }),
       };
     case "refusal":
       if (!validMessagePhase(block.phase))
@@ -1425,9 +1623,11 @@ function decodeBlockBase(
       };
     case "custom_tool_result": {
       const output = block.output;
+      const status = decodeCustomToolResultStatus(block.status);
       return {
         type: block.type,
         tool_use_id: nonEmptyString(block.tool_use_id, "block.tool_use_id"),
+        ...(status === undefined ? {} : { status }),
         output:
           typeof output === "string"
             ? output
@@ -1489,15 +1689,20 @@ function decodeBlockBase(
           : { extra: object(block.extra, "block.extra") }),
       };
     }
-    case "tool_result":
+    case "tool_result": {
+      const isError =
+        block.is_error === undefined
+          ? undefined
+          : boolean(block.is_error, "block.is_error");
+      const status = decodeToolResultStatus(block.status, isError);
       return {
         type: "tool_result",
         tool_use_id: string(block.tool_use_id, "block.tool_use_id"),
         content: array(block.content, "block.content").map(childDecoder),
-        ...(block.is_error === undefined
-          ? {}
-          : { is_error: boolean(block.is_error, "block.is_error") }),
+        ...(isError === undefined ? {} : { is_error: isError }),
+        ...(status === undefined ? {} : { status }),
       };
+    }
     case "refusal": {
       const phase = decodeOptionalMessagePhase(block.phase, "block.phase");
       return {

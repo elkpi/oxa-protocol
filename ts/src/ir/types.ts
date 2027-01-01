@@ -171,10 +171,12 @@ export interface CustomToolUseBlock {
 export type CustomToolResultOutput =
   | string
   | readonly (TextBlock | ImageBlock | AudioBlock)[];
+export type ToolResultStatus = "running" | "completed" | "failed";
 export interface CustomToolResultBlock {
   readonly type: "custom_tool_result";
   readonly tool_use_id: string;
   readonly output: CustomToolResultOutput;
+  readonly status?: ToolResultStatus;
   readonly native?: readonly NativeAnnotation[];
 }
 export interface ToolResultBlock {
@@ -182,6 +184,7 @@ export interface ToolResultBlock {
   readonly tool_use_id: string;
   readonly content: readonly Block[];
   readonly is_error?: boolean;
+  readonly status?: ToolResultStatus;
   readonly native?: readonly NativeAnnotation[];
 }
 

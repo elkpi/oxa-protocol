@@ -21,6 +21,7 @@ import {
   type Request,
   type Response,
   type TextBlock,
+  hasRunningToolResults,
 } from "../../ir/index.js";
 
 /**
@@ -697,6 +698,10 @@ export function encodeRequest(
   request: Request,
   options: JevOptions = {},
 ): ConversionResult<JsonObject> {
+  if (hasRunningToolResults(request))
+    fail(
+      'async tool result "running" has no equivalent on the target face (spec/12 N-AN-24)',
+    );
   for (
     let messageIndex = 0;
     messageIndex < request.messages.length;

@@ -184,6 +184,7 @@ const BLOCK_TOOL_RESULT: WireAuditSpec = {
     tool_use_id: undefined,
     content: BLOCK_TOOL_RESULT_CONTENT,
     is_error: undefined,
+    status: undefined,
     cache_control: undefined,
   },
 };
@@ -369,6 +370,7 @@ const RESPONSE_BLOCK_TOOL_RESULT: WireAuditSpec = {
     tool_use_id: undefined,
     content: RESPONSE_BLOCK_TOOL_RESULT_CONTENT,
     is_error: undefined,
+    status: undefined,
   },
 };
 

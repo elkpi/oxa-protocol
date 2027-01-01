@@ -83,6 +83,7 @@ export interface IrSchemaRequestToolResultBlock {
   readonly tool_use_id: string;
   readonly content: readonly (IrSchemaRequestBlock)[];
   readonly is_error?: boolean;
+  readonly status?: "running" | "completed" | "failed";
   readonly native?: readonly (IrSchemaNativeAnnotation)[];
 }
 
@@ -123,6 +124,7 @@ export interface IrSchemaRequestCustomToolUseBlock {
 export interface IrSchemaRequestCustomToolResultBlock {
   readonly type: "custom_tool_result";
   readonly tool_use_id: string;
+  readonly status?: "running" | "completed" | "failed";
   readonly output: string | readonly (IrSchemaRequestTextBlock | IrSchemaRequestImageBlock | IrSchemaRequestAudioBlock)[];
   readonly native?: readonly (IrSchemaNativeAnnotation)[];
 }
@@ -244,6 +246,7 @@ export interface IrSchemaCustomToolUseBlock {
 export interface IrSchemaCustomToolResultBlock {
   readonly type: "custom_tool_result";
   readonly tool_use_id: string;
+  readonly status?: "running" | "completed" | "failed";
   readonly output: string | readonly (IrSchemaTextBlock | IrSchemaImageBlock)[];
 }
 
@@ -310,6 +313,7 @@ export interface IrSchemaToolResultBlock {
   readonly tool_use_id: string;
   readonly content: readonly (IrSchemaBlock)[];
   readonly is_error?: boolean;
+  readonly status?: "running" | "completed" | "failed";
 }
 
 export type IrSchemaTool = { readonly type?: "function"; readonly name: string; readonly description?: string; readonly input_schema: {  }; readonly strict?: boolean; readonly native?: readonly (IrSchemaNativeAnnotation)[]; } | { readonly type: "custom"; readonly name: string; readonly description?: string; readonly format?: IrSchemaCustomToolFormat; readonly native?: readonly (IrSchemaNativeAnnotation)[]; } | { readonly type: "apply_patch"; readonly native?: readonly (IrSchemaNativeAnnotation)[]; } | { readonly type: "native"; readonly name: string; readonly source: string; readonly definition: string; };

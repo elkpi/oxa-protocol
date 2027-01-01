@@ -1863,6 +1863,27 @@ function decodeContent(
       }
     } else if (type === "tool_result") {
       const toolUseId = string(block.tool_use_id, `${blockPath}.tool_use_id`);
+      let status: "running" | "completed" | "failed" | undefined;
+      if (block.status !== undefined && block.status !== null) {
+        if (Object.prototype.hasOwnProperty.call(block, "is_error"))
+          fail(`${blockPath}.status cannot be combined with is_error`);
+        if (typeof block.status !== "string")
+          fail(`${blockPath}.status must be a string`);
+        if (
+          block.status === "running" ||
+          block.status === "completed" ||
+          block.status === "failed"
+        ) {
+          status = block.status;
+        } else {
+          losses.push({
+            path: `${blockPath}.status`,
+            field: "status",
+            reason: "unmapped-value",
+            detail: "unknown async status treated as a final result (N-AN-24)",
+          });
+        }
+      }
       if (customCallIds?.has(toolUseId)) {
         const decoded =
           typeof block.content === "string"
@@ -1909,6 +1930,7 @@ function decodeContent(
                   (b): b is TextBlock | ImageBlock =>
                     b.type === "text" || b.type === "image",
                 ) as readonly (TextBlock | ImageBlock)[]),
+          ...(status === undefined ? {} : { status }),
           ...(native ? { native } : {}),
         });
       } else {
@@ -1946,11 +1968,14 @@ function decodeContent(
           type: "tool_result",
           tool_use_id: toolUseId,
           content: decoded,
-          ...(block.is_error === undefined
-            ? {}
-            : {
-                is_error: boolean(block.is_error, `${blockPath}.is_error`),
-              }),
+          ...(status === "failed"
+            ? { is_error: true }
+            : status !== undefined || block.is_error === undefined
+              ? {}
+              : {
+                  is_error: boolean(block.is_error, `${blockPath}.is_error`),
+                }),
+          ...(status === undefined ? {} : { status }),
           ...(native ? { native } : {}),
         });
       }
@@ -2336,7 +2361,11 @@ function encodeContent(
         type: "tool_result",
         tool_use_id: block.tool_use_id,
         content,
-        ...(block.is_error === undefined ? {} : { is_error: block.is_error }),
+        ...(block.status !== undefined
+          ? { status: block.status }
+          : block.is_error === undefined
+            ? {}
+            : { is_error: block.is_error }),
         ...(cc ? { cache_control: cc } : {}),
       });
     } else if (block.type === "custom_tool_use") {
@@ -2352,6 +2381,7 @@ function encodeContent(
           type: "tool_result",
           tool_use_id: block.tool_use_id,
           content: block.output,
+          ...(block.status === undefined ? {} : { status: block.status }),
           ...(cc ? { cache_control: cc } : {}),
         });
       } else {
@@ -2390,6 +2420,7 @@ function encodeContent(
           type: "tool_result",
           tool_use_id: block.tool_use_id,
           content,
+          ...(block.status === undefined ? {} : { status: block.status }),
           ...(cc ? { cache_control: cc } : {}),
         });
       }

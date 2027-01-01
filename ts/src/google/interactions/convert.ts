@@ -49,6 +49,7 @@ import {
   cacheWriteUsageOmissions,
   validateBlockStandardFields,
   validateUsage,
+  hasRunningToolResults,
 } from "../../ir/index.js";
 
 export interface InteractionsOptions {
@@ -466,6 +467,10 @@ export function encodeRequest(
   request: Request,
   options: InteractionsEncodeOptions = {},
 ): ConversionResult<JsonObject> {
+  if (hasRunningToolResults(request))
+    fail(
+      'interactions: async tool result "running" has no equivalent on the target face (spec/12 N-AN-24)',
+    );
   const losses: Loss[] = [];
   for (
     let messageIndex = 0;
