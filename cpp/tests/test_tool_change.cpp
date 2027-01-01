@@ -8,6 +8,8 @@
 #include "oxa/json.hpp"
 #include "test_util.hpp"
 
+#include <string_view>
+
 int main() {
     const auto source = oxa::json::parse(R"({"specVersion":"0.3.0","model":"m","messages":[{"role":"user","content":[{"type":"compaction","content":null,"tool_changes":[]},{"type":"text","text":"go"}]}],"tool_change_groups":[{"message_index":1,"content_index":-1,"parts":[{"type":"tool_change","change":{"op":"remove","ref":{"type":"mcp_toolset_reference","server_name":"svc"}}}]}]})");
     CHECK(source.ok());
@@ -63,6 +65,9 @@ int main() {
     added.input_schema = *oxa::json::parse(R"({"type":"object"})");
     change.tool = added;
     CHECK(change.ref.has_value());
+    CHECK(!oxa::anthropic::messages::encode_request(dual).ok());
+    CHECK(!oxa::openai::responses::encode_request(dual).ok());
+    CHECK(!oxa::openai::chatcompletions::encode_request(dual).ok());
     CHECK(!oxa::google::gemini::encode_request(dual).ok());
     CHECK(!oxa::google::interactions::encode_request(dual).ok());
     oxa::ir::Request jev_dual;
@@ -70,6 +75,28 @@ int main() {
     jev_dual.messages = dual.messages;
     jev_dual.tool_change_groups = dual.tool_change_groups;
     CHECK(!oxa::systemone::jev::encode_request(jev_dual).ok());
+
+    // Compaction checkpoint placement is validated by every request encoder.
+    const auto checkpoint_base = oxa::systemone::jev::decode_request(std::string_view(
+        R"({"model":"m","state":"s","questions":{"q":{"type":"noul","instructions":"q?"}}})"));
+    CHECK_MSG(checkpoint_base.ok(), checkpoint_base.status().to_string());
+    auto check_compaction = [&](std::int64_t after, bool expect_ok) {
+        auto req = checkpoint_base->value;
+        req.compaction_items.push_back(oxa::ir::CompactionItem{
+            "cipher", std::string{}, std::string{}, after});
+        auto check = [&](const auto& result) {
+            CHECK(result.ok() == expect_ok);
+        };
+        check(oxa::anthropic::messages::encode_request(req));
+        check(oxa::openai::responses::encode_request(req));
+        check(oxa::openai::chatcompletions::encode_request(req));
+        check(oxa::google::gemini::encode_request(req));
+        check(oxa::google::interactions::encode_request(req));
+        check(oxa::systemone::jev::encode_request(req));
+    };
+    check_compaction(-1, true);
+    check_compaction(-2, false);
+    check_compaction(1, false);
 
     // Compaction checkpoints in responses use the N-R-22 loss detail on every target.
     oxa::ir::Response cresp;
