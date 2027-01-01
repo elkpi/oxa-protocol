@@ -5,6 +5,7 @@ import {
   RESUMPTION_LOSS_DETAIL,
 } from "../../ir/native.js";
 import {
+  COMPACTION_ITEM_LOSS_DETAIL,
   classifyToolCalls,
   planStrictRequest,
   requestSchemaSites,
@@ -23,6 +24,7 @@ import {
   SCHEMA_DIALECT_GEMINI_SCHEMA,
   SCHEMA_TARGET_GEMINI,
   type Block,
+  type NativeAnnotation,
   type Request,
   type Response,
   type SignatureBinding,
@@ -139,6 +141,7 @@ function encodeParts(
             detail: "Gemini has no text citations field",
           });
         losses.push(...phaseOmissions(`${loc}.phase`, block.phase));
+        losses.push(...foreignNativeLosses(block.native, loc));
         parts.push({
           text: block.text,
           ...(signature === undefined ? {} : { thoughtSignature: signature }),
@@ -146,6 +149,7 @@ function encodeParts(
         break;
       }
       case "thinking":
+        losses.push(...foreignNativeLosses(block.native, loc));
         losses.push(...thinkingKindOmissions(`${loc}.kind`, block.kind));
         parts.push({
           text: block.thinking,
@@ -201,6 +205,7 @@ function encodeParts(
           block.type === "document"
             ? "application/pdf"
             : (block.media_type ?? "");
+        const sizeBefore = parts.length;
         if (block.data !== undefined)
           parts.push({ inlineData: { mimeType, data: block.data } });
         else if (block.url !== undefined && mimeType !== "")
@@ -213,11 +218,14 @@ function encodeParts(
             detail: "Gemini image URLs require a media type",
           });
         else fail(`${loc} media has no data or URL`);
+        if (parts.length > sizeBefore)
+          losses.push(...foreignNativeLosses(block.native, loc));
         break;
       }
       case "tool_use": {
         if (block.id === "" || block.name === "")
           fail(`${loc} functionCall requires non-empty id and name`);
+        losses.push(...foreignNativeLosses(block.native, loc));
         if (!sawCall && !block.signature)
           losses.push({
             path: loc,
@@ -252,6 +260,12 @@ function encodeParts(
         let children: JsonObject[] | undefined;
         if (block.content.length === 1 && block.content[0]?.type === "text") {
           const text = block.content[0].text;
+          losses.push(
+            ...foreignNativeLosses(
+              block.content[0].native,
+              `${loc}.content[0]`,
+            ),
+          );
           losses.push(
             ...phaseOmissions(
               `${loc}.content[0].phase`,
@@ -297,6 +311,7 @@ function encodeParts(
             true,
           );
         }
+        losses.push(...foreignNativeLosses(block.native, loc));
         parts.push({
           functionResponse: {
             ...(call.native ? { id: block.tool_use_id } : {}),
@@ -316,6 +331,23 @@ function encodeParts(
         });
         losses.push(...phaseOmissions(`${loc}.phase`, block.phase));
         parts.push({ text: block.refusal });
+        break;
+      case "compaction":
+        losses.push({
+          path: loc,
+          field: "type",
+          reason: "unsupported-semantic",
+          detail:
+            "Anthropic compaction block cannot be represented on the target face",
+        });
+        break;
+      case "compaction_item":
+        losses.push({
+          path: loc,
+          field: "type",
+          reason: "unsupported-semantic",
+          detail: COMPACTION_ITEM_LOSS_DETAIL,
+        });
         break;
       default:
         losses.push({
@@ -374,6 +406,13 @@ function encodeRequestWithPlan(
   validateRequest(req);
   const gate = requestSignatureGate(req, "generate_content", "gemini", options);
   const losses: Loss[] = [];
+  for (const [i] of (req.compaction_items ?? []).entries())
+    losses.push({
+      path: `compaction_items[${i}]`,
+      field: "type",
+      reason: "unsupported-semantic",
+      detail: COMPACTION_ITEM_LOSS_DETAIL,
+    });
   (req.tool_change_groups ?? []).forEach((group, i) => {
     if (!group.parts.length)
       losses.push({
@@ -560,6 +599,14 @@ function encodeRequestWithPlan(
         fail(
           `tools[${i}] has both response_schema and response_json_schema annotations`,
         );
+      for (const ann of tool.native ?? [])
+        if (ann.source !== "google")
+          losses.push({
+            path: `tools[${i}].native.${ann.kind}`,
+            field: ann.kind,
+            reason: "unmapped-field",
+            detail: `Gemini ${ann.kind} has no IR equivalent`,
+          });
       tools.push({
         functionDeclarations: [
           {
@@ -877,4 +924,22 @@ export function encodeResponseWithTerminal(
     default:
       return { value: null, losses: [terminalNotEncodableLoss(terminal)] };
   }
+}
+
+/** Reports foreign annotations on a retained block host; projected Google
+ * annotations keep their own rules (N-GM-21, N-GM-26). */
+function foreignNativeLosses(
+  native: readonly NativeAnnotation[] | undefined,
+  loc: string,
+): Loss[] {
+  const out: Loss[] = [];
+  for (const ann of native ?? [])
+    if (ann.source !== "google")
+      out.push({
+        path: `${loc}.native.${ann.kind}`,
+        field: ann.kind,
+        reason: "unmapped-field",
+        detail: `Gemini ${ann.kind} has no IR equivalent`,
+      });
+  return out;
 }
