@@ -738,6 +738,7 @@ ENVELOPE fields are exempt; everything else MUST record a loss.
 | `error` / `status: "failed"` | unsupported-semantic | response → IR | maps to IR `other`; loss names the error code |
 | `stop_sequence` value | unmapped-value | IR → response | Responses status carries no stop-sequence identity |
 | `is_error` on tool result | unmapped-field | IR → request | function_call_output items have no error marker |
+| `messages[i].content[j].status` on a `failed` `CustomToolResultBlock` (spec/12 N-AN-24) | unmapped-field | IR → request | `Responses custom_tool_call_output items have no status field`; the result body still renders |
 | request carrying `status: "running"` tool result (spec/12 N-AN-24) | structural error | IR → request | async tool results have no Responses representation; no document is produced |
 | IR image both data+URL / bad media type / unusable URL | unsupported-semantic | IR → request | see N-R-4 |
 | IR `ImageBlock`/`ToolResultBlock` in assistant input; non-text blocks in tool result | unsupported-semantic | IR → request | see N-R-5, N-R-6 |
