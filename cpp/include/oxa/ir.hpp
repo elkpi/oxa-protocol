@@ -942,7 +942,7 @@ StatusOr<Block> load_block(const json::Value& v);
 json::Value dump_request_block(const Block& b);
 StatusOr<Block> load_request_block(const json::Value& v);
 
-// Validates compaction placement, positional tool-change bounds, and change shapes.
+// Validates compaction item fields and placement, positional tool-change bounds, and change shapes.
 Status validate_tool_availability(const Request& request);
 json::Value dump_tool_change(const ToolChange& change);
 StatusOr<ToolChange> load_tool_change(const json::Value& value);
