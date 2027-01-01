@@ -338,6 +338,13 @@ func (e *StreamEncoder) Apply(ev ir.Event) ([]*StreamEvent, []ir.Loss, error) {
 				))
 			}
 		}
+		if event.Resumption != nil {
+			if err := ir.ValidateResumption(event.Resumption); err != nil {
+				e.eventOrdinal--
+				return nil, nil, fmt.Errorf("responses: %w", err)
+			}
+			losses = append(losses, loss("stop_details.resumption", "resumption", ir.LossUnsupportedSemantic, ir.ResumptionLossDetail))
+		}
 		if terminal == nil {
 			e.delta = true
 			return nil, losses, nil

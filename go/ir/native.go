@@ -60,7 +60,24 @@ const (
 	NativeKindResponseMimeType        = "response_mime_type"
 	NativeKindTextEnumMime            = "text_enum_mime"
 	NativeKindThinkingLevel           = "thinking_level"
+	NativeKindResumption              = "resumption"
 )
+
+// ResumptionLossDetail is the canonical spec/12 N-AN-25 cross-face loss detail
+// for an Anthropic resumption token dropped on a target without resumption.
+const ResumptionLossDetail = "Anthropic resumption token has no equivalent on the target face"
+
+// ResumptionDecodeLossDetail is the spec/12 N-AN-25 decode loss detail for the
+// Anthropic request resumption option.
+const ResumptionDecodeLossDetail = "Anthropic resumption has no IR equivalent"
+
+// ResumptionUnknownTypeLossDetail is the spec/12 N-AN-25 loss detail for an
+// unknown response resumption type.
+const ResumptionUnknownTypeLossDetail = "unknown Anthropic resumption type preserved as written"
+
+// IncompleteContentLossDetail is the spec/12 N-AN-25 view-only loss detail for
+// Anthropic incomplete_content.
+const IncompleteContentLossDetail = "Anthropic incomplete_content is view-only and has no IR equivalent"
 
 const (
 	PromptCacheKeyLossDetail        = "Anthropic Messages has no prompt_cache_key parameter; prompt cache key is dropped"
@@ -465,6 +482,32 @@ func validateAnnotations(annotations []NativeAnnotation, host hostType) error {
 				trimmed := strings.TrimSpace(ann.Value)
 				if trimmed != "true" && trimmed != "false" {
 					return fmt.Errorf("invalid eager_input_streaming %s", ann.Value)
+				}
+			case NativeKindResumption:
+				if host != hostRequest {
+					return fmt.Errorf("anthropic %s is only allowed on Request", ann.Kind)
+				}
+				var obj map[string]json.RawMessage
+				if err := json.Unmarshal([]byte(ann.Value), &obj); err != nil || obj == nil {
+					return fmt.Errorf("invalid resumption %s", ann.Value)
+				}
+				for k := range obj {
+					if k != "type" && k != "token" {
+						return fmt.Errorf("invalid resumption member %q", k)
+					}
+				}
+				var typ string
+				if err := json.Unmarshal(obj["type"], &typ); err != nil || (typ != "enabled" && typ != "disabled") {
+					return fmt.Errorf("invalid resumption type %s", ann.Value)
+				}
+				if rawToken, ok := obj["token"]; ok {
+					if typ == "disabled" {
+						return fmt.Errorf("resumption token is not allowed with disabled")
+					}
+					var token string
+					if err := json.Unmarshal(rawToken, &token); err != nil {
+						return fmt.Errorf("invalid resumption token %s", ann.Value)
+					}
 				}
 			default:
 			}
@@ -1070,6 +1113,28 @@ func appendAnnotationLoss(losses []Loss, ann NativeAnnotation, path string, hasA
 	case NativeKindOutputEffort:
 		// Effort is mapped to common IR ReasoningEffort; no omission loss.
 		return losses
+
+	case NativeKindResumption:
+		if target == "anthropic" {
+			return losses
+		}
+		if ann.Omission != nil {
+			field := ann.Omission.Field
+			if field == "" {
+				field = "resumption"
+			}
+			reason := ann.Omission.Reason
+			if reason == "" {
+				reason = LossUnsupportedSemantic
+			}
+			detail := ann.Omission.Detail
+			if detail == "" {
+				detail = ResumptionLossDetail
+			}
+			return append(losses, Loss{Path: path, Field: field, Reason: reason, Detail: detail})
+		}
+		return append(losses, Loss{Path: path, Field: "resumption",
+			Reason: LossUnsupportedSemantic, Detail: ResumptionLossDetail})
 
 	case NativeKindThinkingMode:
 		if hasActiveBudgetProj {

@@ -22,6 +22,7 @@ type Response struct {
 	StopReason   StopReason
 	StopSequence string // set only when StopReason == stop_sequence, then non-empty
 	Usage        Usage
+	Resumption   *Resumption // opaque Anthropic resumption token (spec/12 N-AN-25, since 4.6.0)
 }
 
 // Usage carries token counts and optional granularity details (spec/01 s4.2).

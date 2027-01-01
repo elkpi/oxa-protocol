@@ -82,6 +82,47 @@ type Request struct {
 	CacheControl      json.RawMessage        `json:"cache_control,omitempty"`
 	OutputConfig      *OutputConfigWire      `json:"output_config,omitempty"`
 	ContextManagement *ContextManagementWire `json:"context_management,omitempty"`
+	Resumption        *ResumptionWire        `json:"resumption,omitempty"`
+}
+
+// ResumptionWire is the Anthropic request/response resumption object
+// (spec/12 N-AN-25). HasToken records token member presence so a JSON null
+// and an absent member both count as absent while an empty string is present.
+type ResumptionWire struct {
+	Type     string  `json:"type"`
+	Token    *string `json:"token,omitempty"`
+	HasToken bool    `json:"-"`
+}
+
+// UnmarshalJSON validates the resumption object's member types. Unknown
+// members are left to the face's raw-JSON audit as unmapped-field losses.
+func (r *ResumptionWire) UnmarshalJSON(data []byte) error {
+	var obj map[string]json.RawMessage
+	if err := json.Unmarshal(data, &obj); err != nil || obj == nil {
+		return fmt.Errorf("resumption must be an object")
+	}
+	rawType, ok := obj["type"]
+	if !ok {
+		return fmt.Errorf("resumption requires type")
+	}
+	var typ string
+	if err := json.Unmarshal(rawType, &typ); err != nil {
+		return fmt.Errorf("resumption type must be a string")
+	}
+	r.Type = typ
+	if rawToken, ok := obj["token"]; ok {
+		r.HasToken = true
+		if string(rawToken) == "null" {
+			r.Token = nil
+		} else {
+			var token string
+			if err := json.Unmarshal(rawToken, &token); err != nil {
+				return fmt.Errorf("resumption token must be a string or null")
+			}
+			r.Token = &token
+		}
+	}
+	return nil
 }
 
 // OutputConfigWire is the Anthropic request output_config configuration.
@@ -497,24 +538,27 @@ func (s SourceWire) hasContent() bool {
 	return s.hasFields["content"] || len(bytes.TrimSpace(s.Content)) > 0
 }
 
-// StopDetailsWire carries refusal metadata on Anthropic responses (since 2.5.0).
+// StopDetailsWire carries refusal metadata on Anthropic responses (since 2.5.0)
+// and the optional resumption object (spec/12 N-AN-25).
 type StopDetailsWire struct {
-	Type        string  `json:"type"`
-	Category    *string `json:"category"`
-	Explanation *string `json:"explanation"`
+	Type        string          `json:"type"`
+	Category    *string         `json:"category"`
+	Explanation *string         `json:"explanation"`
+	Resumption  *ResumptionWire `json:"resumption,omitempty"`
 }
 
 // Response is the Anthropic Messages wire response object.
 type Response struct {
-	ID           string           `json:"id"`
-	Type         string           `json:"type"`
-	Role         string           `json:"role"`
-	Model        string           `json:"model"`
-	Content      []BlockWire      `json:"content"`
-	StopReason   string           `json:"stop_reason"`
-	StopSequence string           `json:"stop_sequence,omitempty"`
-	StopDetails  *StopDetailsWire `json:"stop_details,omitempty"`
-	Usage        *UsageWire       `json:"usage"`
+	ID                string           `json:"id"`
+	Type              string           `json:"type"`
+	Role              string           `json:"role"`
+	Model             string           `json:"model"`
+	Content           []BlockWire      `json:"content"`
+	StopReason        string           `json:"stop_reason"`
+	StopSequence      string           `json:"stop_sequence,omitempty"`
+	StopDetails       *StopDetailsWire `json:"stop_details,omitempty"`
+	IncompleteContent json.RawMessage  `json:"incomplete_content,omitempty"`
+	Usage             *UsageWire       `json:"usage"`
 }
 
 // UsageWire is the wire usage object; input/output tokens map 1:1 to IR
@@ -548,14 +592,15 @@ type StreamEvent struct {
 // declared for input_json_delta detection only (streaming tool calls arrive
 // in M7); the stop_reason/stop_sequence form populates the last two fields.
 type StreamDelta struct {
-	Type         string `json:"type"` // text_delta | input_json_delta | thinking_delta | signature_delta | (empty on message_delta)
-	Text         string `json:"text,omitempty"`
-	PartialJSON  string `json:"partial_json,omitempty"`
-	Thinking     string `json:"thinking,omitempty"`
-	Signature    string `json:"signature,omitempty"`
-	Citation     any    `json:"citation,omitempty"`
-	StopReason   string `json:"stop_reason,omitempty"`
-	StopSequence string `json:"stop_sequence,omitempty"`
+	Type         string           `json:"type"` // text_delta | input_json_delta | thinking_delta | signature_delta | (empty on message_delta)
+	Text         string           `json:"text,omitempty"`
+	PartialJSON  string           `json:"partial_json,omitempty"`
+	Thinking     string           `json:"thinking,omitempty"`
+	Signature    string           `json:"signature,omitempty"`
+	Citation     any              `json:"citation,omitempty"`
+	StopReason   string           `json:"stop_reason,omitempty"`
+	StopSequence string           `json:"stop_sequence,omitempty"`
+	StopDetails  *StopDetailsWire `json:"stop_details,omitempty"`
 }
 
 // MarshalJSON renders type-specific stream envelopes. In particular, index 0

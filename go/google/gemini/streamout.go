@@ -214,6 +214,12 @@ func (e *StreamEncoder) Apply(ev ir.Event) ([]*Response, []ir.Loss, error) {
 			return nil, nil, err
 		}
 		losses = append(losses, usageLosses...)
+		if v.Resumption != nil {
+			if err := ir.ValidateResumption(v.Resumption); err != nil {
+				return nil, nil, fmt.Errorf("gemini: %w", err)
+			}
+			losses = append(losses, loss("stop_details.resumption", "resumption", ir.LossUnsupportedSemantic, ir.ResumptionLossDetail))
+		}
 		chunk := e.base()
 		chunk.Candidates = []Candidate{{Index: 0, FinishReason: reason}}
 		chunk.UsageMetadata = usage

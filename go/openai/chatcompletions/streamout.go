@@ -342,6 +342,12 @@ func (e *StreamEncoder) apply(ev ir.Event, ordinal int) ([]*Chunk, []ir.Loss, er
 		if finishLoss != nil {
 			losses = append(losses, *finishLoss)
 		}
+		if event.Resumption != nil {
+			if err := ir.ValidateResumption(event.Resumption); err != nil {
+				return nil, nil, fmt.Errorf("chatcompletions: %w", err)
+			}
+			losses = append(losses, loss("stop_details.resumption", "resumption", ir.LossUnsupportedSemantic, ir.ResumptionLossDetail))
+		}
 		chunkUsage, usageLosses, err := streamUsage(event.Usage)
 		if err != nil {
 			return nil, nil, err

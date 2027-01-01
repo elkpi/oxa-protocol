@@ -113,6 +113,22 @@ func encodeRequest(req *ir.Request, o *options, plan *ir.StrictRequestPlan) (*Re
 
 	for i := range req.Native {
 		ann := &req.Native[i]
+		if ann.Source == ir.NativeSourceAnthropic && ann.Kind == ir.NativeKindResumption {
+			field, reason, detail := "resumption", ir.LossUnsupportedSemantic, ir.ResumptionLossDetail
+			if ann.Omission != nil {
+				if ann.Omission.Field != "" {
+					field = ann.Omission.Field
+				}
+				if ann.Omission.Reason != "" {
+					reason = ann.Omission.Reason
+				}
+				if ann.Omission.Detail != "" {
+					detail = ann.Omission.Detail
+				}
+			}
+			losses = append(losses, loss(fmt.Sprintf("native[%d]", i), field, reason, detail))
+			continue
+		}
 		if ann.Source != "google" {
 			losses = append(losses, loss(fmt.Sprintf("native[%d]", i), "source",
 				ir.LossUnsupportedSemantic,
@@ -985,6 +1001,9 @@ func EncodeResponse(resp *ir.Response, opts ...Option) (*Response, []ir.Loss, er
 	out.UsageMetadata = usage
 	out.Candidates = []Candidate{candidate}
 	losses = append(losses, ul...)
+	if resp.Resumption != nil {
+		losses = append(losses, loss("stop_details.resumption", "resumption", ir.LossUnsupportedSemantic, ir.ResumptionLossDetail))
+	}
 	return out, losses, nil
 }
 

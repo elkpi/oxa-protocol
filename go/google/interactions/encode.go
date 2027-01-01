@@ -165,6 +165,9 @@ func encodeResponseJSONWithStatus(resp *ir.Response, statusOverride string, opts
 		}
 	}
 	enc.losses = append(enc.losses, usageLosses(resp.Usage)...)
+	if resp.Resumption != nil {
+		enc.loss("stop_details.resumption", "resumption", ir.LossUnsupportedSemantic, ir.ResumptionLossDetail)
+	}
 	raw, err := marshalWire(map[string]any{
 		"id": resp.ID, "model": o.models.Map(resp.Model), "status": status, "steps": steps,
 		"usage": map[string]any{"total_input_tokens": resp.Usage.InputTokens, "total_output_tokens": resp.Usage.OutputTokens},

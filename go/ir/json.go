@@ -1429,6 +1429,11 @@ func UnmarshalRequest(data []byte) (*Request, error) {
 
 // ---- response document -----------------------------------------------------
 
+type wireResumption struct {
+	Type  string  `json:"type"`
+	Token *string `json:"token,omitempty"`
+}
+
 type wireResponse struct {
 	SpecVersion  string            `json:"specVersion"`
 	ID           string            `json:"id"`
@@ -1437,6 +1442,7 @@ type wireResponse struct {
 	StopReason   StopReason        `json:"stop_reason"`
 	StopSequence string            `json:"stop_sequence,omitempty"`
 	Usage        wireUsage         `json:"usage"`
+	Resumption   *wireResumption   `json:"resumption,omitempty"`
 }
 
 type wireUsage struct {
@@ -1522,9 +1528,16 @@ func MarshalResponse(resp *Response) ([]byte, error) {
 	if err := ValidateUsage(resp.Usage); err != nil {
 		return nil, fmt.Errorf("usage: %w", err)
 	}
+	if err := ValidateResumption(resp.Resumption); err != nil {
+		return nil, err
+	}
 	content, err := marshalBlocks(resp.Content)
 	if err != nil {
 		return nil, fmt.Errorf("content: %w", err)
+	}
+	var resumption *wireResumption
+	if resp.Resumption != nil {
+		resumption = &wireResumption{Type: resp.Resumption.Type, Token: resp.Resumption.Token}
 	}
 	return json.Marshal(wireResponse{
 		SpecVersion:  SpecVersion,
@@ -1534,6 +1547,7 @@ func MarshalResponse(resp *Response) ([]byte, error) {
 		StopReason:   resp.StopReason,
 		StopSequence: resp.StopSequence,
 		Usage:        makeWireUsage(resp.Usage),
+		Resumption:   resumption,
 	})
 }
 
@@ -1558,6 +1572,17 @@ func UnmarshalResponse(data []byte) (*Response, error) {
 	if err := ValidateUsage(usage); err != nil {
 		return nil, fmt.Errorf("usage: %w", err)
 	}
+	var resp Resumption
+	if w.Resumption != nil {
+		resp = Resumption{Type: w.Resumption.Type, Token: w.Resumption.Token}
+		if err := ValidateResumption(&resp); err != nil {
+			return nil, err
+		}
+	}
+	var resumption *Resumption
+	if w.Resumption != nil {
+		resumption = &resp
+	}
 	return &Response{
 		ID:           w.ID,
 		Model:        w.Model,
@@ -1565,6 +1590,7 @@ func UnmarshalResponse(data []byte) (*Response, error) {
 		StopReason:   w.StopReason,
 		StopSequence: w.StopSequence,
 		Usage:        usage,
+		Resumption:   resumption,
 	}, nil
 }
 
@@ -1890,13 +1916,21 @@ func MarshalEvent(e Event) (json.RawMessage, error) {
 		if err := ValidateUsage(v.Usage); err != nil {
 			return nil, fmt.Errorf("usage: %w", err)
 		}
+		if err := ValidateResumption(v.Resumption); err != nil {
+			return nil, err
+		}
+		var resumption *wireResumption
+		if v.Resumption != nil {
+			resumption = &wireResumption{Type: v.Resumption.Type, Token: v.Resumption.Token}
+		}
 		return json.Marshal(struct {
-			Type         string     `json:"type"`
-			StopReason   StopReason `json:"stop_reason"`
-			StopSequence string     `json:"stop_sequence,omitempty"`
-			Usage        wireUsage  `json:"usage"`
+			Type         string          `json:"type"`
+			StopReason   StopReason      `json:"stop_reason"`
+			StopSequence string          `json:"stop_sequence,omitempty"`
+			Usage        wireUsage       `json:"usage"`
+			Resumption   *wireResumption `json:"resumption,omitempty"`
 		}{Type: EventTypeMessageDelta, StopReason: v.StopReason, StopSequence: v.StopSequence,
-			Usage: makeWireUsage(v.Usage)})
+			Usage: makeWireUsage(v.Usage), Resumption: resumption})
 	case MessageDone:
 		return json.Marshal(struct {
 			Type string `json:"type"`
@@ -1963,9 +1997,10 @@ func UnmarshalEvent(data []byte) (Event, error) {
 		return ContentBlockStop{Index: w.Index}, nil
 	case EventTypeMessageDelta:
 		var w struct {
-			StopReason   StopReason `json:"stop_reason"`
-			StopSequence string     `json:"stop_sequence"`
-			Usage        wireUsage  `json:"usage"`
+			StopReason   StopReason      `json:"stop_reason"`
+			StopSequence string          `json:"stop_sequence"`
+			Usage        wireUsage       `json:"usage"`
+			Resumption   *wireResumption `json:"resumption"`
 		}
 		if err := json.Unmarshal(data, &w); err != nil {
 			return nil, err
@@ -1974,10 +2009,19 @@ func UnmarshalEvent(data []byte) (Event, error) {
 		if err := ValidateUsage(usage); err != nil {
 			return nil, fmt.Errorf("usage: %w", err)
 		}
+		var resumption *Resumption
+		if w.Resumption != nil {
+			r := Resumption{Type: w.Resumption.Type, Token: w.Resumption.Token}
+			if err := ValidateResumption(&r); err != nil {
+				return nil, err
+			}
+			resumption = &r
+		}
 		return MessageDelta{
 			StopReason:   w.StopReason,
 			StopSequence: w.StopSequence,
 			Usage:        usage,
+			Resumption:   resumption,
 		}, nil
 	case EventTypeMessageDone:
 		return MessageDone{}, nil
