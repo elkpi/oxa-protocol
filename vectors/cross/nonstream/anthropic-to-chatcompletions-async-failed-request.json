@@ -1,0 +1,89 @@
+{
+  "name": "cross.nonstream.anthropic-to-chatcompletions-async-failed-request",
+  "description": "A failed async result converts like is_error: the CC tool message drops the flag with the existing N-CC-6 loss.",
+  "spec_version": "0.3.0",
+  "mode": "nonstream",
+  "conversion": "protocol-to-protocol",
+  "source": {
+    "protocol": "anthropic"
+  },
+  "target": {
+    "protocol": "chatcompletions"
+  },
+  "input": {
+    "model": "claude-sonnet-4-5",
+    "max_tokens": 1024,
+    "messages": [
+      {
+        "role": "user",
+        "content": "Start the job."
+      },
+      {
+        "role": "assistant",
+        "content": [
+          {
+            "type": "tool_use",
+            "id": "toolu_1",
+            "name": "run_job",
+            "input": {}
+          }
+        ]
+      },
+      {
+        "role": "user",
+        "content": [
+          {
+            "type": "tool_result",
+            "tool_use_id": "toolu_1",
+            "content": "Started job 12.",
+            "status": "failed"
+          }
+        ]
+      }
+    ]
+  },
+  "expected_output": {
+    "model": "claude-sonnet-4-5",
+    "max_tokens": 1024,
+    "messages": [
+      {
+        "role": "user",
+        "content": "Start the job."
+      },
+      {
+        "role": "assistant",
+        "content": "",
+        "tool_calls": [
+          {
+            "id": "toolu_1",
+            "type": "function",
+            "function": {
+              "name": "run_job",
+              "arguments": "{}"
+            }
+          }
+        ]
+      },
+      {
+        "role": "tool",
+        "content": "Started job 12.",
+        "tool_call_id": "toolu_1"
+      }
+    ]
+  },
+  "expected_losses": [
+    {
+      "path": "messages[2].content[0].is_error",
+      "field": "is_error",
+      "reason": "unmapped-field",
+      "detail": "Chat Completions tool messages have no is_error field"
+    }
+  ],
+  "tags": [
+    "cross",
+    "tools",
+    "request",
+    "n-an-24",
+    "async-tool-result"
+  ]
+}
