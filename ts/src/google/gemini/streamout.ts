@@ -20,6 +20,7 @@ import {
 import type { ConversionResult, Loss } from "../../loss.js";
 import { mapModel } from "../../modelmap.js";
 import { RESUMPTION_LOSS_DETAIL } from "../../ir/native.js";
+import { COMPACTION_ITEM_LOSS_DETAIL } from "../../ir/types.js";
 import type { GeminiOptions } from "./request.js";
 import { encodeUsage } from "./response.js";
 
@@ -36,6 +37,7 @@ export class GeminiStreamEncoder {
   #block:
     | Extract<Block, { type: "text" | "thinking" | "tool_use" }>
     | undefined;
+  #dropping = false;
   #signature: string | undefined;
   #signatureDelta = false;
   #fragments: string[] = [];
@@ -79,9 +81,29 @@ export class GeminiStreamEncoder {
         if (
           !this.#started ||
           this.#block !== undefined ||
+          this.#dropping ||
           event.index !== this.#nextIndex
         )
           this.#error("invalid block start");
+        if (event.block.type === "compaction_item") {
+          if (!event.block.encrypted_content)
+            this.#error("compaction item encrypted_content is required");
+          this.#dropping = true;
+          this.#index = event.index;
+          this.#signature = undefined;
+          this.#signatureDelta = false;
+          return {
+            value: [],
+            losses: [
+              {
+                path: `events[${ordinal}].block`,
+                field: "type",
+                reason: "unsupported-semantic",
+                detail: COMPACTION_ITEM_LOSS_DETAIL,
+              },
+            ],
+          };
+        }
         if (
           event.block.type !== "text" &&
           event.block.type !== "thinking" &&
@@ -123,6 +145,8 @@ export class GeminiStreamEncoder {
                 : [],
         };
       case "content_block_delta": {
+        if (this.#dropping)
+          this.#error("compaction item does not accept deltas");
         const block = this.#block;
         if (
           block === undefined ||
@@ -164,6 +188,12 @@ export class GeminiStreamEncoder {
         return this.#error("delta does not match block");
       }
       case "content_block_stop": {
+        if (this.#dropping) {
+          if (event.index !== this.#index) this.#error("invalid block stop");
+          this.#dropping = false;
+          this.#nextIndex++;
+          return { value: [], losses: [] };
+        }
         const block = this.#block;
         if (block === undefined || event.index !== this.#index)
           this.#error("invalid block stop");
@@ -207,7 +237,7 @@ export class GeminiStreamEncoder {
         };
       }
       case "message_delta": {
-        if (!this.#started || this.#block !== undefined)
+        if (!this.#started || this.#block !== undefined || this.#dropping)
           this.#error("terminal event before block stop");
         try {
           if (
