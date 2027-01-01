@@ -93,7 +93,12 @@ class ToolChangeValidationTest(unittest.TestCase):
                     dataclasses.replace(
                         base,
                         compaction_items=[
-                            CompactionItem(encrypted_content="cipher", after_message=-1)
+                            CompactionItem(
+                                encrypted_content="cipher",
+                                after_message=-1,
+                                id="cmp_1",
+                                created_by="op",
+                            )
                         ],
                     )
                 )
@@ -103,6 +108,12 @@ class ToolChangeValidationTest(unittest.TestCase):
                         encrypted_content="cipher", after_message=len(base.messages)
                     ),
                     CompactionItem(encrypted_content="", after_message=-1),
+                    CompactionItem(
+                        encrypted_content="cipher", after_message=-1, id=5
+                    ),
+                    CompactionItem(
+                        encrypted_content="cipher", after_message=-1, created_by=5
+                    ),
                 ):
                     with self.subTest(face=name, item=item):
                         with self.assertRaises(ValueError):
