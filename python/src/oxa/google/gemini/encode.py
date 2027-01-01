@@ -9,6 +9,7 @@ from typing import Any
 from oxa._wire import RawJSONObject
 from oxa.google.gemini.decode import DEFAULT_TOOL_ID_PREFIX, _function_response_text
 from oxa.ir import (
+    COMPACTION_ITEM_LOSS_DETAIL,
     LOSS_DEGRADED,
     LOSS_UNMAPPED_FIELD,
     LOSS_UNMAPPED_VALUE,
@@ -73,6 +74,15 @@ class GeminiEncodeError(ValueError):
 
 def _fail(message: str) -> Any:
     raise GeminiEncodeError(message)
+
+
+def _foreign_native_losses(native: Any, loc: str) -> list[Any]:
+    """Reports non-Google annotations omitted on a retained block host."""
+    return [
+        _unmapped(f"{loc}.native.{ann.kind}", ann.kind)
+        for ann in (native or ())
+        if ann.source != "google"
+    ]
 
 
 def _loss(path: str, field: str, reason: str, detail: str) -> Any:
@@ -195,6 +205,7 @@ def _encode_parts(
                 part["thoughtSignature"] = signature
             parts.append(part)
         elif isinstance(block, ThinkingBlock):
+            losses.extend(_foreign_native_losses(block.native, loc))
             losses.extend(thinking_kind_omissions(f"{loc}.kind", block.kind))
             signature = _gate_signature(
                 signature_gate, signature_refs, i, block, loc, losses
@@ -263,6 +274,8 @@ def _encode_parts(
                 )
             else:
                 _fail(f"{loc} image carries neither data nor url")
+            if block.data is not None or (block.url is not None and mime):
+                losses.extend(_foreign_native_losses(block.native, loc))
         elif isinstance(block, DocumentBlock):
             if block.file_id is not None or (
                 block.media_type is not None and block.media_type != "application/pdf"
@@ -283,9 +296,11 @@ def _encode_parts(
                 )
             else:
                 _fail(f"{loc} document carries neither data nor url")
+            losses.extend(_foreign_native_losses(block.native, loc))
         elif isinstance(block, ToolUseBlock):
             if not block.id or not block.name:
                 _fail(f"gemini: {loc} functionCall requires non-empty id and name")
+            losses.extend(_foreign_native_losses(block.native, loc))
             if not saw_call[0] and not block.signature:
                 losses.append(
                     _loss(
@@ -315,6 +330,7 @@ def _encode_parts(
             response: dict[str, Any]
             children: list[dict[str, Any]] | None = None
             if len(block.content) == 1 and isinstance(block.content[0], TextBlock):
+                losses.extend(_foreign_native_losses(block.content[0].native, f"{loc}.content[0]"))
                 losses.extend(
                     phase_omissions(
                         f"{loc}.content[0].phase", block.content[0].phase
@@ -333,6 +349,7 @@ def _encode_parts(
             else:
                 response = {key: ""}
                 children = _encode_parts(block.content, f"{loc}.content", calls, [False], losses, True)
+            losses.extend(_foreign_native_losses(block.native, loc))
             function_response: dict[str, Any] = {"name": call[0], "response": response}
             if call[1]:
                 function_response["id"] = block.tool_use_id
@@ -350,6 +367,17 @@ def _encode_parts(
             )
             losses.extend(phase_omissions(f"{loc}.phase", block.phase))
             parts.append({"text": block.refusal})
+        elif getattr(block, "type", "") == "compaction":
+            losses.append(
+                _loss(
+                    loc,
+                    "type",
+                    LOSS_UNSUPPORTED_SEMANTIC,
+                    "Anthropic compaction block cannot be represented on the target face",
+                )
+            )
+        elif getattr(block, "type", "") == "compaction_item":
+            losses.append(_loss(loc, "type", LOSS_UNSUPPORTED_SEMANTIC, COMPACTION_ITEM_LOSS_DETAIL))
         else:
             losses.append(
                 _loss(
@@ -447,6 +475,7 @@ def _encode_tools(
             has_response_json = False
             for ann in tool.native:
                 if ann.source != "google":
+                    losses.append(_unmapped(f"{path}.native.{ann.kind}", ann.kind))
                     continue
                 if ann.kind == "response_schema":
                     has_response = True
@@ -810,7 +839,12 @@ def _encode_request(
         validate_native_request(req)
     except Exception as exc:
         raise GeminiEncodeError(str(exc)) from exc
+    from oxa.ir.codec import validate_tool_availability
+
+    validate_tool_availability(req)
     losses: list[Any] = []
+    for index, _item in enumerate(req.compaction_items):
+        losses.append(_loss(f"compaction_items[{index}]", "type", LOSS_UNSUPPORTED_SEMANTIC, COMPACTION_ITEM_LOSS_DETAIL))
     for index, group in enumerate(req.tool_change_groups):
         if not group.parts:
             losses.append(_loss(f"tool_change_groups[{index}]", "tools", LOSS_UNSUPPORTED_SEMANTIC, "empty positional tool group cannot be represented on the target face"))
