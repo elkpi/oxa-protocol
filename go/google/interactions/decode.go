@@ -49,7 +49,7 @@ func DecodeRequestJSON(raw []byte, opts ...Option) (*ir.Request, []ir.Loss, erro
 	if !ok {
 		return nil, nil, fmt.Errorf("interactions: input is required")
 	}
-	msgs, err := d.input(input)
+	msgs, groups, err := d.input(input)
 	if err != nil {
 		return nil, d.losses, err
 	}
@@ -62,6 +62,7 @@ func DecodeRequestJSON(raw []byte, opts ...Option) (*ir.Request, []ir.Loss, erro
 		return nil, d.losses, err
 	}
 	req.Messages = msgs
+	req.ToolChangeGroups = groups
 	if rawTools, ok := obj["tools"]; ok {
 		if !isJSONArray(rawTools) {
 			return nil, nil, fmt.Errorf("interactions: tools must be an array")
@@ -197,57 +198,65 @@ func decodeResponseJSON(raw []byte, opts ...Option) (*ir.Response, *ir.Terminal,
 	return &ir.Response{ID: id, Model: o.models.Map(model), Content: content, StopReason: stop, Usage: usage}, decodeTerminalStatus(status), d.losses, nil
 }
 
-func (d *decoder) input(raw json.RawMessage) ([]ir.Message, error) {
+func (d *decoder) input(raw json.RawMessage) ([]ir.Message, []ir.ToolChangeGroup, error) {
 	raw = bytes.TrimSpace(raw)
 	if len(raw) == 0 {
-		return nil, fmt.Errorf("interactions: input is required")
+		return nil, nil, fmt.Errorf("interactions: input is required")
 	}
 	switch raw[0] {
 	case '"':
 		text, _, err := jsonString(raw)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
-		return []ir.Message{{Role: ir.RoleUser, Content: []ir.Block{ir.TextBlock{Text: text}}}}, nil
+		return []ir.Message{{Role: ir.RoleUser, Content: []ir.Block{ir.TextBlock{Text: text}}}}, nil, nil
 	case '{':
 		if stepLike(raw) {
 			var msgs []ir.Message
+			var groups []ir.ToolChangeGroup
 			kind, obj, err := step(raw)
 			if err != nil {
-				return nil, fmt.Errorf("interactions: input: %w", err)
+				return nil, nil, fmt.Errorf("interactions: input: %w", err)
 			}
-			if _, err := d.requestStep(kind, obj, "input", &msgs, ""); err != nil {
-				return nil, err
+			if kind == "system_input" {
+				return nil, nil, fmt.Errorf("interactions: input cannot begin with a system_input step")
+			}
+			if _, err := d.requestStep(kind, obj, "input", &msgs, &groups, ""); err != nil {
+				return nil, nil, err
 			}
 			if len(msgs) == 0 {
-				return nil, fmt.Errorf("interactions: input has no representable content")
+				return nil, nil, fmt.Errorf("interactions: input has no representable content")
 			}
-			return msgs, nil
+			return msgs, groups, nil
 		}
 		block, ok, err := d.content(raw, "input")
 		if err != nil || !ok {
 			if err != nil {
-				return nil, err
+				return nil, nil, err
 			}
-			return nil, fmt.Errorf("interactions: input has no representable content")
+			return nil, nil, fmt.Errorf("interactions: input has no representable content")
 		}
-		return []ir.Message{{Role: ir.RoleUser, Content: []ir.Block{block}}}, nil
+		return []ir.Message{{Role: ir.RoleUser, Content: []ir.Block{block}}}, nil, nil
 	case '[':
 		var items []json.RawMessage
 		if err := json.Unmarshal(raw, &items); err != nil || len(items) == 0 {
-			return nil, fmt.Errorf("interactions: input is empty")
+			return nil, nil, fmt.Errorf("interactions: input is empty")
 		}
 		if stepLike(items[0]) {
 			var msgs []ir.Message
+			var groups []ir.ToolChangeGroup
 			prevKind := ""
 			for i, item := range items {
 				kind, obj, err := step(item)
 				if err != nil {
-					return nil, fmt.Errorf("interactions: input[%d]: %w", i, err)
+					return nil, nil, fmt.Errorf("interactions: input[%d]: %w", i, err)
 				}
-				projected, err := d.requestStep(kind, obj, fmt.Sprintf("input[%d]", i), &msgs, prevKind)
+				if i == 0 && kind == "system_input" {
+					return nil, nil, fmt.Errorf("interactions: input[0] cannot be a system_input step")
+				}
+				projected, err := d.requestStep(kind, obj, fmt.Sprintf("input[%d]", i), &msgs, &groups, prevKind)
 				if err != nil {
-					return nil, err
+					return nil, nil, err
 				}
 				// Only a step that projected IR content advances the joining
 				// history. Dropped (unknown/server) steps and steps whose content
@@ -257,30 +266,30 @@ func (d *decoder) input(raw json.RawMessage) ([]ir.Message, error) {
 				}
 			}
 			if len(msgs) == 0 {
-				return nil, fmt.Errorf("interactions: input has no representable content")
+				return nil, nil, fmt.Errorf("interactions: input has no representable content")
 			}
-			return msgs, nil
+			return msgs, groups, nil
 		}
 		var blocks []ir.Block
 		for i, item := range items {
 			block, ok, err := d.content(item, fmt.Sprintf("input[%d]", i))
 			if err != nil {
-				return nil, err
+				return nil, nil, err
 			}
 			if ok {
 				blocks = append(blocks, block)
 			}
 		}
 		if len(blocks) == 0 {
-			return nil, fmt.Errorf("interactions: input has no representable content")
+			return nil, nil, fmt.Errorf("interactions: input has no representable content")
 		}
-		return []ir.Message{{Role: ir.RoleUser, Content: blocks}}, nil
+		return []ir.Message{{Role: ir.RoleUser, Content: blocks}}, nil, nil
 	default:
-		return nil, fmt.Errorf("interactions: input has an unsupported JSON type")
+		return nil, nil, fmt.Errorf("interactions: input has an unsupported JSON type")
 	}
 }
 
-func (d *decoder) requestStep(kind string, obj map[string]json.RawMessage, path string, msgs *[]ir.Message, prevKind string) (bool, error) {
+func (d *decoder) requestStep(kind string, obj map[string]json.RawMessage, path string, msgs *[]ir.Message, groups *[]ir.ToolChangeGroup, prevKind string) (bool, error) {
 	joinAssistant := func(blocks ...ir.Block) {
 		if n := len(*msgs); n > 0 && (*msgs)[n-1].Role == ir.RoleAssistant {
 			(*msgs)[n-1].Content = append((*msgs)[n-1].Content, blocks...)
@@ -336,6 +345,13 @@ func (d *decoder) requestStep(kind string, obj map[string]json.RawMessage, path 
 		}
 		joinUser(block)
 		return true, nil
+	case "system_input":
+		group, err := d.systemInput(obj, path, len(*msgs))
+		if err != nil {
+			return false, err
+		}
+		*groups = append(*groups, group)
+		return false, nil
 	default:
 		detail := "Interactions step has no supported IR representation"
 		if serverStep(kind) {
@@ -892,6 +908,126 @@ func (d *decoder) usage(raw json.RawMessage) (ir.Usage, error) {
 	return usage, nil
 }
 
+func (d *decoder) systemInput(obj map[string]json.RawMessage, path string, messageIndex int) (ir.ToolChangeGroup, error) {
+	group := ir.ToolChangeGroup{MessageIndex: messageIndex, ContentIndex: -1, Parts: []ir.ToolChangePart{}}
+	if raw, ok := obj["content"]; ok {
+		if !isJSONArray(raw) {
+			return group, fmt.Errorf("interactions: %s content must be an array", path)
+		}
+		var items []json.RawMessage
+		if err := json.Unmarshal(raw, &items); err != nil {
+			return group, fmt.Errorf("interactions: %s content must be an array", path)
+		}
+		for i, item := range items {
+			itemPath := fmt.Sprintf("%s.content[%d]", path, i)
+			block, ok, err := d.contentSide(item, itemPath, true, false)
+			if err != nil {
+				return group, err
+			}
+			if !ok {
+				continue
+			}
+			if text, ok := block.(ir.TextBlock); ok {
+				group.Parts = append(group.Parts, ir.ToolChangePart{Type: ir.ToolChangePartTypeText, Text: text.Text})
+				continue
+			}
+			d.loss(itemPath, "type", ir.LossUnsupportedSemantic, "Interactions system_input content has no supported IR representation")
+		}
+	}
+	if raw, ok := obj["removed_tools"]; ok {
+		if !isJSONArray(raw) {
+			return group, fmt.Errorf("interactions: %s removed_tools must be an array", path)
+		}
+		var items []json.RawMessage
+		if err := json.Unmarshal(raw, &items); err != nil {
+			return group, fmt.Errorf("interactions: %s removed_tools must be an array", path)
+		}
+		for i, item := range items {
+			itemPath := fmt.Sprintf("%s.removed_tools[%d]", path, i)
+			if !isJSONObject(item) {
+				return group, fmt.Errorf("interactions: %s must be an object", itemPath)
+			}
+			var fields map[string]json.RawMessage
+			if err := json.Unmarshal(item, &fields); err != nil {
+				return group, fmt.Errorf("interactions: %s must be an object", itemPath)
+			}
+			kind, present, err := jsonString(fields["type"])
+			if err != nil || !present || kind != "function" {
+				return group, fmt.Errorf("interactions: %s requires type function", itemPath)
+			}
+			name, present, err := jsonString(fields["name"])
+			if err != nil || !present || name == "" {
+				return group, fmt.Errorf("interactions: %s requires a non-empty name", itemPath)
+			}
+			d.auditUnknown(fields, keySet("type", "name"), itemPath)
+			group.Parts = append(group.Parts, ir.ToolChangePart{
+				Type: ir.ToolChangePartTypeToolChange,
+				Change: &ir.ToolChange{
+					Op:  ir.ToolChangeOpRemove,
+					Ref: &ir.ToolChangeRef{Type: ir.ToolChangeRefTypeToolReference, Name: name},
+				},
+			})
+		}
+	}
+	if raw, ok := obj["added_tools"]; ok {
+		if !isJSONArray(raw) {
+			return group, fmt.Errorf("interactions: %s added_tools must be an array", path)
+		}
+		var items []json.RawMessage
+		if err := json.Unmarshal(raw, &items); err != nil {
+			return group, fmt.Errorf("interactions: %s added_tools must be an array", path)
+		}
+		for i, item := range items {
+			itemPath := fmt.Sprintf("%s.added_tools[%d]", path, i)
+			change, err := d.addedTool(item, itemPath)
+			if err != nil {
+				return group, err
+			}
+			if change != nil {
+				group.Parts = append(group.Parts, ir.ToolChangePart{Type: ir.ToolChangePartTypeToolChange, Change: change})
+			}
+		}
+	}
+	d.auditUnknown(obj, keySet("type", "content", "added_tools", "removed_tools"), path)
+	return group, nil
+}
+
+func (d *decoder) addedTool(raw json.RawMessage, path string) (*ir.ToolChange, error) {
+	if !isJSONObject(raw) {
+		return nil, fmt.Errorf("interactions: %s must be an object", path)
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &fields); err != nil {
+		return nil, fmt.Errorf("interactions: %s must be an object", path)
+	}
+	kind, _, _ := jsonString(fields["type"])
+	if kind != "function" {
+		d.loss(path, "type", ir.LossUnsupportedSemantic, "Interactions tool has no supported IR representation")
+		return nil, nil
+	}
+	name, present, err := jsonString(fields["name"])
+	if err != nil || !present || name == "" {
+		return nil, fmt.Errorf("interactions: %s function requires a name", path)
+	}
+	params := bytes.TrimSpace(fields["parameters"])
+	if len(params) == 0 || params[0] != '{' || !json.Valid(params) {
+		return nil, fmt.Errorf("interactions: %s parameters must be an object", path)
+	}
+	got := ir.Tool{Name: name, Type: ir.ToolTypeFunction}
+	got.InputSchema = append(json.RawMessage(nil), params...)
+	if rawDescription, ok := fields["description"]; ok {
+		description, present, err := jsonString(rawDescription)
+		if err != nil {
+			return nil, fmt.Errorf("interactions: %s description must be a string", path)
+		}
+		if present {
+			got.Description = description
+		}
+	}
+	d.auditUnknown(fields, keySet("type", "name", "description", "parameters"), path)
+	return &ir.ToolChange{Op: ir.ToolChangeOpAdd, Tool: &got}, nil
+}
+
 func validatePairs(msgs []ir.Message) error {
 	for i := 0; i < len(msgs); i++ {
 		var calls []string
@@ -938,7 +1074,7 @@ func validatePairs(msgs []ir.Message) error {
 }
 func isStepKind(kind string) bool {
 	switch kind {
-	case "user_input", "model_output", "thought", "function_call", "function_result":
+	case "user_input", "model_output", "thought", "function_call", "function_result", "system_input":
 		return true
 	}
 	return serverStep(kind)
