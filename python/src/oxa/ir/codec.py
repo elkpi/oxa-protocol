@@ -1530,6 +1530,10 @@ def validate_tool_availability(req: Request) -> None:
                 if i != 0 or j != 0: raise CodecError("compaction must be the first block of the first message")
                 if block.content is not None and (not isinstance(block.content, str) or not block.content): raise CodecError("invalid compaction content")
                 for change in block.tool_changes or (): _validate_tool_change(change)
+    for i, item in enumerate(req.compaction_items):
+        after = item.after_message
+        if type(after) is not int or after < -1 or after >= len(req.messages):
+            raise CodecError(f"ir: compaction_items[{i}].after_message is out of range")
     for i, group in enumerate(req.tool_change_groups):
         if (type(group.message_index) is not int or type(group.content_index) is not int or group.message_index < 0
                 or group.message_index > len(req.messages) or group.content_index < -1
