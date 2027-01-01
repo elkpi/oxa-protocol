@@ -49,6 +49,20 @@ class DocumentTextAndContentSourceValidationTest(unittest.TestCase):
 
 
 class AnthropicNonstreamTest(unittest.TestCase):
+    def test_stop_details_resumption_rejects_explicit_null(self) -> None:
+        wire = {
+            "id": "msg_r",
+            "type": "message",
+            "role": "assistant",
+            "model": "claude",
+            "content": [],
+            "stop_reason": "end_turn",
+            "stop_details": {"type": "end_turn", "resumption": None},
+            "usage": {"input_tokens": 1, "output_tokens": 2},
+        }
+        with self.assertRaises(ValueError):
+            decode_response(wire)
+
     def test_max_tokens_must_be_positive(self) -> None:
         wire = {
             "model": "claude-sonnet-4-5",
