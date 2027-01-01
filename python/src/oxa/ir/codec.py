@@ -1327,8 +1327,6 @@ def _load_web_search_tool_result(data: dict[str, Any], native: tuple[NativeAnnot
 
 
 def _dump_compaction_checkpoint(item: CompactionItem) -> dict[str, Any]:
-    if not item.encrypted_content:
-        raise CodecError("ir: compaction_items encrypted_content is required")
     out: dict[str, Any] = {
         "encrypted_content": item.encrypted_content,
         "after_message": item.after_message,
