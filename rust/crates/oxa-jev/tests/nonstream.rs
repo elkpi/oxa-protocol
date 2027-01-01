@@ -435,10 +435,25 @@ fn tool_changes_are_validated_and_compaction_uses_canonical_loss() {
             projection: None,
         }],
     }];
+    with_system_native.compaction_items = vec![oxa_ir::CompactionItem {
+        encrypted_content: "cipher".into(),
+        id: String::new(),
+        created_by: String::new(),
+        after_message: 0,
+    }];
     let (_, j_losses) = oxa_jev::encode_request(&with_system_native, &Config::default()).unwrap();
-    assert!(
-        j_losses
-            .iter()
-            .any(|l| l.path == "system[0].native[0]" && l.reason == LossReason::UnmappedField)
+    let system_loss = j_losses
+        .iter()
+        .find(|l| l.path == "system[0].native[0]")
+        .expect("missing system annotation loss");
+    assert_eq!(system_loss.reason, LossReason::UnmappedField);
+    assert_eq!(
+        system_loss.detail,
+        "Jev has no native annotation representation"
     );
+    let compaction_loss = j_losses
+        .iter()
+        .find(|l| l.path == "compaction_items[0]")
+        .expect("missing compaction item loss");
+    assert_eq!(compaction_loss.detail, oxa_ir::COMPACTION_ITEM_LOSS_DETAIL);
 }

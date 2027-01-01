@@ -1264,6 +1264,51 @@ fn interactions_model_map_applies_on_both_directions() {
 }
 
 #[test]
+fn interactions_request_losses_use_fixed_details() {
+    let request: oxa_ir::Request = oxa_ir::from_json(
+        r#"{
+            "specVersion":"0.3.0","model":"m",
+            "system":[{"type":"text","text":"sys","native":[{"source":"anthropic","kind":"cache_control","value":"{\"type\":\"ephemeral\"}"}]}],
+            "messages":[{"role":"user","content":[{"type":"compaction","content":null},{"type":"text","text":"hi"}]}],
+            "metadata":{"user_id":"opaque"},
+            "compaction_items":[{"encrypted_content":"cipher","after_message":-1}],
+            "tool_change_groups":[{"message_index":1,"content_index":-1,"parts":[{"type":"tool_change","change":{"op":"add","tool":{"name":"f","input_schema":{"type":"object"},"native":[{"source":"anthropic","kind":"cache_control","value":"{\"type\":\"ephemeral\"}"}]},"extra":{"future":true}}}]}]
+        }"#,
+    )
+    .unwrap();
+    let (_, losses) = interactions::encode_request_json(&request, &Config::default()).unwrap();
+    let detail = |path: &str| {
+        losses
+            .iter()
+            .find(|loss| loss.path == path)
+            .unwrap_or_else(|| panic!("missing loss at {path}: {losses:?}"))
+            .detail
+            .as_str()
+    };
+    assert_eq!(
+        detail("system[0].native[0]"),
+        "Interactions has no native annotation representation"
+    );
+    assert_eq!(
+        detail("messages[0].content[0]"),
+        "Anthropic compaction block cannot be represented on the target face"
+    );
+    assert_eq!(detail("metadata"), "Interactions has no metadata field");
+    assert_eq!(
+        detail("compaction_items[0]"),
+        oxa_ir::COMPACTION_ITEM_LOSS_DETAIL
+    );
+    assert_eq!(
+        detail("tool_change_groups[0].parts[0].change.tool.native[0]"),
+        "Interactions has no native annotation representation"
+    );
+    assert_eq!(
+        detail("tool_change_groups[0].parts[0].change.extra"),
+        "source-native tool change extension cannot be represented on the target face"
+    );
+}
+
+#[test]
 fn response_logprobs_reports_loss() {
     let response = oxa_ir::Response {
         id: "r".into(),
