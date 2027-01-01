@@ -25,8 +25,23 @@ precedence between spec, vectors, and schemas is defined in
   `unmapped-field` loss; the encoder never writes it. Other faces omit
   `Response.Resumption` and `MessageDelta.Resumption` with one
   `unsupported-semantic` loss at `stop_details.resumption`, field
-  `resumption`. The IR contract stays `0.3.0`; the shared suite is 1176
-  vectors.
+  `resumption`. The IR contract stays `0.3.0`.
+
+- Interactions `system_input` steps (spec/22 N-IX-23): a request
+  `system_input` step maps to one `Request.ToolChangeGroups` entry
+  (`message_index` at the step boundary, `content_index: -1`) with text
+  parts from `content[]`, removals from `removed_tools[]` (before additions),
+  and additions from `added_tools[]`; only function tools are mapped, a
+  leading `system_input` is a structural error, and an empty `system_input`
+  produces an empty group. Encoding writes a valid group back as a
+  `system_input` step before the user message at its position, including
+  group `id` and `extra` at the step top level. Invalid positions and
+  unrepresentable parts report the N-CC-17 part-level losses. The Gemini
+  and Jev encoders now report their positional tool-change losses instead
+  of silently dropping `Request.ToolChangeGroups`; the Gemini encoder
+  reports the Anthropic `resumption` native omission at
+  `native[i]`/`resumption`. The IR contract stays `0.3.0`; the shared suite
+  is 1184 vectors.
 
 ## 4.5.0 - 2027-01-01
 

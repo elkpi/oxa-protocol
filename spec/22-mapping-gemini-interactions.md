@@ -73,7 +73,9 @@ field means no system blocks. A non-string value is a structural error;
   plain user messages stay separate. A step that projects no IR content — a dropped
   unknown or server-tool step, or a recognized step whose content is entirely
   dropped (for example a `user_input` holding only unsupported media) — is
-  transparent to this joining history. A step array is
+  transparent to this joining history. A `system_input` step projects a tool
+  change group rather than message content and is likewise transparent
+  (N-IX-23). A step array is
   recognized when its first item is an object whose `type` is a string that is
   not a content type, so an unknown step type at the head reports one loss and
   is dropped without discarding the later steps. The projected messages MUST be
@@ -106,8 +108,9 @@ N-IX-4.
 
 **N-IX-5.** `user_input` becomes a user message. `model_output` text
 becomes an assistant message. Thought and function steps use N-IX-6 and
-N-IX-7. Every server-tool step reports one `unsupported-semantic` loss
-and is dropped. An unknown step type does the same.
+N-IX-7, and `system_input` uses N-IX-23. Every server-tool step reports one
+`unsupported-semantic` loss and is dropped. An unknown step type does the
+same.
 
 **N-IX-6.** A `thought` step becomes one `ThinkingBlock`. Text entries in
 `summary` concatenate in order into `Thinking`. A non-text summary entry
@@ -180,12 +183,70 @@ request `NativeAnnotation` with `source: "google"`, `kind:
 payload. An empty value is a structural error. `store` reports one
 `unmapped-field` loss and does not enter the IR.
 
+**N-IX-23.** A `system_input` step (spec 4.6.0) carries mid-conversation
+system text and function-tool updates. It is a request step; a `system_input`
+step in a response is not mapped (N-IX-5, N-IX-12).
+
+- **Decode.** `type` is required. `content`, when present, MUST be an array;
+  each item is decoded by the N-IX-4 request content rules. A `text` item
+  becomes a group text part; every other item (image, document, audio,
+  video, or an item N-IX-4 drops) records one `unsupported-semantic` loss at
+  its item path, field `type` (detail `Interactions system_input content has
+  no supported IR representation` for media that N-IX-4 would otherwise
+  map), and is not stored. `added_tools`, when present, MUST be an array;
+  each entry follows the N-IX-8 tool rules: a `function` tool becomes a
+  `ToolChange{op: "add"}`; any other type records one `unsupported-semantic`
+  loss at the entry, field `type`, and is dropped. `removed_tools`, when
+  present, MUST be an array; every entry MUST be an object with
+  `type: "function"` and a non-empty string `name` (otherwise a structural
+  error) and becomes a `ToolChange{op: "remove"}` with a `tool_reference`
+  to that name. Unknown members of the step, its content items, and its
+  tool entries report one `unmapped-field` loss at their exact path. The
+  parts of the group are ordered: content text parts in order, then
+  `removed_tools` changes in order, then `added_tools` changes in order.
+  The step decodes to one `Request.ToolChangeGroups` entry with
+  `message_index` equal to the number of messages projected before the step
+  and `content_index: -1`; the step is transparent to the N-IX-3 message
+  joining history. An empty `system_input` step (no `content`,
+  `added_tools`, or `removed_tools`) produces one empty group entry. A
+  `system_input` step that is the first step of the input (as a single step
+  object or at index 0 of a step array) is a structural error.
+  `Request.Tools` is not modified by `added_tools` or `removed_tools`.
+
+- **Encode.** Each `Request.ToolChangeGroups` entry at a valid position
+  (spec/01 §3.9) is written as a `system_input` step directly before the
+  steps of the user message at `message_index`. A valid position is
+  `content_index == -1`, `message_index` inside `messages`, and
+  `messages[message_index].Role == "user"` with `message_index > 0` (a
+  group before the first message would produce a leading `system_input`,
+  which the decoder rejects). Text parts become `content` text items in
+  order; remove changes become `removed_tools` `{type: "function", name}`
+  entries in order; add changes with a function tool become `added_tools`
+  entries in order (`removed_tools` is processed before `added_tools` by
+  the API; the fields are separate arrays). A function tool requires a
+  non-empty name and an object `parameters` (structural error otherwise);
+  its `strict` reports one `unmapped-field` loss at the tool's `.strict`
+  path. A group `id` is written as the step's `id` string and group `extra`
+  members are written at the step top level, with no loss. A group at an
+  invalid position, an empty group, or a part that cannot be represented
+  records the same part-level `unsupported-semantic` losses as
+  [10](10-mapping-openai-chat-completions.md) N-CC-17: text part
+  `positional system text has no equivalent on the target face` (field
+  `type`), tool change `positional tool availability change cannot be
+  represented on the target face` (field `op`), and empty group
+  `empty positional tool group cannot be represented on the target face`
+  (field `tools`); no step is emitted for them. Non-function add tools and
+  non-`tool_reference` removals are unrepresentable parts. `Request.Tools`
+  is not mutated.
+
 ## 4. Response decode — Interactions → IR
 
 **N-IX-12.** `id` maps to `Response.ID` and `model` to `Response.Model`.
 Either missing or empty is a structural error. `steps` map by N-IX-5
 through N-IX-7, producing the response content in encounter order. A
-`user_input` step in a response is a structural error. Media content —
+`user_input` step in a response is a structural error. A `system_input`
+step in a response is not mapped: it reports one `unsupported-semantic`
+loss and is dropped. Media content —
 `image`, `document`, `audio`, and `video` items — is request-side only in
 this face: a media item in a response `model_output` reports one
 `unsupported-semantic` loss and is dropped, while surrounding text is
@@ -252,7 +313,9 @@ join with `\n\n` into `system_instruction`; a developer-tier block
 reports one `degraded` loss and joins as ordinary text. Messages encode
 as a step array: user text, images, and PDFs become `user_input`;
 assistant text becomes `model_output`; thinking becomes `thought`; tool
-use and result become `function_call` and `function_result`. A
+use and result become `function_call` and `function_result`;
+`Request.ToolChangeGroups` render as `system_input` steps at their message
+boundaries (N-IX-23). A
 `ToolResultBlock` whose content is one or more text blocks writes their
 concatenation, in order, as the `function_result` string; content that is
 empty or contains a non-text block is a structural error, because
@@ -480,3 +543,8 @@ fully representable: the wire has no marker between adjacent same-role steps,
 so two adjacent assistant messages, or an independent user message directly
 after a tool-result message, share a wire form and decode into one message
 (N-IX-3). No Interactions rule is pending on missing wire evidence.
+
+`Request.ToolChangeGroups` are mapped only to and from Interactions
+`system_input` steps (N-IX-23); other faces keep their own positional-tool
+rules (Anthropic renders mid-conversation system messages, Chat Completions,
+Responses, Gemini, and Jev report their documented losses).

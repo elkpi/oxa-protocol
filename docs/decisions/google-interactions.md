@@ -12,6 +12,15 @@ Gemini Interactions 是独立协议 face，使用 `steps` wire 结构，通过 I
 
 ## 决策记录
 
+### system_input 步骤（v4.6.0）
+
+- 日期：2027-01-01
+- 问题：Interactions `system_input` 步骤（mid-conversation system 文本与 `added_tools`/`removed_tools`）被 N-IX-5 当作未知 step 整项丢掉；同时 Gemini / Interactions / Jev 编码器都不读 `ToolChangeGroups`，位置相关工具变更被静默丢弃。
+- 选定方案：复用现有 `Request.ToolChangeGroups`（不新增 IR 结构）：`content` 文本 → text part，`removed_tools` → remove（`tool_reference`），`added_tools` → add（仅 `function` 工具），顺序为文本、removed、added；位置为 `message_index` = 步骤前已投影消息数、`content_index: -1`，首步 `system_input` 为结构错误，空 `system_input` 产生空 group。编码按位置在对应 `user_input` 前写回 `system_input`，`id`/`extra` 写回 step 顶层；无效位置与不可表示 part 沿用 N-CC-17 的 part 级 `unsupported-semantic`。Gemini 与 Jev 编码器补上 `tool_change_groups` 的 loss；Interactions 通过 system_input 同面映射。
+- 放弃方案：把 `system_input` 并进 `system_instruction` 或 Anthropic 的 `tool_addition`/`tool_removal`；按 `removed_tools` 修改顶层 `tools`；实现 `previous_interaction_id` 的服务端续接。
+- 规范落点：`spec/22 N-IX-23`（以及 N-IX-3/N-IX-5/N-IX-15/§7）、`spec/18 N-GM-35` 与 L37、`spec/17 §8`、`spec/21 §9`。
+- 验证与发布：v4.6.0 minor，IR contract 保持 `0.3.0`。
+
 ### 独立适配器（v3.6.0）
 
 - 日期：2026-12-02

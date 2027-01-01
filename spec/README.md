@@ -12,7 +12,7 @@ The specification versions itself independently of the implementations.
 Current spec version: **4.6.0**. The IR contract is **0.3.0**.
 Custom Tools 扩展见 [13](13-custom-tools.md)，专用 Apply Patch 见 [14](14-apply-patch.md)，原生请求配置保真见 [15](15-native-request-options.md)，原生工具声明保真见 [16](16-native-tool-declarations.md)，SystemOne Jev face 映射见 [17](17-systemone-jev.md)，Google Gemini face 映射见 [18](18-mapping-google-gemini.md)，请求侧音频输入见 [19](19-audio-input.md)，Gemini Interactions 映射见 [22](22-mapping-gemini-interactions.md)（非流式与流式均已实现），控制面保真度矩阵见 [21](21-capability-matrix.md)。
 
-The golden suite currently contains **1176 vectors**, covering reasoning,
+The golden suite currently contains **1184 vectors**, covering reasoning,
 usage granularity, Responses reasoning content/message phase/cache-write
 usage, signature bindings, response terminal states, strict-schema
 encoding, Responses tool containers, structured-output format mapping,
@@ -77,7 +77,7 @@ The version series are tied to the implementation roadmap:
 | 4.4.0 | Anthropic document sources, Chat Completions explicit web citations, and text-only system placement after server tool results |
 | 4.4.1 | Cross-language performance optimizations (no protocol or IR behavior changes) |
 | 4.5.0 | Anthropic async tool results (`tool_result.status`, N-AN-24) |
-| 4.6.0 | Anthropic resumption tokens (N-AN-25) |
+| 4.6.0 | Anthropic resumption tokens (N-AN-25) and Interactions `system_input` (N-IX-23) |
 
 The authoritative release-by-release scope is recorded in
 [CHANGELOG.md](CHANGELOG.md); this table lists only framing milestones.

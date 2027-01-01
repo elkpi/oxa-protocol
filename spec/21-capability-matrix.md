@@ -270,6 +270,17 @@ Gemini grounding 网页引用是显式入口的非文档 `WebCitation` 伴随数
   `cross.nonstream.anthropic-to-interactions-resumption-request`、
   `cross.nonstream.anthropic-to-interactions-resumption-response` 与
   `cross.stream.anthropic-to-responses-resumption`。
+- Interactions `system_input`（N-IX-23）：同脸向量
+  `interactions.nonstream.system-input-request-to-ir`、
+  `interactions.nonstream.system-input-request-from-ir`、
+  `interactions.nonstream.system-input-empty-to-ir`；跨面向量
+  `cross.nonstream.interactions-to-anthropic-system-input-request`、
+  `cross.nonstream.anthropic-to-interactions-mid-conversation-system-request`、
+  `cross.nonstream.interactions-to-chatcompletions-system-input-request`。
+- `tool_change_groups` 的既有静默丢弃补齐（N-GM-35、N-IX-23、N-JEV-10）：
+  `cross.nonstream.anthropic-to-gemini-mid-conversation-system-request`、
+  `cross.nonstream.anthropic-to-interactions-mid-conversation-system-request`、
+  `jev.nonstream.tool-change-loss-request-from-ir`。
 
 ## 10. 参考
 
