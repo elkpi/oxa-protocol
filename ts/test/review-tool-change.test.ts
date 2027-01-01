@@ -67,13 +67,23 @@ for (const [name, encode] of [
     assert.doesNotThrow(() =>
       encode({
         ...base,
-        compaction_items: [{ encrypted_content: "cipher", after_message: -1 }],
+        compaction_items: [
+          {
+            encrypted_content: "cipher",
+            after_message: -1,
+            id: "cmp_1",
+            created_by: "op",
+          },
+        ],
       }),
     );
     for (const item of [
       { encrypted_content: "cipher", after_message: -2 },
       { encrypted_content: "cipher", after_message: base.messages.length },
       { encrypted_content: "", after_message: -1 },
+      { encrypted_content: "cipher", after_message: 0.5 },
+      { encrypted_content: "cipher", after_message: -1, id: 5 },
+      { encrypted_content: "cipher", after_message: -1, created_by: 5 },
     ]) {
       assert.throws(() =>
         encode({ ...base, compaction_items: [item] } as Request),
