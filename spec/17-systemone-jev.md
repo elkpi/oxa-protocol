@@ -277,8 +277,10 @@ Buckets follow [spec/02 §9](02-loss-policy.md#9-loss-conventions--derived-and-e
 | reconstructed `criteria` descriptions | degraded | IR → request | N-JEV-9: criteria descriptions live in the prompt text |
 | IR params (temperature/top_p/max_tokens/stop/effort/verbosity) | unmapped-field | IR → request | N-JEV-10: one loss per present field |
 | IR tools / tool_choice / metadata / native annotations | unmapped-field | IR → request | N-JEV-10: no Jev equivalent |
+| IR native resumption annotation (spec/12 N-AN-25) | unmapped-field | IR → request | N-JEV-10: no Jev equivalent (one loss at `native`, field `native`) |
 | IR positional tool changes (`tool_change_groups`) | unsupported-semantic | IR → request | N-JEV-10: one loss when present; positional availability has no Jev equivalent |
 | request carrying `status: "running"` tool result (spec/12 N-AN-24) | structural error | IR → request | async tool results have no Jev representation; no document is produced |
+| IR response resumption (spec/12 N-AN-25) | unsupported-semantic | IR → response | Anthropic resumption token has no equivalent on the target face (path `stop_details.resumption`, field `resumption`) |
 | non-derived user, assistant, and tool message content | unsupported-semantic | IR → request | N-JEV-10: not the derived question rendering; Jev has no conversation turns |
 | answers beyond the requested questions | unmapped-field | IR → response | carries; one loss per extra answer key |
 | `answers.<id>` type `box` | unsupported-semantic | response → IR | N-JEV-5: carried verbatim in the answers text |

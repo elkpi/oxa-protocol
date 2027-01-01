@@ -39,7 +39,7 @@ The wire objects in scope are:
 
 - **Request**: `model`, `system`, `messages[]`, `max_tokens`
   (required), `temperature`, `top_p`, `top_k`, `stop_sequences`, `metadata`,
-  `tools[]`, `tool_choice`.
+  `tools[]`, `tool_choice`, `resumption` (N-AN-25).
 - **Message**: `role` (`user` | `assistant` | mid-conversation `system`),
   `content` (string or block array).
 - **Block**: `text` (`text`, `citations`), `image` (`source`), `document`
@@ -57,8 +57,9 @@ The wire objects in scope are:
 - **ToolChoice**: `type` (`auto` | `any` | `tool`), `name`,
   `disable_parallel_tool_use`.
 - **Response**: `id`, `type`, `role`, `model`, `content[]` (blocks),
-  `stop_reason`, `stop_sequence`, `usage` (`input_tokens`,
-  `output_tokens`).
+  `stop_reason`, `stop_sequence`, `stop_details` (`type`, `category`,
+  `explanation`, `resumption`; N-AN-20, N-AN-25), `incomplete_content`
+  (view-only; N-AN-25), `usage` (`input_tokens`, `output_tokens`).
 
 Request-side IR audio has no Anthropic input equivalent and follows [19](19-audio-input.md), N-AUD-4.
 
@@ -92,6 +93,7 @@ Request-side IR audio has no Anthropic input equivalent and follows [19](19-audi
 | `tool_choice` | `ToolChoice` (modes `auto`/`any`/`none`/`tool` map 1:1 by name) | N-AN-6 |
 | `tool_choice.disable_parallel_tool_use` | `ToolChoice.DisableParallel` | N-AN-19; boolean; maps 1:1 with DisableParallel (since 2.5.0); retained in Native for backward compatibility |
 | `metadata` | `Request.Metadata` | only the string key `user_id` round-trips; every other key is one `unmapped-field` loss (N-AN-8, since 2.5.0) |
+| `resumption` | `Request.Native` (`kind: "resumption"`) | N-AN-25; resumable-turn option retained as a native option (spec/15 §3.10); decode records one `unsupported-semantic` loss |
 | — | `Params.ResponseFormat` | N-AN-12; dropped on encode with unmapped-field loss (since 2.1) |
 | — | `Params.Verbosity` | dropped on encode with one `unmapped-field` loss at `params.verbosity`, field `verbosity` (since 2.5.0) |
 
@@ -171,6 +173,8 @@ unsupported-semantic losses.
 | `content[]` blocks | `Response.Content` blocks | N-AN-5, same block table as §4 |
 | `stop_reason` | `Response.StopReason` | `end_turn`→`end_turn`, `max_tokens`→`max_tokens`, `stop_sequence`→`stop_sequence`, `tool_use`→`tool_use`, `refusal`→`refusal`; unknown → `other` + `unmapped-value` loss; missing → error |
 | `stop_sequence` | `Response.StopSequence` | carried verbatim; emitted on encode when the stop reason is `stop_sequence` |
+| `stop_details.resumption` | `Response.Resumption` | N-AN-25; opaque token object, read independently of `stop_reason` and `stop_details.type` |
+| `incomplete_content` | — | N-AN-25; view-only, dropped with one `unmapped-field` loss; never written on encode |
 | `id` | `Response.ID` | |
 | `model` | `Response.Model` | via model map |
 | `usage.input_tokens` / `usage.output_tokens` | `Usage.InputTokens` / `Usage.OutputTokens` | 1:1 |
@@ -606,6 +610,71 @@ thinking text and apply spec/02 §4.3 once in place of the unsigned warning.
     renders the result body; a target that omits custom results entirely
     (Gemini, Jev) keeps only its existing whole-block loss.
 
+- **N-AN-25 (resumption tokens, since 4.6.0).** Anthropic Messages exposes
+  resumable turns through a request `resumption` option and a response
+  `stop_details.resumption` object. The HTTP beta header belongs to the
+  caller and is not part of oxa.
+  - **Request decode.** `resumption` is an object `{type, token?}` or null;
+    null counts as absent. `type` MUST be `"enabled"` or `"disabled"`; a
+    `token` member is allowed only with `enabled`, and when present MUST be
+    a string (including the empty string) or null (null counts as absent).
+    Any other type or member type is a structural error. Unknown members are
+    audited per [02](02-loss-policy.md) §4 and are not stored in the
+    annotation value. The option is stored as one request
+    `NativeAnnotation` (`source: "anthropic"`, `kind: "resumption"`, `value`
+    the canonical compact JSON text of the object with lexicographically
+    sorted keys; spec/15 §3.10), with omission `{field: "resumption",
+    reason: "unsupported-semantic", detail: "Anthropic resumption token has
+    no equivalent on the target face"}`. Decode records one
+    `unsupported-semantic` loss at `resumption`, field `resumption`
+    (detail `Anthropic resumption has no IR equivalent`).
+  - **Request encode.** The native annotation renders `resumption` back on
+    the wire with no loss; a malformed annotation is a structural error.
+    Other faces omit it with the annotation's omission loss at `native[i]`
+    (field `resumption`), except Jev, which follows its existing N-JEV-10
+    rule: one `unmapped-field` loss at `native`, field `native` (spec/17).
+  - **Response decode.** `stop_details.resumption` is read independently of
+    `stop_reason` and `stop_details.type`, so a refusal's `stop_details` may
+    carry both the refusal fields (N-AN-20) and `resumption`. It MUST be an
+    object with a non-empty string `type`; `token` when present MUST be a
+    string (including the empty string) or null (null counts as absent). A
+    non-object, missing or non-string `type`, or a non-string `token` is a
+    structural error. Known types are `available`, `unavailable`, and
+    `available_on_other_model`; any other type is preserved and records one
+    `unmapped-value` loss at `stop_details.resumption.type`, field `type`.
+    The object decodes to `Response.Resumption{Type, Token}`; token presence
+    is preserved (an empty string is present), the token is an opaque string
+    and MUST NOT appear in a loss detail or be validated.
+    `stop_details.resumption` is not a stop reason.
+  - **Response encode.** When `Response.Resumption` is present, the response
+    renders `stop_details` with a `resumption` object (`type`, and `token`
+    when present, including an empty string). When a refusal also renders
+    `stop_details`, both share the one object: `type: "refusal"` with its
+    category and explanation plus `resumption`. Otherwise
+    `stop_details.type` is the rendered wire `stop_reason` (for example
+    `max_tokens`). The token is written verbatim.
+  - **Streaming.** In `message_delta`, `delta.stop_details.resumption`
+    decodes to the `Resumption` of the `MessageDelta` emitted on
+    `message_stop`; the stream encoder writes it back to
+    `message_delta.delta.stop_details.resumption` (with `stop_details.type`
+    set to the wire stop reason) and emits no extra event or delta. A
+    `delta.stop_details` object without `resumption` keeps the existing one
+    `unmapped-field` loss at `delta.stop_details`. Other faces encoding a
+    `MessageDelta` carrying `Resumption` omit it and record one
+    `unsupported-semantic` loss at `stop_details.resumption`, field
+    `resumption`, with the same cross-face detail as a response.
+  - **incomplete_content.** A response `incomplete_content` member is
+    view-only and MUST NOT be sent back in `messages`. It is dropped with
+    one `unmapped-field` loss at `incomplete_content`, field
+    `incomplete_content` (detail `Anthropic incomplete_content is view-only
+    and has no IR equivalent`). The encoder never writes `incomplete_content`.
+  - **Cross-face response.** Other faces have no resumption representation:
+    encoding an IR response carrying `Resumption` omits it and records one
+    `unsupported-semantic` loss at `stop_details.resumption`, field
+    `resumption` (detail `Anthropic resumption token has no equivalent on
+    the target face`). The token MUST NOT be written into another face's
+    fields or loss details.
+
 ## 8. Loss Catalog
 
 Buckets follow [spec/02 §9](02-loss-policy.md#9-loss-conventions--derived-and-envelope-fields): DERIVED and
@@ -650,6 +719,11 @@ ENVELOPE fields are exempt; everything else MUST record a loss.
 | IR tool-choice mode with no Messages equivalent | unsupported-semantic | IR → request | N-AN-6 |
 | unknown `stop_reason` value | unmapped-value | response → IR | maps to IR `other` |
 | `messages[i].content[j].status` unknown value | unmapped-value | request → IR | unknown async status treated as a final result (N-AN-24) |
+| `resumption` (request option) | unsupported-semantic | request → IR | Anthropic resumption has no IR equivalent (N-AN-25) |
+| `stop_details.resumption.type` unknown value | unmapped-value | response → IR | unknown Anthropic resumption type preserved as written (N-AN-25) |
+| `incomplete_content` | unmapped-field | response → IR | Anthropic incomplete_content is view-only and has no IR equivalent (N-AN-25) |
+| `stop_details.resumption` (IR → non-Anthropic response) | unsupported-semantic | IR → response | Anthropic resumption token has no equivalent on the target face (N-AN-25) |
+| `delta.stop_details` (stream, without `resumption`) | unmapped-field | stream → IR | stop_details is not mapped on the streaming path without a resumption object (N-AN-25) |
 | unrecognized non-exempt property on a recognized Messages object | unmapped-field | request/response → IR | one loss per present property; see spec/02 §4; unknown block types remain one whole-block loss (N-AN-9) |
 | missing/non-positive `max_tokens`, missing `stop_reason`, malformed blocks | structural error | as noted | not losses; conversion fails |
 | IR `text` / `tool_use` block `signature` (message content, response content, or nested tool result content) | unmapped-field | IR → request/response | since 3.4.0 (spec/01 §3.4): one loss per block at the block path + `.signature`; Anthropic Messages has no host field |

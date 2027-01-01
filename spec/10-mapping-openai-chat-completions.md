@@ -470,6 +470,7 @@ enabled and the origin must be `generate_content` (spec/01 §3.10, spec/02
 | `tool_change_groups[i].parts[j]` (tool change) | unsupported-semantic | IR → request | positional tool availability change cannot be represented on the target face |
 | `tool_change_groups[i]` (empty group) | unsupported-semantic | IR → request | empty positional tool group cannot be represented on the target face |
 | `messages[i].content[j]` (compaction) | unsupported-semantic | IR → request | Anthropic compaction block cannot be represented on the target face |
+| `stop_details.resumption` (IR response) | unsupported-semantic | IR → response | Anthropic resumption token has no equivalent on the target face (N-AN-25) |
 
 Buckets follow [spec/02 §9](02-loss-policy.md#9-loss-conventions--derived-and-envelope-fields): DERIVED and
 ENVELOPE fields are exempt; everything else MUST record a loss.

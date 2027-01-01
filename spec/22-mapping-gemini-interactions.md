@@ -329,7 +329,10 @@ RefusalBlock) or reasoning `kind` (ThinkingBlock) reports one
 `unmapped-field` loss at its `.phase` or `.kind` path while the block still
 renders, and the IR cache-write usage detail members are included among
 `usageLosses` with `unmapped-field` at their usage-detail paths (spec/11
-N-R-13 / N-R-13a / N-R-13b).
+N-R-13 / N-R-13a / N-R-13b). An IR response carrying `Resumption` omits it
+and reports one `unsupported-semantic` loss at `stop_details.resumption`,
+field `resumption` (detail `Anthropic resumption token has no equivalent on
+the target face`, spec/12 N-AN-25).
 
 ## 6. Streaming
 
@@ -427,7 +430,10 @@ error ([01 §5.2], [13](13-custom-tools.md) §2). Usage
 members the completion
 envelope cannot carry (`cache_read_input_tokens`, `cache_creation_input_tokens`,
 `cached_tokens`, `reasoning_tokens`) report one `unmapped-field` loss each on
-the completion event, as in N-IX-17. An encoder
+the completion event, as in N-IX-17. A streamed `MessageDelta.Resumption`
+reports the same one `unsupported-semantic` loss at
+`stop_details.resumption`, field `resumption`, and writes no resumption
+field (spec/12 N-AN-25). An encoder
 rejects a `signature` delta whose value is empty. An encoder
 requires a non-empty `message_start` id and model and a tool block with
 a non-empty id and name and an object-valued input; a violation is a

@@ -422,6 +422,18 @@ Default conversion, including Chat's compatibility switch alone, is unchanged.
 | `StopReason` | `stop_reason` | enum, see below | yes | |
 | `StopSequence` | `stop_sequence` | string, non-empty | conditional | MUST be absent unless `StopReason == "stop_sequence"`; then permitted but not required (see note below). Both rules are schema-enforced |
 | `Usage` | `usage` | `Usage` | yes | |
+| `Resumption` | `resumption` | `Resumption` | no | opaque Anthropic Messages resumption token (since 4.6.0); see below |
+
+**Resumption (since 4.6.0).** An optional `resumption` object carries the
+Anthropic Messages resumption token: `type` is a required non-empty string
+(`available`, `unavailable`, `available_on_other_model`, or a future value)
+and `token` is an optional opaque string. Token presence is preserved: an
+empty-string token is present and distinct from an absent token. The object
+is preserved verbatim on the Anthropic face; other faces have no equivalent
+and omit it with one `unsupported-semantic` loss at `stop_details.resumption`
+(field `resumption`). The same optional object may appear on `MessageDelta`
+(§5.1) for a streamed terminal state. It is an IR field (not a non-document
+companion), never changes `StopReason`, and the IR contract stays `0.3.0`.
 
 `StopReason` enum: `end_turn` | `max_tokens` | `stop_sequence` | `tool_use`
 | `refusal` | `other`. This is the union over the three faces; `other` is
@@ -536,6 +548,7 @@ JSON `type` property:
 | `StopReason` | `stop_reason` | `Response` stop-reason enum | required on `MessageDelta` |
 | `StopSequence` | `stop_sequence` | string, non-empty | conditional on `MessageDelta`; same rule as §4.1, schema-enforced |
 | `Usage` | `usage` | `Usage` | required on `MessageDelta`; carries the final totals |
+| `Resumption` | `resumption` | `Resumption` | optional on `MessageDelta`; same object as §4.1 (since 4.6.0) |
 
 `MessageDelta` occurs exactly once, immediately before `MessageDone`
 (INV-5); its `StopReason` and `Usage` are the final values of the stream.

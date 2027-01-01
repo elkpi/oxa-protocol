@@ -242,6 +242,13 @@ Interactions 面的 `image`/`document` 成员语义由 `interactions.nonstream.i
 
 Gemini grounding 网页引用是显式入口的非文档 `WebCitation` 伴随数据（spec/01 §4.3），不进入 IR 文档；非流式显式转换由 `grounding-citations` tag 的 Gemini→Responses 与 Gemini→ChatCompletions golden vectors 锁定（含 N-CC-19 的 Chat 显式编码），流式伴随数据由 `gemini.stream.grounding-web-citations-to-ir` 与 `gemini.stream.grounding-web-citation-losses-to-ir` 的 `expected_citations`/`expected_losses` 字段锁定（IR 事件 JSON 仍不含该字段），共享夹具 `testdata/grounding-citations/cases.json` 在五语言覆盖 Gemini 解码与 Responses 编码的更多正反例（N-GM-63–66、N-R-25、N-S-13）。
 
+4.6.0 的锁定集合（五语言全数执行通过）：
+
+- Anthropic resumption（N-AN-25）：同脸请求/响应与流式向量
+  `anthropic.nonstream.resumption-*`、`anthropic.stream.resumption-*`，
+  跨面向量 `cross.nonstream.anthropic-to-responses-resumption-request` 与
+  `cross.nonstream.responses-to-anthropic-resumption-response`。
+
 ## 10. 参考
 
 - [02 — Loss Policy](02-loss-policy.md)：loss 记录结构、顺序、约定。

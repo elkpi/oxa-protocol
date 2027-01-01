@@ -701,6 +701,7 @@ Each rule has a stable ID usable as a vector tag.
 | `compaction_items[i]` | unsupported-semantic | IR → CC or AN request | Responses compaction item cannot be represented on the target face |
 | `content[i]` (`compaction_item`) | unsupported-semantic | IR → CC or AN | Responses compaction item cannot be represented on the target face |
 | `events[e].delta.citations[k]` (streaming citation companion) | unsupported-semantic | IR stream → RE | Responses streaming cannot attach citations after the text block closed |
+| `stop_details.resumption` (IR response) | unsupported-semantic | IR → response | Anthropic resumption token has no equivalent on the target face (N-AN-25) |
 
 Buckets follow [spec/02 §9](02-loss-policy.md#9-loss-conventions--derived-and-envelope-fields): DERIVED and
 ENVELOPE fields are exempt; everything else MUST record a loss.
