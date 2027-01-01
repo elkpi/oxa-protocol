@@ -606,6 +606,11 @@ int main() {
             auto bad_ir = parse(R"({"specVersion":"0.3.0","model":"m","messages":[{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":[],"status":"failed"}]}]})");
             CHECK(bad_ir.ok());
             CHECK(!oxa::ir::load_request(*bad_ir).ok());
+
+            // An explicit null stop_details.resumption is a structural error.
+            auto null_res = parse(R"({"id":"m","type":"message","role":"assistant","model":"x","content":[],"stop_reason":"end_turn","stop_details":{"type":"end_turn","resumption":null},"usage":{"input_tokens":1,"output_tokens":2}})");
+            CHECK(null_res.ok());
+            CHECK(!oxa::anthropic::messages::decode_response(*null_res).ok());
         }
     }
     std::printf("test_anthropic: all %zu vectors passed\n", rep_res->executed);

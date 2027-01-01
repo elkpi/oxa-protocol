@@ -2,6 +2,9 @@
 #include "oxa/anthropic/messages.hpp"
 #include "oxa/openai/responses.hpp"
 #include "oxa/openai/chatcompletions.hpp"
+#include "oxa/google/gemini.hpp"
+#include "oxa/google/interactions.hpp"
+#include "oxa/systemone/jev.hpp"
 #include "oxa/json.hpp"
 #include "test_util.hpp"
 
@@ -48,5 +51,49 @@ int main() {
     CHECK(!oxa::anthropic::messages::encode_request(invalid).ok());
     CHECK(!oxa::openai::responses::encode_request(invalid).ok());
     CHECK(!oxa::openai::chatcompletions::encode_request(invalid).ok());
+    CHECK(!oxa::google::gemini::encode_request(invalid).ok());
+    CHECK(!oxa::google::interactions::encode_request(invalid).ok());
+
+    // Dual-target changes are invalid on Gemini, Interactions and Jev.
+    auto dual = decoded->value;
+    auto& change = *dual.tool_change_groups[0].parts[0].change;
+    change.op = "add";
+    oxa::ir::Tool added;
+    added.name = "extra";
+    added.input_schema = *oxa::json::parse(R"({"type":"object"})");
+    change.tool = added;
+    CHECK(change.ref.has_value());
+    CHECK(!oxa::google::gemini::encode_request(dual).ok());
+    CHECK(!oxa::google::interactions::encode_request(dual).ok());
+    oxa::ir::Request jev_dual;
+    jev_dual.model = "m";
+    jev_dual.messages = dual.messages;
+    jev_dual.tool_change_groups = dual.tool_change_groups;
+    CHECK(!oxa::systemone::jev::encode_request(jev_dual).ok());
+
+    // Compaction checkpoints in responses use the N-R-22 loss detail on every target.
+    oxa::ir::Response cresp;
+    cresp.id = "r";
+    cresp.model = "m";
+    cresp.stop_reason = oxa::ir::STOP_END_TURN;
+    cresp.usage.input_tokens = 1;
+    cresp.usage.output_tokens = 1;
+    cresp.content.push_back(oxa::ir::CompactionItemBlock{"cipher", std::string{}, std::string{}});
+    cresp.content.push_back(oxa::ir::TextBlock{std::string(R"({"q":1})")});
+    auto check_loss = [](const oxa::StatusOr<oxa::Conversion<oxa::json::Value>>& r) {
+        CHECK(r.ok());
+        for (const auto& item : r->losses) {
+            if (item.path == "content[0]") {
+                CHECK(item.field == "type");
+                CHECK(item.reason == std::string(oxa::ir::LOSS_UNSUPPORTED_SEMANTIC));
+                CHECK(item.detail == std::string(oxa::ir::COMPACTION_ITEM_LOSS_DETAIL));
+                return;
+            }
+        }
+        CHECK(false && "missing compaction loss");
+    };
+    check_loss(oxa::google::gemini::encode_response(cresp));
+    check_loss(oxa::google::interactions::encode_response(cresp));
+    check_loss(oxa::systemone::jev::encode_response(cresp));
     return 0;
 }
