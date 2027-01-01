@@ -29,7 +29,7 @@ func EncodeRequest(req *ir.Request, opts ...Option) (*Request, []ir.Loss, error)
 	if req == nil {
 		return nil, nil, fmt.Errorf("anthropic: nil request")
 	}
-	if err := ir.ValidateToolChangePositions(req); err != nil {
+	if err := ir.ValidateToolChangeAvailability(req); err != nil {
 		return nil, nil, err
 	}
 	if err := ir.ValidateToolStrict(req); err != nil {
