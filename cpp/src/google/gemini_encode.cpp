@@ -27,6 +27,14 @@ ir::Loss unmapped(const std::string& path, const std::string& field) {
                      "Gemini " + field + " has no IR equivalent");
 }
 
+// Reports non-Google annotations omitted on a retained block host (N-GM-26).
+static void foreign_native_losses(const std::vector<ir::NativeAnnotation>& native,
+                                  const std::string& loc, std::vector<ir::Loss>& losses) {
+    for (const auto& ann : native) {
+        if (ann.source != "google") losses.push_back(unmapped(loc + ".native." + ann.kind, ann.kind));
+    }
+}
+
 const json::Value* member(const json::Value& object, std::string_view key) {
     return object.is_object() ? object.find(key) : nullptr;
 }
@@ -189,6 +197,7 @@ StatusOr<std::vector<json::Value>> encode_parts(
             }
             parts.push_back(std::move(part));
         } else if (const auto* thinking = std::get_if<ir::ThinkingBlock>(&block)) {
+            foreign_native_losses(thinking->native, loc, *losses);
             OXA_ASSIGN_OR_RETURN(const auto signature, gated_signature(thinking->signature));
             for (auto& loss : ir::thinking_kind_omissions(loc + ".kind", thinking->kind)) {
                 losses->push_back(std::move(loss));
@@ -254,6 +263,7 @@ StatusOr<std::vector<json::Value>> encode_parts(
                                              " image carries neither data nor url");
             }
             parts.push_back(std::move(part));
+            foreign_native_losses(image->native, loc, *losses);
         } else if (const auto* document = std::get_if<ir::DocumentBlock>(&block)) {
             if (document->file_id.has_value() ||
                 (document->media_type.has_value() && *document->media_type != "application/pdf")) {
@@ -276,11 +286,13 @@ StatusOr<std::vector<json::Value>> encode_parts(
                                              " document carries neither data nor url");
             }
             parts.push_back(std::move(part));
+            foreign_native_losses(document->native, loc, *losses);
         } else if (const auto* call = std::get_if<ir::ToolUseBlock>(&block)) {
             if (call->id.empty() || call->name.empty()) {
                 return oxa::invalid_argument("gemini: " + loc +
                                              " functionCall requires non-empty id and name");
             }
+            foreign_native_losses(call->native, loc, *losses);
             if (!*saw_call && (!call->signature.has_value() || call->signature->empty())) {
                 losses->push_back(make_loss(loc, "signature", std::string(ir::LOSS_DEGRADED),
                                             "function call history carries no thought signature"));
@@ -318,6 +330,7 @@ StatusOr<std::vector<json::Value>> encode_parts(
             if (content.size() == 1) {
                 const auto* text = std::get_if<ir::TextBlock>(&content[0]);
                 if (text != nullptr && !text->signature.has_value()) {
+                    foreign_native_losses(text->native, loc + ".content[0]", *losses);
                     bool restored = false;
                     for (const auto& ann : result->native) {
                         if (ann.source != "google" || ann.kind != "function_response") continue;
@@ -374,6 +387,7 @@ StatusOr<std::vector<json::Value>> encode_parts(
                 for (auto& child : children) array.push_back(std::move(child));
                 function_response.set("parts", std::move(array));
             }
+            foreign_native_losses(result->native, loc, *losses);
             json::Value part = json::Value::object();
             part.set("functionResponse", std::move(function_response));
             parts.push_back(std::move(part));
@@ -386,6 +400,12 @@ StatusOr<std::vector<json::Value>> encode_parts(
             json::Value part = json::Value::object();
             part.set("text", json::Value::string(refusal->refusal));
             parts.push_back(std::move(part));
+        } else if (std::holds_alternative<ir::CompactionBlock>(block)) {
+            losses->push_back(make_loss(loc, "type", std::string(ir::LOSS_UNSUPPORTED_SEMANTIC),
+                                        "Anthropic compaction block cannot be represented on the target face"));
+        } else if (std::holds_alternative<ir::CompactionItemBlock>(block)) {
+            losses->push_back(make_loss(loc, "type", std::string(ir::LOSS_UNSUPPORTED_SEMANTIC),
+                                        std::string(ir::COMPACTION_ITEM_LOSS_DETAIL)));
         } else {
             losses->push_back(make_loss(loc, "type", std::string(ir::LOSS_UNSUPPORTED_SEMANTIC),
                                         "Gemini has no equivalent for this block"));
@@ -466,6 +486,12 @@ StatusOr<std::vector<json::Value>> encode_tools(const std::vector<ir::Tool>& too
                 losses->push_back(make_loss(path + ".strict", "strict",
                                             std::string(ir::LOSS_UNMAPPED_FIELD),
                                             "Gemini has no strict field"));
+            }
+            for (const auto& ann : tool.native) {
+                if (ann.source == "google") continue;
+                losses->push_back(make_loss(path + ".native." + ann.kind, ann.kind,
+                                            std::string(ir::LOSS_UNMAPPED_FIELD),
+                                            "Gemini " + ann.kind + " has no IR equivalent"));
             }
             json::Value declarations = json::Value::array();
             declarations.push_back(std::move(declaration));
@@ -646,7 +672,13 @@ StatusOr<Conversion<json::Value>> encode_request_with_plan(const ir::Request& re
     if (ir::has_running_tool_results(req)) {
         return invalid_argument("gemini: async tool result \"running\" has no equivalent on the target face (spec/12 N-AN-24)");
     }
+    OXA_RETURN_IF_ERROR(ir::validate_tool_availability(req));
     std::vector<ir::Loss> losses;
+    for (std::size_t index = 0; index < req.compaction_items.size(); ++index) {
+        losses.push_back(make_loss("compaction_items[" + std::to_string(index) + "]", "type",
+                                   std::string(ir::LOSS_UNSUPPORTED_SEMANTIC),
+                                   std::string(ir::COMPACTION_ITEM_LOSS_DETAIL)));
+    }
     for (std::size_t index = 0; index < req.tool_change_groups.size(); ++index) {
         const ir::ToolChangeGroup& group = req.tool_change_groups[index];
         const std::string group_path = "tool_change_groups[" + std::to_string(index) + "]";

@@ -591,6 +591,22 @@ StatusOr<Conversion<std::vector<json::Value>>> StreamEncoder::apply(const ir::Ev
             tool_seen_ = true;
             signature_ = call->signature.value_or("");
             block_ = start->block;
+        } else if (const auto* compaction = std::get_if<ir::CompactionItemBlock>(&start->block)) {
+            if (compaction->encrypted_content.empty()) {
+                return oxa::invalid_argument("gemini: compaction item encrypted_content is required");
+            }
+            kind_ = "drop";
+            signature_.clear();
+            block_ = start->block;
+            index_ = start->index;
+            signature_delta_seen_ = false;
+            fragments_.clear();
+            fragment_seen_ = false;
+            citation_loss_seen_ = false;
+            losses.push_back(make_loss("events[" + std::to_string(ordinal) + "].block", "type",
+                                       std::string(ir::LOSS_UNSUPPORTED_SEMANTIC),
+                                       std::string(ir::COMPACTION_ITEM_LOSS_DETAIL)));
+            return Conversion<std::vector<json::Value>>{std::move(chunks), std::move(losses)};
         } else {
             return oxa::invalid_argument("gemini: unsupported stream block");
         }
