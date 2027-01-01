@@ -816,6 +816,14 @@ StatusOr<std::pair<std::string, std::vector<ir::Loss>>> state_from_ir(
     std::map<std::string, std::string> expected;
     for (const auto& [id, question] : questions) expected.emplace(id, question.type);
     std::vector<ir::Loss> losses;
+    for (std::size_t index = 0; index < request.system.size(); ++index) {
+        const auto& native = request.system[index].native;
+        for (std::size_t k = 0; k < native.size(); ++k) {
+            losses.push_back(make_loss("system[" + std::to_string(index) + "].native[" + std::to_string(k) + "]",
+                                       native[k].kind, std::string(ir::LOSS_UNMAPPED_FIELD),
+                                       "Jev has no native annotation representation"));
+        }
+    }
     for (std::size_t index = 0; index < request.messages.size(); ++index) {
         const auto& message = request.messages[index];
         for (std::size_t j = 0; j < message.content.size(); ++j) {
@@ -876,6 +884,12 @@ std::vector<ir::Loss> request_losses(const ir::Request& request) {
     }
     if (!request.native.empty()) {
         losses.push_back(no_equivalent("native", "native"));
+    }
+    for (std::size_t index = 0; index < request.compaction_items.size(); ++index) {
+        losses.push_back(make_loss(
+            "compaction_items[" + std::to_string(index) + "]", "type",
+            ir::LOSS_UNSUPPORTED_SEMANTIC,
+            std::string(ir::COMPACTION_ITEM_LOSS_DETAIL)));
     }
     if (!request.tool_change_groups.empty()) {
         losses.push_back(make_loss(
@@ -1126,6 +1140,7 @@ StatusOr<Conversion<json::Value>> encode_request(const ir::Request& req, const O
     if (ir::has_running_tool_results(req)) {
         return invalid_argument("jev: async tool result \"running\" has no equivalent on the target face (spec/12 N-AN-24)");
     }
+    OXA_RETURN_IF_ERROR(ir::validate_tool_availability(req));
     const ir::ResponseFormat* format = nullptr;
     if (req.params.has_value() && req.params->response_format.has_value()) {
         format = &*req.params->response_format;
@@ -1299,9 +1314,13 @@ StatusOr<Conversion<json::Value>> encode_response(const ir::Response& resp, cons
                 collector.add(json::Value{}, std::move(loss));
             }
             aggregated += text->text;
+        } else if (std::holds_alternative<ir::CompactionItemBlock>(resp.content[index])) {
+            collector.add(json::Value{}, "content[" + std::to_string(index) + "]", "type",
+                          std::string(ir::LOSS_UNSUPPORTED_SEMANTIC),
+                          std::string(ir::COMPACTION_ITEM_LOSS_DETAIL));
         } else {
             collector.add(json::Value{}, "content[" + std::to_string(index) + "]", "type",
-                          ir::LOSS_UNSUPPORTED_SEMANTIC,
+                          std::string(ir::LOSS_UNSUPPORTED_SEMANTIC),
                           "N-JEV-15: non-text blocks are excluded from answers");
         }
     }
