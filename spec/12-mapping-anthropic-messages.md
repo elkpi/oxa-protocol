@@ -583,8 +583,7 @@ thinking text and apply spec/02 §4.3 once in place of the unsigned warning.
     `is_error`. Any other non-string `status` is a structural error. oxa
     does not validate the API's content constraint on a `failed` result
     (text, non-empty), exactly as it does not for `is_error: true`. The
-    same rules apply to
-    a `tool_result` answered as a custom tool: the
+    same rules apply to a `tool_result` answered as a custom tool: the
     `CustomToolResultBlock` carries `status` verbatim (`failed` marks a
     failed result; the type has no `is_error`).
   - **Encode.** A block with `Status` renders `status` verbatim and omits
