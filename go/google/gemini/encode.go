@@ -50,6 +50,19 @@ func encodeRequest(req *ir.Request, o *options, plan *ir.StrictRequestPlan) (*Re
 	out := &Request{}
 	var losses []ir.Loss
 
+	for i, group := range req.ToolChangeGroups {
+		if len(group.Parts) == 0 {
+			losses = append(losses, loss(fmt.Sprintf("tool_change_groups[%d]", i), "tools", ir.LossUnsupportedSemantic, "empty positional tool group cannot be represented on the target face"))
+		}
+		for j, part := range group.Parts {
+			field, detail := "op", "positional tool availability change cannot be represented on the target face"
+			if part.Type == ir.ToolChangePartTypeText {
+				field, detail = "type", "positional system text has no equivalent on the target face"
+			}
+			losses = append(losses, loss(fmt.Sprintf("tool_change_groups[%d].parts[%d]", i, j), field, ir.LossUnsupportedSemantic, detail))
+		}
+	}
+
 	for i := range req.System {
 		block := &req.System[i]
 		part := Part{Text: stringPtr(block.Text)}

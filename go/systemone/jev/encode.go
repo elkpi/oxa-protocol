@@ -85,6 +85,9 @@ func requestLosses(req *ir.Request) []ir.Loss {
 	if len(req.Native) > 0 {
 		losses = append(losses, jev10("native", "native"))
 	}
+	if len(req.ToolChangeGroups) > 0 {
+		losses = append(losses, ir.Loss{Path: "tool_change_groups", Field: "tool_change_groups", Reason: ir.LossUnsupportedSemantic, Detail: "N-JEV-10: positional availability has no Jev equivalent"})
+	}
 	return losses
 }
 

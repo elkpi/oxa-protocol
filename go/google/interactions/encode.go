@@ -57,7 +57,7 @@ func EncodeRequestJSON(req *ir.Request, opts ...Option) (json.RawMessage, []ir.L
 		}
 		out["system_instruction"] = strings.Join(parts, "\n\n")
 	}
-	steps, err := enc.requestSteps(req.Messages, gate)
+	steps, err := enc.requestSteps(req.Messages, req.ToolChangeGroups, gate)
 	if err != nil {
 		return nil, enc.losses, err
 	}
@@ -263,10 +263,17 @@ func (e *encoder) citationLoss(path string) {
 	e.loss(path, "citations", ir.LossUnsupportedSemantic, "Interactions has no text citation representation")
 }
 
-func (e *encoder) requestSteps(msgs []ir.Message, gate *ir.SignatureGate) ([]any, error) {
+func (e *encoder) requestSteps(msgs []ir.Message, groups []ir.ToolChangeGroup, gate *ir.SignatureGate) ([]any, error) {
+	groupSteps, err := e.toolChangeSteps(msgs, groups)
+	if err != nil {
+		return nil, err
+	}
 	var steps []any
 	for i, msg := range msgs {
 		if msg.Role == ir.RoleUser {
+			if pending := groupSteps[i]; len(pending) > 0 {
+				steps = append(steps, pending...)
+			}
 			var content []any
 			for j, block := range msg.Content {
 				path := fmt.Sprintf("messages[%d].content[%d]", i, j)
@@ -352,6 +359,101 @@ func (e *encoder) requestSteps(msgs []ir.Message, gate *ir.SignatureGate) ([]any
 		}
 	}
 	return steps, nil
+}
+
+func (e *encoder) toolChangeSteps(msgs []ir.Message, groups []ir.ToolChangeGroup) (map[int][]any, error) {
+	byIndex := make(map[int][]any)
+	for i, group := range groups {
+		valid := group.ContentIndex == -1 && group.MessageIndex > 0 && group.MessageIndex < len(msgs) && msgs[group.MessageIndex].Role == ir.RoleUser
+		if !valid {
+			if len(group.Parts) == 0 {
+				e.loss(fmt.Sprintf("tool_change_groups[%d]", i), "tools", ir.LossUnsupportedSemantic, "empty positional tool group cannot be represented on the target face")
+				continue
+			}
+			for j, part := range group.Parts {
+				field, detail := "op", "positional tool availability change cannot be represented on the target face"
+				if part.Type == ir.ToolChangePartTypeText {
+					field, detail = "type", "positional system text has no equivalent on the target face"
+				}
+				e.loss(fmt.Sprintf("tool_change_groups[%d].parts[%d]", i, j), field, ir.LossUnsupportedSemantic, detail)
+			}
+			continue
+		}
+		if len(group.Parts) == 0 {
+			e.loss(fmt.Sprintf("tool_change_groups[%d]", i), "tools", ir.LossUnsupportedSemantic, "empty positional tool group cannot be represented on the target face")
+			continue
+		}
+		var content, removedTools, addedTools []any
+		for j, part := range group.Parts {
+			partPath := fmt.Sprintf("tool_change_groups[%d].parts[%d]", i, j)
+			switch part.Type {
+			case ir.ToolChangePartTypeText:
+				content = append(content, map[string]any{"type": "text", "text": part.Text})
+			case ir.ToolChangePartTypeToolChange:
+				if part.Change == nil {
+					return nil, fmt.Errorf("interactions: %s is invalid", partPath)
+				}
+				change := part.Change
+				switch change.Op {
+				case ir.ToolChangeOpAdd:
+					if change.Tool != nil && (change.Tool.Type == "" || change.Tool.Type == ir.ToolTypeFunction) {
+						if change.Tool.Name == "" {
+							return nil, fmt.Errorf("interactions: %s.change.tool requires a name", partPath)
+						}
+						schema := bytes.TrimSpace(change.Tool.InputSchema)
+						if len(schema) == 0 || schema[0] != '{' || !json.Valid(schema) {
+							return nil, fmt.Errorf("interactions: %s.change.tool parameters must be an object", partPath)
+						}
+						tool := map[string]any{"type": "function", "name": change.Tool.Name, "parameters": json.RawMessage(schema)}
+						if change.Tool.Description != "" {
+							tool["description"] = change.Tool.Description
+						}
+						if change.Tool.Strict != nil {
+							e.loss(partPath+".change.tool.strict", "strict", ir.LossUnmappedField, "Interactions has no strict field")
+						}
+						addedTools = append(addedTools, tool)
+					} else {
+						e.loss(partPath, "op", ir.LossUnsupportedSemantic, "positional tool availability change cannot be represented on the target face")
+					}
+				case ir.ToolChangeOpRemove:
+					if change.Ref != nil && change.Ref.Type == ir.ToolChangeRefTypeToolReference {
+						if change.Ref.Name == "" {
+							return nil, fmt.Errorf("interactions: %s.change.ref requires a name", partPath)
+						}
+						removedTools = append(removedTools, map[string]any{"type": "function", "name": change.Ref.Name})
+					} else {
+						e.loss(partPath, "op", ir.LossUnsupportedSemantic, "positional tool availability change cannot be represented on the target face")
+					}
+				default:
+					return nil, fmt.Errorf("interactions: %s.change op is invalid", partPath)
+				}
+			default:
+				return nil, fmt.Errorf("interactions: %s part type is invalid", partPath)
+			}
+		}
+		if len(content) == 0 && len(removedTools) == 0 && len(addedTools) == 0 {
+			continue
+		}
+		step := map[string]any{}
+		for key, value := range group.Extra {
+			step[key] = value
+		}
+		step["type"] = "system_input"
+		if len(content) > 0 {
+			step["content"] = content
+		}
+		if len(removedTools) > 0 {
+			step["removed_tools"] = removedTools
+		}
+		if len(addedTools) > 0 {
+			step["added_tools"] = addedTools
+		}
+		if group.ID != "" {
+			step["id"] = group.ID
+		}
+		byIndex[group.MessageIndex] = append(byIndex[group.MessageIndex], step)
+	}
+	return byIndex, nil
 }
 
 func (e *encoder) responseSteps(blocks []ir.Block) ([]any, error) {
