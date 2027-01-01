@@ -2156,6 +2156,17 @@ function encodeContent(
     );
     return undefined;
   }
+  if (block.type === "compaction") {
+    losses.push(
+      loss(
+        path,
+        "type",
+        "unsupported-semantic",
+        "Anthropic compaction block cannot be represented on the target face",
+      ),
+    );
+    return undefined;
+  }
   losses.push(
     loss(
       path,
