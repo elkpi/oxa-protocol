@@ -463,8 +463,8 @@ def _request_steps(
                             f"messages[{i}].content[{j}].kind", block.kind
                         )
                     )
-                    _native_annotation_losses(block.native, f"messages[{i}].content[{j}].native", losses)
                     if signature_gate is None:
+                        _native_annotation_losses(block.native, f"messages[{i}].content[{j}].native", losses)
                         steps.append(_thought(block))
                     else:
                         step = _request_thought(
@@ -476,6 +476,7 @@ def _request_steps(
                             block_index=j,
                         )
                         if step is not None:
+                            _native_annotation_losses(block.native, f"messages[{i}].content[{j}].native", losses)
                             steps.append(step)
                 elif isinstance(block, ToolUseBlock):
                     if not block.id or not block.name:
