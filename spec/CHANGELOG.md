@@ -26,12 +26,11 @@ precedence between spec, vectors, and schemas is defined in
   custom / apply-patch histories. The `wait` tool declaration keeps its
   spec/16 named native mapping. Cross-face: a request carrying any
   `running` result is a structural error on every non-Anthropic target and
-  produces no document;
-  `completed` converts as the default with no loss; `failed` follows each
-  target's existing `is_error` rules, and a `failed` custom result reports
-  one `unmapped-field` loss on `status` where the target renders custom
-  results. The IR contract stays `0.3.0`; the shared suite is 1151
-  vectors.
+  produces no document; `completed` converts as the default with no loss;
+  `failed` follows each target's existing `is_error` rules, and a `failed`
+  custom result reports one `unmapped-field` loss on `status` where the
+  target renders custom results. The IR contract stays `0.3.0`; the shared
+  suite is 1151 vectors.
 
 ## 4.4.1 - 2026-12-26
 
