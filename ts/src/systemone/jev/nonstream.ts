@@ -785,6 +785,13 @@ function requestLosses(request: Request): Loss[] {
       detail: "N-JEV-10: no Jev equivalent",
     });
   if ((request.native?.length ?? 0) > 0) losses.push(jev10("native", "native"));
+  if ((request.tool_change_groups?.length ?? 0) > 0)
+    losses.push({
+      path: "tool_change_groups",
+      field: "tool_change_groups",
+      reason: "unsupported-semantic",
+      detail: "N-JEV-10: positional availability has no Jev equivalent",
+    });
   return losses;
 }
 

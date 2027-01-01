@@ -374,6 +374,27 @@ function encodeRequestWithPlan(
   validateRequest(req);
   const gate = requestSignatureGate(req, "generate_content", "gemini", options);
   const losses: Loss[] = [];
+  (req.tool_change_groups ?? []).forEach((group, i) => {
+    if (!group.parts.length)
+      losses.push({
+        path: `tool_change_groups[${i}]`,
+        field: "tools",
+        reason: "unsupported-semantic",
+        detail:
+          "empty positional tool group cannot be represented on the target face",
+      });
+    group.parts.forEach((part, j) => {
+      const textPart = part.type === "text";
+      losses.push({
+        path: `tool_change_groups[${i}].parts[${j}]`,
+        field: textPart ? "type" : "op",
+        reason: "unsupported-semantic",
+        detail: textPart
+          ? "positional system text has no equivalent on the target face"
+          : "positional tool availability change cannot be represented on the target face",
+      });
+    });
+  });
   const calls = new Map<string, Call>();
   for (const message of req.messages)
     for (const block of message.content)
