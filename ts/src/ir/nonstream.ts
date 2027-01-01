@@ -668,7 +668,7 @@ export function decodeRequest(document: JsonValue): Request {
   return request;
 }
 
-/** Validates positional tool-change boundaries and change targets. */
+/** Validates compaction placement, positional tool-change boundaries, and change targets. */
 export function validateToolChangeAvailability(request: Request): void {
   request.messages.forEach((message, i) =>
     message.content.forEach((block, j) => {
@@ -677,6 +677,11 @@ export function validateToolChangeAvailability(request: Request): void {
     }),
   );
   (request.compaction_items ?? []).forEach((item, i) => {
+    if (
+      typeof item.encrypted_content !== "string" ||
+      item.encrypted_content === ""
+    )
+      invalid(`ir: compaction_items[${i}].encrypted_content is required`);
     if (
       item.after_message < -1 ||
       item.after_message >= request.messages.length
@@ -732,11 +737,6 @@ export function validateToolChangeAvailability(request: Request): void {
 export function validateRequest(request: Request): void {
   validateToolChangeAvailability(request);
   validateNativeRequest(request);
-  for (let i = 0; i < (request.compaction_items?.length ?? 0); i += 1) {
-    const item = request.compaction_items![i]!;
-    if (item.encrypted_content === "")
-      invalid(`ir: compaction_items[${i}].encrypted_content is required`);
-  }
   if (request.metadata !== undefined) {
     for (const key of Object.keys(request.metadata)) {
       if (key.length === 0) invalid("metadata key cannot be empty");
