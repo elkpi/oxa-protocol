@@ -533,10 +533,6 @@ def encode_request(
         for item in req.compaction_items:
             if item.after_message != after:
                 continue
-            if item.after_message < -1 or item.after_message >= len(req.messages):
-                raise ValueError("responses: compaction_items after_message is out of range")
-            if not item.encrypted_content:
-                raise ValueError("responses: compaction item encrypted_content is required")
             wire_item: dict[str, Any] = {"type": "compaction", "encrypted_content": item.encrypted_content}
             if item.id:
                 wire_item["id"] = item.id
