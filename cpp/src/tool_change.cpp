@@ -105,6 +105,12 @@ Status validate_tool_availability(const Request& request) {
         auto decoded = load_tool_change(dump_tool_change(change));
         return decoded.ok() ? ok_status() : decoded.status();
     };
+    for (std::size_t i = 0; i < request.compaction_items.size(); ++i) {
+        const auto after = request.compaction_items[i].after_message;
+        if (after < -1 || after >= static_cast<std::int64_t>(request.messages.size())) {
+            return invalid_argument("ir: compaction_items[" + std::to_string(i) + "].after_message is out of range");
+        }
+    }
     for (std::size_t i = 0; i < request.messages.size(); ++i) {
         for (std::size_t j = 0; j < request.messages[i].content.size(); ++j) {
             if (const auto* block = std::get_if<CompactionBlock>(&request.messages[i].content[j])) {
