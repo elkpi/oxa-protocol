@@ -215,6 +215,10 @@ func EncodeRequest(req *ir.Request, opts ...Option) (*Request, []ir.Loss, error)
 						}
 						content = parts
 					}
+					if customResult.Status == ir.ToolResultStatusFailed {
+						losses = append(losses, loss(blockPath+".status", "status", ir.LossUnmappedField,
+							"Chat Completions tool messages have no status field"))
+					}
 					toolMessages = append(toolMessages, Message{
 						Role:       RoleTool,
 						ToolCallID: customResult.ToolUseID,

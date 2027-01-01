@@ -30,13 +30,16 @@ func runningRequest(withFinal bool) []byte {
 }
 
 func TestAsyncStatusConflictIsStructural(t *testing.T) {
-	raw := []byte(`{"model":"m","max_tokens":10,"messages":[
-	 {"role":"user","content":"start"},
-	 {"role":"assistant","content":[{"type":"tool_use","id":"toolu_1","name":"job","input":{}}]},
-	 {"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_1","content":"x","status":"running","is_error":true}]}
-	]}`)
-	if _, _, err := DecodeRequestJSON(raw); err == nil {
-		t.Fatal("status + is_error:true must be a structural error")
+	// The API rejects status beside is_error whatever the boolean value.
+	for _, isErr := range []string{`"is_error":true`, `"is_error":false`} {
+		raw := []byte(`{"model":"m","max_tokens":10,"messages":[
+		 {"role":"user","content":"start"},
+		 {"role":"assistant","content":[{"type":"tool_use","id":"toolu_1","name":"job","input":{}}]},
+		 {"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_1","content":"x","status":"running",` + isErr + `}]}
+		]}`)
+		if _, _, err := DecodeRequestJSON(raw); err == nil {
+			t.Fatalf("status beside %s must be a structural error", isErr)
+		}
 	}
 }
 

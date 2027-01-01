@@ -380,6 +380,7 @@ func blockFromRaw(raw []byte, node *rawJSONNode) (BlockWire, error) {
 				return BlockWire{}, err
 			}
 			block.IsError = value
+			block.IsErrorSet = true
 		case "status":
 			if value.kind == 'n' {
 				continue
@@ -498,6 +499,9 @@ func blockFromRawLegacy(raw []byte, node *rawJSONNode) (BlockWire, error) {
 			block.Input = raw[input.start:input.end]
 		}
 	case BlockTypeToolResult:
+		if rawJSONFieldValue(node, "is_error") != nil {
+			block.IsErrorSet = true
+		}
 		if content := rawJSONFieldValue(node, "content"); content != nil && content.kind == '[' {
 			nested := make([]BlockWire, 0, len(content.items))
 			for _, childNode := range content.items {

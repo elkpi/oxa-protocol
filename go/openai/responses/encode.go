@@ -373,6 +373,12 @@ func encodeUserMessage(items *[]InputItem, message ir.Message, path string, o *o
 				return nil, err
 			}
 			losses = append(losses, outputLosses...)
+			if custom.Status == ir.ToolResultStatusFailed {
+				losses = append(losses, loss(
+					fmt.Sprintf("%s.content[%d].status", path, j), "status", ir.LossUnmappedField,
+					"Responses custom_tool_call_output items have no status field",
+				))
+			}
 			*items = append(*items, InputItem{Type: ItemTypeCustomToolCallOutput, CallID: custom.ToolUseID, Output: output})
 			continue
 		}

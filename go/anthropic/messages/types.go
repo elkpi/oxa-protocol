@@ -342,7 +342,10 @@ type BlockWire struct {
 	ToolUseID string `json:"tool_use_id,omitempty"`
 	Content   any    `json:"content,omitempty"`
 	IsError   bool   `json:"is_error,omitempty"`
-	Status    string `json:"status,omitempty"`
+	// IsErrorSet reports that the raw document carried an is_error member
+	// (either value); the typed entry cannot observe a false member.
+	IsErrorSet bool   `json:"-"`
+	Status     string `json:"status,omitempty"`
 	// tool_reference
 	ToolName string `json:"tool_name,omitempty"`
 	// server tool history
