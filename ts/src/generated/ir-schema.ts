@@ -342,9 +342,15 @@ export interface IrSchemaResponse {
   readonly stop_reason: IrSchemaStopReason;
   readonly stop_sequence?: string;
   readonly usage: IrSchemaUsage;
+  readonly resumption?: IrSchemaResumption;
 }
 
 export type IrSchemaStopReason = "end_turn" | "max_tokens" | "stop_sequence" | "tool_use" | "refusal" | "other";
+
+export interface IrSchemaResumption {
+  readonly type: string;
+  readonly token?: string;
+}
 
 export interface IrSchemaUsage {
   readonly input_tokens: number;
@@ -395,6 +401,7 @@ export interface IrSchemaMessageDelta {
   readonly stop_reason: IrSchemaStopReason;
   readonly stop_sequence?: string;
   readonly usage: IrSchemaUsage;
+  readonly resumption?: IrSchemaResumption;
 }
 
 export interface IrSchemaMessageDone {
