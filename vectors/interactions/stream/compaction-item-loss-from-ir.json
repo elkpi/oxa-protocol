@@ -1,0 +1,123 @@
+{
+  "name": "interactions.stream.compaction-item-loss-from-ir",
+  "description": "A Responses compaction item is dropped with one loss, and a following text block retains contiguous output indexes (N-R-22).",
+  "spec_version": "0.3.0",
+  "mode": "stream",
+  "conversion": "from-ir",
+  "source": {
+    "protocol": "interactions"
+  },
+  "target": {
+    "protocol": "interactions"
+  },
+  "input": {
+    "specVersion": "0.3.0",
+    "events": [
+      {
+        "type": "message_start",
+        "id": "int_stream",
+        "model": "gemini-3.5-flash"
+      },
+      {
+        "type": "content_block_start",
+        "index": 0,
+        "block": {
+          "type": "compaction_item",
+          "encrypted_content": "opaque-cipher"
+        }
+      },
+      {
+        "type": "content_block_stop",
+        "index": 0
+      },
+      {
+        "type": "content_block_start",
+        "index": 1,
+        "block": {
+          "type": "text",
+          "text": ""
+        }
+      },
+      {
+        "type": "content_block_delta",
+        "index": 1,
+        "delta": {
+          "type": "text_delta",
+          "text": "Hello"
+        }
+      },
+      {
+        "type": "content_block_stop",
+        "index": 1
+      },
+      {
+        "type": "message_delta",
+        "stop_reason": "end_turn",
+        "usage": {
+          "input_tokens": 3,
+          "output_tokens": 4
+        }
+      },
+      {
+        "type": "message_done"
+      }
+    ]
+  },
+  "expected_output": {
+    "events": [
+      {
+        "event_type": "interaction.created",
+        "interaction": {
+          "id": "int_stream",
+          "model": "gemini-3.5-flash",
+          "status": "in_progress",
+          "object": "interaction"
+        }
+      },
+      {
+        "event_type": "step.start",
+        "index": 0,
+        "step": {
+          "type": "model_output"
+        }
+      },
+      {
+        "event_type": "step.delta",
+        "index": 0,
+        "delta": {
+          "type": "text",
+          "text": "Hello"
+        }
+      },
+      {
+        "event_type": "step.stop",
+        "index": 0
+      },
+      {
+        "event_type": "interaction.completed",
+        "interaction": {
+          "id": "int_stream",
+          "status": "completed",
+          "usage": {
+            "total_input_tokens": 3,
+            "total_output_tokens": 4
+          }
+        }
+      }
+    ]
+  },
+  "expected_losses": [
+    {
+      "path": "events[1].block",
+      "field": "type",
+      "reason": "unsupported-semantic",
+      "detail": "Responses compaction item cannot be represented on the target face"
+    }
+  ],
+  "tags": [
+    "stream",
+    "compaction",
+    "loss",
+    "n-r-22"
+  ]
+}

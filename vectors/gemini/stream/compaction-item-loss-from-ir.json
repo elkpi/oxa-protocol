@@ -1,0 +1,142 @@
+{
+  "name": "gemini.stream.compaction-item-loss-from-ir",
+  "description": "A Responses compaction item is dropped with one loss, and a following text block retains contiguous output indexes (N-R-22).",
+  "spec_version": "0.3.0",
+  "mode": "stream",
+  "conversion": "from-ir",
+  "source": {
+    "protocol": "gemini"
+  },
+  "target": {
+    "protocol": "gemini"
+  },
+  "input": {
+    "specVersion": "0.3.0",
+    "events": [
+      {
+        "type": "message_start",
+        "id": "resp_stream",
+        "model": "gemini-3-pro"
+      },
+      {
+        "type": "content_block_start",
+        "index": 0,
+        "block": {
+          "type": "compaction_item",
+          "encrypted_content": "opaque-cipher"
+        }
+      },
+      {
+        "type": "content_block_stop",
+        "index": 0
+      },
+      {
+        "type": "content_block_start",
+        "index": 1,
+        "block": {
+          "type": "text",
+          "text": ""
+        }
+      },
+      {
+        "type": "content_block_delta",
+        "index": 1,
+        "delta": {
+          "type": "text_delta",
+          "text": "Checking."
+        }
+      },
+      {
+        "type": "content_block_delta",
+        "index": 1,
+        "delta": {
+          "type": "signature_delta",
+          "signature": "SIG_TEXT"
+        }
+      },
+      {
+        "type": "content_block_stop",
+        "index": 1
+      },
+      {
+        "type": "message_delta",
+        "stop_reason": "end_turn",
+        "usage": {
+          "input_tokens": 4,
+          "output_tokens": 5
+        }
+      },
+      {
+        "type": "message_done"
+      }
+    ]
+  },
+  "expected_output": {
+    "events": [
+      {
+        "responseId": "resp_stream",
+        "modelVersion": "gemini-3-pro",
+        "candidates": [
+          {
+            "index": 0,
+            "content": {
+              "role": "model",
+              "parts": [
+                {
+                  "text": "Checking."
+                }
+              ]
+            }
+          }
+        ]
+      },
+      {
+        "responseId": "resp_stream",
+        "modelVersion": "gemini-3-pro",
+        "candidates": [
+          {
+            "index": 0,
+            "content": {
+              "role": "model",
+              "parts": [
+                {
+                  "text": "",
+                  "thoughtSignature": "SIG_TEXT"
+                }
+              ]
+            }
+          }
+        ]
+      },
+      {
+        "responseId": "resp_stream",
+        "modelVersion": "gemini-3-pro",
+        "candidates": [
+          {
+            "index": 0,
+            "finishReason": "STOP"
+          }
+        ],
+        "usageMetadata": {
+          "promptTokenCount": 4,
+          "candidatesTokenCount": 5,
+          "totalTokenCount": 9
+        }
+      }
+    ]
+  },
+  "expected_losses": [
+    {
+      "path": "events[1].block",
+      "field": "type",
+      "reason": "unsupported-semantic",
+      "detail": "Responses compaction item cannot be represented on the target face"
+    }
+  ],
+  "tags": [
+    "stream",
+    "compaction",
+    "loss",
+    "n-r-22"
+  ]
+}

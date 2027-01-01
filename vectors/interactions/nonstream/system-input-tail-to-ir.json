@@ -1,0 +1,86 @@
+{
+  "name": "interactions.nonstream.system-input-tail-to-ir",
+  "description": "A trailing system_input step decodes to a group at the end-of-conversation position (N-IX-23).",
+  "spec_version": "0.3.0",
+  "mode": "nonstream",
+  "conversion": "to-ir",
+  "source": {
+    "protocol": "interactions"
+  },
+  "input": {
+    "model": "gemini-3.5-flash",
+    "input": [
+      {
+        "type": "user_input",
+        "content": [
+          {
+            "type": "text",
+            "text": "Hello"
+          }
+        ]
+      },
+      {
+        "type": "user_input",
+        "content": [
+          {
+            "type": "text",
+            "text": "Follow-up"
+          }
+        ]
+      },
+      {
+        "type": "system_input",
+        "content": [
+          {
+            "type": "text",
+            "text": "Final note"
+          }
+        ]
+      }
+    ]
+  },
+  "expected_ir": {
+    "specVersion": "0.3.0",
+    "model": "gemini-3.5-flash",
+    "messages": [
+      {
+        "role": "user",
+        "content": [
+          {
+            "type": "text",
+            "text": "Hello"
+          }
+        ]
+      },
+      {
+        "role": "user",
+        "content": [
+          {
+            "type": "text",
+            "text": "Follow-up"
+          }
+        ]
+      }
+    ],
+    "tool_change_groups": [
+      {
+        "message_index": 2,
+        "content_index": -1,
+        "parts": [
+          {
+            "type": "text",
+            "text": "Final note"
+          }
+        ]
+      }
+    ]
+  },
+  "expected_losses": [],
+  "tags": [
+    "interactions",
+    "request",
+    "system_input",
+    "tool_change_groups",
+    "n-ix-23"
+  ]
+}

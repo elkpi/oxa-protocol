@@ -1,0 +1,61 @@
+{
+  "name": "interactions.nonstream.system-input-google-native-loss-from-ir",
+  "description": "A Google annotation on a positional tool is omitted with a loss, while the corresponding top-level tool marker remains exempt (N-IX-23, N-IX-24).",
+  "spec_version": "0.3.0",
+  "mode": "nonstream",
+  "conversion": "from-ir",
+  "source": {"protocol": "interactions"},
+  "target": {"protocol": "interactions"},
+  "input": {
+    "specVersion": "0.3.0",
+    "model": "m",
+    "messages": [
+      {"role": "user", "content": [{"type": "text", "text": "before"}]},
+      {"role": "user", "content": [{"type": "text", "text": "after"}]}
+    ],
+    "tools": [
+      {
+        "name": "initial",
+        "input_schema": {"type": "object"},
+        "native": [{"source": "google", "kind": "function_parameters", "value": "\"parameters\""}]
+      }
+    ],
+    "tool_change_groups": [
+      {
+        "message_index": 1,
+        "content_index": -1,
+        "parts": [
+          {
+            "type": "tool_change",
+            "change": {
+              "op": "add",
+              "tool": {
+                "name": "added",
+                "input_schema": {"type": "object"},
+                "native": [{"source": "google", "kind": "function_parameters", "value": "\"parameters\""}]
+              }
+            }
+          }
+        ]
+      }
+    ]
+  },
+  "expected_output": {
+    "model": "m",
+    "input": [
+      {"type": "user_input", "content": [{"type": "text", "text": "before"}]},
+      {"type": "system_input", "added_tools": [{"type": "function", "name": "added", "parameters": {"type": "object"}}]},
+      {"type": "user_input", "content": [{"type": "text", "text": "after"}]}
+    ],
+    "tools": [{"type": "function", "name": "initial", "parameters": {"type": "object"}}]
+  },
+  "expected_losses": [
+    {
+      "path": "tool_change_groups[0].parts[0].change.tool.native[0]",
+      "field": "function_parameters",
+      "reason": "unmapped-field",
+      "detail": "Interactions has no native annotation representation"
+    }
+  ],
+  "tags": ["interactions", "request", "system_input", "native", "loss", "N-IX-23"]
+}

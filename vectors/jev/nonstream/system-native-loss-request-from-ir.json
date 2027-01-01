@@ -1,0 +1,101 @@
+{
+  "name": "jev.nonstream.system-native-loss-request-from-ir",
+  "description": "A native annotation on the retained Jev system text reports its omission (N-JEV-10).",
+  "spec_version": "0.3.0",
+  "mode": "nonstream",
+  "conversion": "from-ir",
+  "source": {
+    "protocol": "jev"
+  },
+  "target": {
+    "protocol": "jev"
+  },
+  "input": {
+    "specVersion": "0.3.0",
+    "model": "jev-latest",
+    "system": [
+      {
+        "type": "text",
+        "text": "The customer said the delivery was late but the product quality was excellent.\n\nAnswer the structured questions that follow as a single JSON object. Keys MUST be exactly the question IDs given in the user message; values MUST match each question's type: noul answers are numbers in [0,1], choice answers are one of the listed option names, score answers are one of the listed level numbers. Output raw JSON only: no prose, no markdown fences.",
+        "native": [
+          {
+            "source": "anthropic",
+            "kind": "cache_control",
+            "value": "{\"type\":\"ephemeral\"}"
+          }
+        ]
+      }
+    ],
+    "messages": [
+      {
+        "role": "user",
+        "content": [
+          {
+            "type": "text",
+            "text": "question sentiment (choice): What is the overall sentiment of this feedback?\ncriteria:\n- mixed: Customer has both good and bad things to say\n- negative: Customer is unhappy overall\n- positive: Customer is happy overall"
+          }
+        ]
+      }
+    ],
+    "params": {
+      "response_format": {
+        "type": "json_schema",
+        "name": "jev_answers",
+        "schema": {
+          "type": "object",
+          "properties": {
+            "sentiment": {
+              "description": "What is the overall sentiment of this feedback?",
+              "enum": [
+                "mixed",
+                "negative",
+                "positive"
+              ],
+              "type": "string"
+            }
+          },
+          "required": [
+            "sentiment"
+          ],
+          "additionalProperties": false
+        }
+      }
+    }
+  },
+  "expected_output": {
+    "model": "jev-latest",
+    "state": "The customer said the delivery was late but the product quality was excellent.",
+    "questions": {
+      "sentiment": {
+        "type": "choice",
+        "instructions": "What is the overall sentiment of this feedback?",
+        "criteria": {
+          "mixed": "mixed",
+          "negative": "negative",
+          "positive": "positive"
+        }
+      }
+    }
+  },
+  "expected_losses": [
+    {
+      "path": "questions.sentiment",
+      "field": "criteria",
+      "reason": "degraded",
+      "detail": "N-JEV-9: criteria descriptions live in the prompt text"
+    },
+    {
+      "path": "system[0].native[0]",
+      "field": "cache_control",
+      "reason": "unmapped-field",
+      "detail": "Jev has no native annotation representation"
+    }
+  ],
+  "tags": [
+    "jev",
+    "request",
+    "native",
+    "loss",
+    "N-JEV-10"
+  ]
+}

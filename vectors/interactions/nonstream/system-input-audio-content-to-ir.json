@@ -1,0 +1,92 @@
+{
+  "name": "interactions.nonstream.system-input-audio-content-to-ir",
+  "description": "A system_input content audio item always takes the N-IX-4 drop detail, even with the input-audio option enabled (N-IX-23).",
+  "spec_version": "0.3.0",
+  "mode": "nonstream",
+  "conversion": "to-ir",
+  "source": {
+    "protocol": "interactions"
+  },
+  "input": {
+    "model": "gemini-3.5-flash",
+    "input": [
+      {
+        "type": "user_input",
+        "content": [
+          {
+            "type": "text",
+            "text": "Hello"
+          }
+        ]
+      },
+      {
+        "type": "system_input",
+        "content": [
+          {
+            "type": "audio",
+            "data": "QUJD",
+            "mime_type": "audio/wav"
+          }
+        ]
+      },
+      {
+        "type": "user_input",
+        "content": [
+          {
+            "type": "text",
+            "text": "Follow-up"
+          }
+        ]
+      }
+    ]
+  },
+  "expected_ir": {
+    "specVersion": "0.3.0",
+    "model": "gemini-3.5-flash",
+    "messages": [
+      {
+        "role": "user",
+        "content": [
+          {
+            "type": "text",
+            "text": "Hello"
+          }
+        ]
+      },
+      {
+        "role": "user",
+        "content": [
+          {
+            "type": "text",
+            "text": "Follow-up"
+          }
+        ]
+      }
+    ],
+    "tool_change_groups": [
+      {
+        "message_index": 1,
+        "content_index": -1,
+        "parts": []
+      }
+    ]
+  },
+  "expected_losses": [
+    {
+      "path": "input[1].content[0]",
+      "field": "type",
+      "reason": "unsupported-semantic",
+      "detail": "Interactions media has no supported IR representation"
+    }
+  ],
+  "tags": [
+    "interactions",
+    "request",
+    "system_input",
+    "tool_change_groups",
+    "loss",
+    "input-audio",
+    "n-aud-5",
+    "n-ix-23"
+  ]
+}
