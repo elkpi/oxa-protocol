@@ -413,18 +413,6 @@ pub fn encode_request(req: &IrRequest, config: &Config) -> Result<(Request, Vec<
     out.parallel_tool_calls = parallel_tool_calls;
 
     let mut items = leading_system_items;
-    for (i, item) in req.compaction_items.iter().enumerate() {
-        if item.encrypted_content.is_empty() {
-            return Err(Error::new(
-                "responses: compaction item encrypted_content is required",
-            ));
-        }
-        if item.after_message < -1 || item.after_message >= req.messages.len() as isize {
-            return Err(Error::new(format!(
-                "responses: compaction_items[{i}].after_message is out of range"
-            )));
-        }
-    }
     append_compaction_items(&mut items, req, -1);
     for group in &req.tool_change_groups {
         if group.message_index > req.messages.len()
