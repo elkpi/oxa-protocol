@@ -657,7 +657,11 @@ today. The `validateToolPairs`-equivalent validation in every implementation
 MUST track open calls while enforcing this rule; calls still open at the end
 of the history are valid. A request carrying any `running` result is a
 structural error on every non-Anthropic target face and produces no
-document; each face's mapping document holds that rule.
+document; each face's mapping document holds that rule. In IR JSON a
+contradictory pair — `failed` without `is_error`, or `running` /
+`completed` with `is_error` — is a structural error in both directions;
+an in-memory block carrying such a pair encodes on the Anthropic face
+with `status` taking precedence and `is_error` omitted.
 
 Anthropic's own guidance replaces earlier `running` blocks when the
 application merges late output; oxa accepts both the accumulated and the
