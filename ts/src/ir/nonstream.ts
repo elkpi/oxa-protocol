@@ -682,7 +682,12 @@ export function validateToolChangeAvailability(request: Request): void {
       item.encrypted_content === ""
     )
       invalid(`ir: compaction_items[${i}].encrypted_content is required`);
+    if (item.id !== undefined && typeof item.id !== "string")
+      invalid(`ir: compaction_items[${i}].id must be a string`);
+    if (item.created_by !== undefined && typeof item.created_by !== "string")
+      invalid(`ir: compaction_items[${i}].created_by must be a string`);
     if (
+      !Number.isSafeInteger(item.after_message) ||
       item.after_message < -1 ||
       item.after_message >= request.messages.length
     )
