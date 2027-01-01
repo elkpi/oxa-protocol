@@ -344,6 +344,11 @@ def _system_input(
     if "content" in step:
         for index, item in enumerate(_array(step["content"], f"{path}.content")):
             item_path = f"{path}.content[{index}]"
+            # A system_input is not user content, so an audio item always takes
+            # the N-IX-4 drop detail regardless of the input-audio option.
+            if isinstance(item, dict) and item.get("type") == "audio":
+                losses.append(Loss(item_path, "type", "unsupported-semantic", "Interactions media has no supported IR representation"))
+                continue
             block = _content(item, item_path, losses, False, input_audio, False)
             if block is None:
                 continue
