@@ -68,6 +68,11 @@ func ValidateToolChangeAvailability(req *Request) error {
 	if err := ValidateToolChangePositions(req); err != nil {
 		return err
 	}
+	for i, item := range req.CompactionItems {
+		if item.AfterMessage < -1 || item.AfterMessage >= len(req.Messages) {
+			return fmt.Errorf("ir: compaction_items[%d].after_message is out of range", i)
+		}
+	}
 	for i, group := range req.ToolChangeGroups {
 		for j, part := range group.Parts {
 			path := fmt.Sprintf("tool_change_groups[%d].parts[%d]", i, j)
