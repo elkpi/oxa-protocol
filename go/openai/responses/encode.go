@@ -105,9 +105,7 @@ func EncodeRequest(req *ir.Request, opts ...Option) (*Request, []ir.Loss, error)
 	}
 
 	items := append([]InputItem{}, leadingSystemItems...)
-	if err := appendCompactionItems(&items, req.CompactionItems, -1); err != nil {
-		return nil, nil, err
-	}
+	appendCompactionItems(&items, req.CompactionItems, -1)
 	for i, message := range req.Messages {
 		groupLosses, err := appendAdditionalGroups(&items, req, i, -1)
 		if err != nil {
@@ -143,9 +141,7 @@ func EncodeRequest(req *ir.Request, opts ...Option) (*Request, []ir.Loss, error)
 				}
 				losses = append(losses, partLosses...)
 			}
-			if err := appendCompactionItems(&items, req.CompactionItems, i); err != nil {
-				return nil, nil, err
-			}
+			appendCompactionItems(&items, req.CompactionItems, i)
 			continue
 		}
 		switch message.Role {
@@ -164,9 +160,7 @@ func EncodeRequest(req *ir.Request, opts ...Option) (*Request, []ir.Loss, error)
 		default:
 			return nil, nil, fmt.Errorf("responses: messages[%d]: unknown role %q", i, message.Role)
 		}
-		if err := appendCompactionItems(&items, req.CompactionItems, i); err != nil {
-			return nil, nil, err
-		}
+		appendCompactionItems(&items, req.CompactionItems, i)
 	}
 	groupLosses, err := appendAdditionalGroups(&items, req, len(req.Messages), -1)
 	if err != nil {
@@ -1143,13 +1137,10 @@ func (b *reasoningBuilder) addCipher(cipher string) {
 	b.cur = nil
 }
 
-func appendCompactionItems(items *[]InputItem, all []ir.CompactionItem, after int) error {
+func appendCompactionItems(items *[]InputItem, all []ir.CompactionItem, after int) {
 	for _, item := range all {
 		if item.AfterMessage != after {
 			continue
-		}
-		if item.EncryptedContent == "" {
-			return fmt.Errorf("responses: compaction item encrypted_content is required")
 		}
 		*items = append(*items, InputItem{
 			Type:             ItemTypeCompaction,
@@ -1158,7 +1149,6 @@ func appendCompactionItems(items *[]InputItem, all []ir.CompactionItem, after in
 			CreatedBy:        item.CreatedBy,
 		})
 	}
-	return nil
 }
 
 // hostSchemaValue maps the caller option to the host profile of spec/24
