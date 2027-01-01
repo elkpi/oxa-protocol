@@ -1119,24 +1119,24 @@ fn gemini_request_losses_use_fixed_details() {
     )
     .unwrap();
     let (_, losses) = oxa_gemini::encode_request(&request, &Config::default()).unwrap();
-    let detail = |path: &str| {
+    fn detail<'a>(losses: &'a [oxa_ir::Loss], path: &str) -> &'a str {
         losses
             .iter()
             .find(|loss| loss.path == path)
             .unwrap_or_else(|| panic!("missing loss at {path}: {losses:?}"))
             .detail
             .as_str()
-    };
+    }
     assert_eq!(
-        detail("system[0].native.cache_control"),
+        detail(&losses, "system[0].native.cache_control"),
         "Gemini cache_control has no IR equivalent"
     );
     assert_eq!(
-        detail("messages[0].content[0]"),
+        detail(&losses, "messages[0].content[0]"),
         "Anthropic compaction block cannot be represented on the target face"
     );
     assert_eq!(
-        detail("compaction_items[0]"),
+        detail(&losses, "compaction_items[0]"),
         oxa_ir::COMPACTION_ITEM_LOSS_DETAIL
     );
 }

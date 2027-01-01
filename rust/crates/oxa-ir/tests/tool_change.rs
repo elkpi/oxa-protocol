@@ -26,7 +26,7 @@ fn out_of_range_compaction_items_are_rejected() {
             "accepted after_message {after}"
         );
     }
-    let valid = r#"{"specVersion":"0.3.0","model":"m","messages":[{"role":"user","content":[{"type":"text","text":"go"}}]},"compaction_items":[{"encrypted_content":"cipher","after_message":-1}]}"#;
+    let valid = r#"{"specVersion":"0.3.0","model":"m","messages":[{"role":"user","content":[{"type":"text","text":"go"}]}],"compaction_items":[{"encrypted_content":"cipher","after_message":-1}]}"#;
     let mut request = from_json::<Request>(valid).unwrap();
     request.compaction_items[0].after_message = 1;
     assert!(oxa_ir::validate_tool_availability(&request).is_err());
