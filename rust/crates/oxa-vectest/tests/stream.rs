@@ -54,6 +54,7 @@ fn message_delta(stop: StopReason) -> Event {
             output_tokens: 0,
             ..Usage::default()
         },
+        resumption: None,
     }
 }
 
@@ -190,6 +191,7 @@ fn run_stream_to_ir_feeds_flushes_and_compares() {
                 output_tokens: 3,
                 ..Usage::default()
             },
+            resumption: None,
         },
         done(),
     ];

@@ -485,6 +485,7 @@ fn stream_decoder_happy_path() {
                 output_tokens: 5,
                 ..Usage::default()
             },
+            resumption: None,
         },
         Event::MessageDone {},
     ];
@@ -658,6 +659,7 @@ fn stream_decoder_maps_reasoning_summary_and_usage_details() {
                     }),
                     ..Usage::default()
                 },
+                resumption: None,
             },
             Event::MessageDone {},
         ]
@@ -932,6 +934,7 @@ fn stream_encoder_happy_path() {
                 output_tokens: 2,
                 ..Usage::default()
             },
+            resumption: None,
         })
         .unwrap();
     assert_eq!(evs.len(), 2);
@@ -1245,6 +1248,7 @@ fn derived_total_overflow_is_structural() {
                 output_tokens: 1,
                 ..Usage::default()
             },
+            resumption: None,
         },
     );
     assert_eq!(chunks.len(), 2);
@@ -1305,6 +1309,7 @@ fn rejected_terminal_stop_reason_permits_a_retry() {
                     output_tokens: 1,
                     ..Usage::default()
                 },
+                resumption: None,
             })
             .is_err()
     );
@@ -1323,6 +1328,7 @@ fn rejected_terminal_stop_reason_permits_a_retry() {
                     output_tokens: 1,
                     ..Usage::default()
                 },
+                resumption: None,
             })
             .is_err()
     );
@@ -1341,6 +1347,7 @@ fn rejected_terminal_stop_reason_permits_a_retry() {
                     }),
                     ..Usage::default()
                 },
+                resumption: None,
             })
             .is_err()
     );
@@ -1380,6 +1387,7 @@ fn rejected_terminal_stop_reason_permits_a_retry() {
                 output_tokens: 1,
                 ..Usage::default()
             },
+            resumption: None,
         },
     );
     assert_eq!(chunks.len(), 2);

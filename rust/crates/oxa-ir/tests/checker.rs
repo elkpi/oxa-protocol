@@ -131,6 +131,7 @@ fn message_delta(stop: StopReason) -> Event {
             output_tokens: 0,
             ..Usage::default()
         },
+        resumption: None,
     }
 }
 
@@ -475,6 +476,7 @@ fn message_delta_with_sequence(stop: StopReason, seq: Option<String>) -> Event {
             output_tokens: 0,
             ..Usage::default()
         },
+        resumption: None,
     }
 }
 

@@ -174,6 +174,7 @@ fn stream_decoder_maps_reasoning_before_text_and_keeps_usage_details() {
                     }),
                     ..Usage::default()
                 },
+                resumption: None,
             },
             Event::MessageDone {},
         ]
@@ -250,6 +251,7 @@ fn stream_encoder_maps_thinking_and_usage_details() {
                 }),
                 ..Usage::default()
             },
+            resumption: None,
         })
         .unwrap();
     assert!(losses.is_empty());
@@ -443,6 +445,7 @@ fn stream_decoder_happy_path() {
                 output_tokens: 5,
                 ..Usage::default()
             },
+            resumption: None,
         },
         Event::MessageDone {},
     ];
@@ -578,6 +581,7 @@ fn stream_encoder_happy_path() {
                 output_tokens: 2,
                 ..Usage::default()
             },
+            resumption: None,
         })
         .unwrap();
     assert_eq!(c5.len(), 1);
@@ -638,6 +642,7 @@ fn stream_encoder_ordering_degrade_loss() {
                 output_tokens: 0,
                 ..Usage::default()
             },
+            resumption: None,
         })
         .unwrap();
     assert_eq!(losses.len(), 1);
