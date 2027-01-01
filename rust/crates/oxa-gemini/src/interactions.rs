@@ -32,7 +32,7 @@ pub fn decode_request_json(raw: &str, config: &Config) -> Result<(Request, Vec<L
         .ok_or_else(|| Error::new("interactions: input is required"))?;
     let mut losses = Vec::new();
     let raw_arguments = raw_step_arguments(raw, "input")?;
-    let messages = decode_input(input, &mut losses, &raw_arguments, config.input_audio)?;
+    let (messages, groups) = decode_input(input, &mut losses, &raw_arguments, config.input_audio)?;
     // INV-2: the projection must start with a user message. Interactions has
     // no web-search history exception, so an assistant-first projection is
     // invalid.
@@ -43,6 +43,9 @@ pub fn decode_request_json(raw: &str, config: &Config) -> Result<(Request, Vec<L
     }
     validate_function_pairs(&messages)?;
     let mut result = json!({"model": config.map_model(model), "messages": messages});
+    if !groups.is_empty() {
+        result["tool_change_groups"] = Value::Array(groups);
+    }
     if let Some(instruction) = object.get("system_instruction") {
         let text = instruction
             .as_str()
@@ -854,6 +857,10 @@ fn encode_request_json_impl(
             .get("messages")
             .and_then(Value::as_array)
             .unwrap_or(&Vec::new()),
+        value
+            .get("tool_change_groups")
+            .and_then(Value::as_array)
+            .unwrap_or(&Vec::new()),
         &mut losses,
         &mut raw_arguments,
         signature_gate,
@@ -1234,14 +1241,21 @@ pub(crate) fn usage_losses(usage: &Usage) -> Vec<Loss> {
 
 fn request_steps(
     messages: &[Value],
+    groups: &[Value],
     losses: &mut Vec<Loss>,
     raw_arguments: &mut Vec<String>,
     signature_gate: Option<&oxa_ir::SignatureGate>,
     input_audio: bool,
 ) -> Result<Vec<Value>, Error> {
     let mut steps = Vec::new();
+    let group_steps = tool_change_steps(messages, groups, losses)?;
     for (i, message) in messages.iter().enumerate() {
         let role = message.get("role").and_then(Value::as_str).unwrap_or("");
+        if role == "user"
+            && let Some(pending) = group_steps.get(&i)
+        {
+            steps.extend(pending.iter().cloned());
+        }
         let mut content = Vec::new();
         for (j, block) in message
             .get("content")
@@ -1484,6 +1498,223 @@ fn request_steps(
         }
     }
     Ok(steps)
+}
+
+fn tool_change_steps(
+    messages: &[Value],
+    groups: &[Value],
+    losses: &mut Vec<Loss>,
+) -> Result<BTreeMap<usize, Vec<Value>>, Error> {
+    let mut by_index: BTreeMap<usize, Vec<Value>> = BTreeMap::new();
+    for (index, group) in groups.iter().enumerate() {
+        let parts = group
+            .get("parts")
+            .and_then(Value::as_array)
+            .ok_or_else(|| {
+                Error::new(format!(
+                    "interactions: tool_change_groups[{index}] parts must be an array"
+                ))
+            })?;
+        let message_index = group
+            .get("message_index")
+            .and_then(Value::as_i64)
+            .unwrap_or(-1);
+        let content_index = group
+            .get("content_index")
+            .and_then(Value::as_i64)
+            .unwrap_or(i64::MIN);
+        let valid = content_index == -1
+            && message_index > 0
+            && (message_index as usize) < messages.len()
+            && messages[message_index as usize]
+                .get("role")
+                .and_then(Value::as_str)
+                == Some("user");
+        if !valid {
+            if parts.is_empty() {
+                losses.push(loss(
+                    &format!("tool_change_groups[{index}]"),
+                    "tools",
+                    LossReason::UnsupportedSemantic,
+                    "empty positional tool group cannot be represented on the target face",
+                ));
+                continue;
+            }
+            for (part_index, part) in parts.iter().enumerate() {
+                let is_text = part.get("type").and_then(Value::as_str) == Some("text");
+                losses.push(loss(
+                    &format!("tool_change_groups[{index}].parts[{part_index}]"),
+                    if is_text { "type" } else { "op" },
+                    LossReason::UnsupportedSemantic,
+                    if is_text {
+                        "positional system text has no equivalent on the target face"
+                    } else {
+                        "positional tool availability change cannot be represented on the target face"
+                    },
+                ));
+            }
+            continue;
+        }
+        if parts.is_empty() {
+            losses.push(loss(
+                &format!("tool_change_groups[{index}]"),
+                "tools",
+                LossReason::UnsupportedSemantic,
+                "empty positional tool group cannot be represented on the target face",
+            ));
+            continue;
+        }
+        let mut content: Vec<Value> = Vec::new();
+        let mut removed_tools: Vec<Value> = Vec::new();
+        let mut added_tools: Vec<Value> = Vec::new();
+        for (part_index, part) in parts.iter().enumerate() {
+            let part_path = format!("tool_change_groups[{index}].parts[{part_index}]");
+            match part.get("type").and_then(Value::as_str) {
+                Some("text") => {
+                    content.push(json!({
+                        "type": "text",
+                        "text": part.get("text").and_then(Value::as_str).unwrap_or("")
+                    }));
+                }
+                Some("tool_change") => {
+                    let change =
+                        part.get("change")
+                            .and_then(Value::as_object)
+                            .ok_or_else(|| {
+                                Error::new(format!("interactions: {part_path} is invalid"))
+                            })?;
+                    match change.get("op").and_then(Value::as_str) {
+                        Some("add") => {
+                            let tool = change.get("tool").filter(|tool| tool.is_object());
+                            let function = tool.is_some_and(|tool| {
+                                matches!(
+                                    tool.get("type").and_then(Value::as_str),
+                                    None | Some("") | Some("function")
+                                )
+                            });
+                            if let (true, Some(tool)) = (function, tool) {
+                                let name = tool
+                                    .get("name")
+                                    .and_then(Value::as_str)
+                                    .filter(|name| !name.is_empty())
+                                    .ok_or_else(|| {
+                                        Error::new(format!(
+                                            "interactions: {part_path}.change.tool requires a name"
+                                        ))
+                                    })?;
+                                let schema = tool
+                                    .get("input_schema")
+                                    .filter(|schema| schema.is_object())
+                                    .ok_or_else(|| {
+                                        Error::new(format!(
+                                            "interactions: {part_path}.change.tool parameters must be an object"
+                                        ))
+                                    })?;
+                                if tool.get("strict").is_some_and(|value| !value.is_null()) {
+                                    losses.push(loss(
+                                        &format!("{part_path}.change.tool.strict"),
+                                        "strict",
+                                        LossReason::UnmappedField,
+                                        "Interactions has no strict field",
+                                    ));
+                                }
+                                let mut encoded = json!({
+                                    "type": "function",
+                                    "name": name,
+                                    "parameters": schema
+                                });
+                                if let Some(description) = tool
+                                    .get("description")
+                                    .and_then(Value::as_str)
+                                    .filter(|description| !description.is_empty())
+                                {
+                                    encoded["description"] = json!(description);
+                                }
+                                added_tools.push(encoded);
+                            } else {
+                                losses.push(loss(
+                                    &part_path,
+                                    "op",
+                                    LossReason::UnsupportedSemantic,
+                                    "positional tool availability change cannot be represented on the target face",
+                                ));
+                            }
+                        }
+                        Some("remove") => {
+                            let reference = change.get("ref").and_then(Value::as_object);
+                            let tool_reference = reference
+                                .filter(|reference| {
+                                    reference.get("type").and_then(Value::as_str)
+                                        == Some("tool_reference")
+                                })
+                                .map(|reference| {
+                                    reference
+                                        .get("name")
+                                        .and_then(Value::as_str)
+                                        .filter(|name| !name.is_empty())
+                                        .ok_or_else(|| {
+                                            Error::new(format!(
+                                                "interactions: {part_path}.change.ref requires a name"
+                                            ))
+                                        })
+                                })
+                                .transpose()?;
+                            if let Some(name) = tool_reference {
+                                removed_tools.push(json!({"type": "function", "name": name}));
+                            } else {
+                                losses.push(loss(
+                                    &part_path,
+                                    "op",
+                                    LossReason::UnsupportedSemantic,
+                                    "positional tool availability change cannot be represented on the target face",
+                                ));
+                            }
+                        }
+                        _ => {
+                            return Err(Error::new(format!(
+                                "interactions: {part_path}.change op is invalid"
+                            )));
+                        }
+                    }
+                }
+                _ => {
+                    return Err(Error::new(format!(
+                        "interactions: {part_path} part type is invalid"
+                    )));
+                }
+            }
+        }
+        if content.is_empty() && removed_tools.is_empty() && added_tools.is_empty() {
+            continue;
+        }
+        let mut step = group
+            .get("extra")
+            .and_then(Value::as_object)
+            .cloned()
+            .unwrap_or_default();
+        step.insert("type".into(), json!("system_input"));
+        if !content.is_empty() {
+            step.insert("content".into(), Value::Array(content));
+        }
+        if !removed_tools.is_empty() {
+            step.insert("removed_tools".into(), Value::Array(removed_tools));
+        }
+        if !added_tools.is_empty() {
+            step.insert("added_tools".into(), Value::Array(added_tools));
+        }
+        if let Some(id) = group
+            .get("id")
+            .and_then(Value::as_str)
+            .filter(|id| !id.is_empty())
+        {
+            step.insert("id".into(), json!(id));
+        }
+        by_index
+            .entry(message_index as usize)
+            .or_default()
+            .push(Value::Object(step));
+    }
+    Ok(by_index)
 }
 
 fn response_steps(
@@ -2239,11 +2470,12 @@ fn decode_input(
     losses: &mut Vec<Loss>,
     raw_arguments: &[Option<String>],
     input_audio: bool,
-) -> Result<Vec<Value>, Error> {
+) -> Result<(Vec<Value>, Vec<Value>), Error> {
     if let Some(text) = input.as_str() {
-        return Ok(vec![
-            json!({"role":"user","content":[{"type":"text","text":text}]}),
-        ]);
+        return Ok((
+            vec![json!({"role":"user","content":[{"type":"text","text":text}]})],
+            Vec::new(),
+        ));
     }
     if let Some(_object) = input.as_object() {
         if step_like(input) {
@@ -2264,7 +2496,7 @@ fn decode_input(
                 "interactions: input has no representable content",
             ));
         }
-        return Ok(vec![json!({"role":"user","content":blocks})]);
+        return Ok((vec![json!({"role":"user","content":blocks})], Vec::new()));
     }
     let items = input
         .as_array()
@@ -2293,7 +2525,7 @@ fn decode_input(
             "interactions: input has no representable content",
         ));
     }
-    Ok(vec![json!({"role":"user","content":blocks})])
+    Ok((vec![json!({"role":"user","content":blocks})], Vec::new()))
 }
 
 fn decode_steps(
@@ -2301,8 +2533,9 @@ fn decode_steps(
     losses: &mut Vec<Loss>,
     raw_arguments: &[Option<String>],
     input_audio: bool,
-) -> Result<Vec<Value>, Error> {
+) -> Result<(Vec<Value>, Vec<Value>), Error> {
     let mut messages: Vec<Value> = Vec::new();
+    let mut groups: Vec<Value> = Vec::new();
     let mut prev_kind = "";
     for (index, item) in items.iter().enumerate() {
         let mut projected = false;
@@ -2311,6 +2544,11 @@ fn decode_steps(
             .get("type")
             .and_then(Value::as_str)
             .ok_or_else(|| Error::new(format!("interactions: {path} step type is required")))?;
+        if index == 0 && kind == "system_input" {
+            return Err(Error::new(format!(
+                "interactions: {path} cannot be a system_input step"
+            )));
+        }
         match kind {
             "user_input" | "model_output" => {
                 let blocks = decode_content_list(
@@ -2412,6 +2650,15 @@ fn decode_steps(
                 append_tool_block(&mut messages, "user", result);
                 projected = true;
             }
+            "system_input" => {
+                groups.push(decode_system_input(
+                    item,
+                    &path,
+                    messages.len(),
+                    losses,
+                    input_audio,
+                )?);
+            }
             other => losses.push(loss(
                 &path,
                 "type",
@@ -2435,7 +2682,147 @@ fn decode_steps(
             "interactions: input has no representable content",
         ));
     }
-    Ok(messages)
+    Ok((messages, groups))
+}
+
+fn decode_system_input(
+    item: &Value,
+    path: &str,
+    message_index: usize,
+    losses: &mut Vec<Loss>,
+    input_audio: bool,
+) -> Result<Value, Error> {
+    let mut parts: Vec<Value> = Vec::new();
+    if let Some(content) = item.get("content") {
+        let content = content
+            .as_array()
+            .ok_or_else(|| Error::new(format!("interactions: {path}.content must be an array")))?;
+        for (index, entry) in content.iter().enumerate() {
+            let item_path = format!("{path}.content[{index}]");
+            let Some(block) =
+                decode_content_item(entry, &item_path, losses, false, input_audio, false)?
+            else {
+                continue;
+            };
+            if block.get("type").and_then(Value::as_str) == Some("text") {
+                parts.push(json!({"type":"text","text":block["text"]}));
+            } else {
+                losses.push(loss(
+                    &item_path,
+                    "type",
+                    LossReason::UnsupportedSemantic,
+                    "Interactions system_input content has no supported IR representation",
+                ));
+            }
+        }
+    }
+    if let Some(removed) = item.get("removed_tools") {
+        let removed = removed.as_array().ok_or_else(|| {
+            Error::new(format!(
+                "interactions: {path}.removed_tools must be an array"
+            ))
+        })?;
+        for (index, entry) in removed.iter().enumerate() {
+            let item_path = format!("{path}.removed_tools[{index}]");
+            let entry = entry.as_object().ok_or_else(|| {
+                Error::new(format!("interactions: {item_path} must be an object"))
+            })?;
+            if entry.get("type").and_then(Value::as_str) != Some("function") {
+                return Err(Error::new(format!(
+                    "interactions: {item_path} requires type function"
+                )));
+            }
+            let name = entry
+                .get("name")
+                .and_then(Value::as_str)
+                .filter(|name| !name.is_empty())
+                .ok_or_else(|| {
+                    Error::new(format!(
+                        "interactions: {item_path} requires a non-empty name"
+                    ))
+                })?;
+            audit_unknown(
+                &Value::Object(entry.clone()),
+                &["type", "name"],
+                &item_path,
+                losses,
+            );
+            parts.push(json!({
+                "type": "tool_change",
+                "change": {
+                    "op": "remove",
+                    "ref": {"type": "tool_reference", "name": name}
+                }
+            }));
+        }
+    }
+    if let Some(added) = item.get("added_tools") {
+        let added = added.as_array().ok_or_else(|| {
+            Error::new(format!("interactions: {path}.added_tools must be an array"))
+        })?;
+        for (index, entry) in added.iter().enumerate() {
+            let item_path = format!("{path}.added_tools[{index}]");
+            let entry = entry.as_object().ok_or_else(|| {
+                Error::new(format!("interactions: {item_path} must be an object"))
+            })?;
+            if entry.get("type").and_then(Value::as_str) != Some("function") {
+                losses.push(loss(
+                    &item_path,
+                    "type",
+                    LossReason::UnsupportedSemantic,
+                    "Interactions tool has no supported IR representation",
+                ));
+                continue;
+            }
+            let name = entry
+                .get("name")
+                .and_then(Value::as_str)
+                .filter(|name| !name.is_empty())
+                .ok_or_else(|| {
+                    Error::new(format!(
+                        "interactions: {item_path} function requires a name"
+                    ))
+                })?;
+            let parameters = entry
+                .get("parameters")
+                .filter(|parameters| parameters.is_object())
+                .ok_or_else(|| {
+                    Error::new(format!(
+                        "interactions: {item_path} parameters must be an object"
+                    ))
+                })?;
+            let mut tool = json!({"name": name, "input_schema": parameters});
+            if let Some(description) = entry.get("description") {
+                let description = description.as_str().ok_or_else(|| {
+                    Error::new(format!(
+                        "interactions: {item_path} description must be a string"
+                    ))
+                })?;
+                tool["description"] = json!(description);
+            }
+            audit_unknown(
+                &Value::Object(entry.clone()),
+                &["type", "name", "description", "parameters"],
+                &item_path,
+                losses,
+            );
+            parts.push(json!({
+                "type": "tool_change",
+                "change": {"op": "add", "tool": tool}
+            }));
+        }
+    }
+    audit_unknown(
+        item,
+        &["type", "content", "added_tools", "removed_tools"],
+        path,
+        losses,
+    );
+    Ok(json!({
+        "message_index": message_index,
+        "content_index": -1,
+        "parts": parts
+    }))
 }
 
 #[cfg(test)]
@@ -2454,7 +2841,7 @@ mod audio_native_tests {
         })];
         let mut losses = Vec::new();
         let mut raw_arguments = Vec::new();
-        let error = request_steps(&messages, &mut losses, &mut raw_arguments, None, true)
+        let error = request_steps(&messages, &[], &mut losses, &mut raw_arguments, None, true)
             .expect_err("a non-array native member must fail");
         assert!(
             error.to_string().contains("native must be an array"),

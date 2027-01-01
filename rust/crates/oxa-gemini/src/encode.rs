@@ -842,6 +842,29 @@ fn encode_request_with_plan(
     }
     oxa_ir::validate_native_request(request).map_err(|err| Error::new(err.to_string()))?;
     let mut losses = Vec::new();
+    for (index, group) in request.tool_change_groups.iter().enumerate() {
+        if group.parts.is_empty() {
+            losses.push(loss(
+                &format!("tool_change_groups[{index}]"),
+                "tools",
+                LossReason::UnsupportedSemantic,
+                "empty positional tool group cannot be represented on the target face",
+            ));
+        }
+        for (part_index, part) in group.parts.iter().enumerate() {
+            let is_text = matches!(part, oxa_ir::ToolChangePart::Text { .. });
+            losses.push(loss(
+                &format!("tool_change_groups[{index}].parts[{part_index}]"),
+                if is_text { "type" } else { "op" },
+                LossReason::UnsupportedSemantic,
+                if is_text {
+                    "positional system text has no equivalent on the target face"
+                } else {
+                    "positional tool availability change cannot be represented on the target face"
+                },
+            ));
+        }
+    }
     let mut out = WireRequest::default();
     let mut dialect = response_schema_dialect(request)?;
     if let Some(plan) = schema_plan {
