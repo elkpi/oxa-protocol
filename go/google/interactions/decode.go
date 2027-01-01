@@ -920,6 +920,16 @@ func (d *decoder) systemInput(obj map[string]json.RawMessage, path string, messa
 		}
 		for i, item := range items {
 			itemPath := fmt.Sprintf("%s.content[%d]", path, i)
+			// A system_input is not user content, so an audio item always takes
+			// the N-IX-4 drop detail regardless of the input-audio option.
+			var fields map[string]json.RawMessage
+			if err := json.Unmarshal(item, &fields); err != nil {
+				return group, fmt.Errorf("interactions: %s content type is required", itemPath)
+			}
+			if kind, _, _ := jsonString(fields["type"]); kind == "audio" {
+				d.loss(itemPath, "type", ir.LossUnsupportedSemantic, "Interactions media has no supported IR representation")
+				continue
+			}
 			block, ok, err := d.contentSide(item, itemPath, true, false)
 			if err != nil {
 				return group, err
