@@ -62,6 +62,35 @@ func (c *ToolChange) UnmarshalJSON(data []byte) error {
 	return c.validate()
 }
 
+// ValidateToolChangeAvailability checks positional boundaries and tool-change
+// shapes for directly constructed requests as well as decoded IR documents.
+func ValidateToolChangeAvailability(req *Request) error {
+	if err := ValidateToolChangePositions(req); err != nil {
+		return err
+	}
+	for i, group := range req.ToolChangeGroups {
+		for j, part := range group.Parts {
+			path := fmt.Sprintf("tool_change_groups[%d].parts[%d]", i, j)
+			switch part.Type {
+			case ToolChangePartTypeText:
+				if part.Change != nil {
+					return fmt.Errorf("ir: %s: text part cannot contain change", path)
+				}
+			case ToolChangePartTypeToolChange:
+				if part.Change == nil || part.Text != "" {
+					return fmt.Errorf("ir: %s: invalid tool change part", path)
+				}
+				if err := part.Change.validate(); err != nil {
+					return fmt.Errorf("ir: %s: %w", path, err)
+				}
+			default:
+				return fmt.Errorf("ir: %s: unknown tool change part type %q", path, part.Type)
+			}
+		}
+	}
+	return nil
+}
+
 func (c ToolChange) validate() error {
 	if c.Op != ToolChangeOpAdd && c.Op != ToolChangeOpRemove {
 		return fmt.Errorf("ir: invalid tool change op %q", c.Op)
