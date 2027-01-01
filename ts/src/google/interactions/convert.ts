@@ -41,7 +41,10 @@ import {
   type Terminal,
 } from "../../ir/index.js";
 import { orderJsonLosses } from "../../json/loss-order.js";
-import { audioNativeOmissionLosses } from "../../ir/native.js";
+import {
+  audioNativeOmissionLosses,
+  RESUMPTION_LOSS_DETAIL,
+} from "../../ir/native.js";
 import { mapModel, type ModelMapper } from "../../modelmap.js";
 import {
   phaseOmissions,
@@ -664,6 +667,15 @@ function encodeResponseWithStatus(
     fail("interactions: tool_use response has no retained function call");
   if (response.stop_reason === "end_turn" && calls > 0)
     fail("interactions: end_turn response contains a function call");
+  if (response.resumption !== undefined)
+    losses.push(
+      loss(
+        "stop_details.resumption",
+        "resumption",
+        "unsupported-semantic",
+        RESUMPTION_LOSS_DETAIL,
+      ),
+    );
   const status =
     statusOverride === "" ? encodeStatus(response.stop_reason) : statusOverride;
   return {

@@ -19,10 +19,12 @@ import {
   type SignatureCollector,
   type SignatureOrigin,
   type StopReason,
+  type Resumption,
   type Terminal,
   type TextCitation,
   type Usage,
 } from "../../ir/index.js";
+import { RESUMPTION_UNKNOWN_TYPE_LOSS_DETAIL } from "../../ir/native.js";
 import {
   isJsonArray,
   isJsonNumber,
@@ -84,6 +86,7 @@ export class AnthropicStreamDecoder {
   #stopReason: StopReason = "other";
   #stopSequence: string | undefined;
   #usage: Usage = { input_tokens: 0n, output_tokens: 0n };
+  #resumption: Resumption | undefined;
 
   constructor(options: AnthropicStreamDecoderOptions = {}) {
     this.#modelMapper = options.modelMapper;
@@ -503,6 +506,66 @@ export class AnthropicStreamDecoder {
       event.delta.stop_sequence !== ""
         ? event.delta.stop_sequence
         : undefined;
+    const stopDetails = event.delta.stop_details;
+    if (stopDetails !== undefined && stopDetails !== null) {
+      if (typeof stopDetails !== "object" || Array.isArray(stopDetails)) {
+        throw new OxaError(
+          "invalid-input",
+          "anthropic: delta.stop_details must be an object",
+        );
+      }
+      if ("resumption" in stopDetails && stopDetails.resumption !== undefined) {
+        const raw = stopDetails.resumption;
+        if (raw === null || typeof raw !== "object" || Array.isArray(raw)) {
+          throw new OxaError(
+            "invalid-input",
+            "anthropic: delta.stop_details.resumption must be an object",
+          );
+        }
+        const r = raw as Record<string, JsonValue>;
+        if (typeof r.type !== "string" || r.type.length === 0) {
+          throw new OxaError(
+            "invalid-input",
+            "anthropic: delta.stop_details.resumption.type must be a non-empty string",
+          );
+        }
+        if (
+          "token" in r &&
+          r.token !== undefined &&
+          r.token !== null &&
+          typeof r.token !== "string"
+        ) {
+          throw new OxaError(
+            "invalid-input",
+            "anthropic: delta.stop_details.resumption.token must be a string or null",
+          );
+        }
+        if (
+          r.type !== "available" &&
+          r.type !== "unavailable" &&
+          r.type !== "available_on_other_model"
+        ) {
+          this.#losses.push({
+            path: "delta.stop_details.resumption.type",
+            field: "type",
+            reason: "unmapped-value",
+            detail: RESUMPTION_UNKNOWN_TYPE_LOSS_DETAIL,
+          });
+        }
+        this.#resumption = {
+          type: r.type,
+          ...(typeof r.token === "string" ? { token: r.token } : {}),
+        };
+      } else {
+        this.#losses.push({
+          path: "delta.stop_details",
+          field: "stop_details",
+          reason: "unmapped-field",
+          detail:
+            "stop_details is not mapped on the streaming path without a resumption object",
+        });
+      }
+    }
     this.#usage = this.#decodeUsage(event);
     this.#messageDeltaSeen = true;
     return [];
@@ -524,6 +587,9 @@ export class AnthropicStreamDecoder {
           ? { stop_sequence: this.#stopSequence }
           : {}),
         usage: this.#usage,
+        ...(this.#resumption === undefined
+          ? {}
+          : { resumption: this.#resumption }),
       },
       { type: "message_done" },
     ];
@@ -1251,6 +1317,28 @@ export class AnthropicStreamEncoder {
     )
       this.#lifecycle("stop_sequence must be nonempty when present");
     losses.push(...cacheWriteUsageOmissions(event.usage));
+    let wireResumption: { type: string; token?: string } | undefined;
+    if (event.resumption !== undefined) {
+      if (!event.resumption.type)
+        throw new OxaError(
+          "invalid-input",
+          "ir: resumption type cannot be empty",
+        );
+      if (
+        event.resumption.token !== undefined &&
+        typeof event.resumption.token !== "string"
+      )
+        throw new OxaError(
+          "invalid-input",
+          "ir: resumption token must be a string",
+        );
+      wireResumption = {
+        type: event.resumption.type,
+        ...(event.resumption.token === undefined
+          ? {}
+          : { token: event.resumption.token }),
+      };
+    }
     const inputTokens = encodeUsageInteger(
       event.usage.input_tokens,
       "usage.input_tokens",
@@ -1270,6 +1358,16 @@ export class AnthropicStreamEncoder {
             event.stop_sequence !== undefined
               ? { stop_sequence: event.stop_sequence }
               : {}),
+            ...(wireResumption === undefined
+              ? {}
+              : {
+                  stop_details: {
+                    type: stopReason,
+                    category: null,
+                    explanation: null,
+                    resumption: wireResumption,
+                  },
+                }),
           },
           usage: {
             input_tokens: inputTokens,

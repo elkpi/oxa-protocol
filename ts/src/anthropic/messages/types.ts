@@ -46,6 +46,7 @@ export interface AnthropicStreamDelta {
   readonly partial_json?: string;
   readonly stop_reason?: string;
   readonly stop_sequence?: string | null;
+  readonly stop_details?: JsonObject | null;
 }
 
 /** A typed Anthropic Messages streaming event envelope. */

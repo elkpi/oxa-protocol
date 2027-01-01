@@ -235,6 +235,7 @@ export {
   type ReasoningEffort,
   type Request,
   type Response,
+  type Resumption,
   type ResponseFormatJsonSchema,
   type ResponseFormat,
   type SignatureDelta,

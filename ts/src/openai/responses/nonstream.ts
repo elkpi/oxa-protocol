@@ -32,7 +32,10 @@ import {
   terminalNotEncodableLoss,
   validateTerminal,
 } from "../../ir/index.js";
-import { collectOmittedNativeRequestLosses } from "../../ir/native.js";
+import {
+  collectOmittedNativeRequestLosses,
+  RESUMPTION_LOSS_DETAIL,
+} from "../../ir/native.js";
 import type { ToolChangeGroup, ToolChangePart } from "../../ir/types.js";
 import { mapModel, type ModelMapper } from "../../modelmap.js";
 import {
@@ -2566,6 +2569,15 @@ function encodeResponseInternal(
     default:
       fail(`stop reason ${response.stop_reason} is unsupported`);
   }
+  if (response.resumption !== undefined)
+    losses.push(
+      loss(
+        "stop_details.resumption",
+        "resumption",
+        "unsupported-semantic",
+        RESUMPTION_LOSS_DETAIL,
+      ),
+    );
   return {
     value: {
       id: response.id,

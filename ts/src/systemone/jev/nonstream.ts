@@ -23,6 +23,7 @@ import {
   type TextBlock,
   hasRunningToolResults,
 } from "../../ir/index.js";
+import { RESUMPTION_LOSS_DETAIL } from "../../ir/native.js";
 
 /**
  * SystemOne Jev face (spec/17): the TypeSafe AI `/v1/systemone` structured
@@ -1112,6 +1113,13 @@ export function encodeResponse(
       detail: "N-JEV-16: Jev responses carry no stop reason",
     });
   losses.push(...usageLosses(response.usage));
+  if (response.resumption !== undefined)
+    losses.push({
+      path: "stop_details.resumption",
+      field: "resumption",
+      reason: "unsupported-semantic",
+      detail: RESUMPTION_LOSS_DETAIL,
+    });
 
   const answersWire = makeKeyed<JsonValue>();
   for (const id of Object.keys(out).sort()) answersWire[id] = out[id]!;

@@ -10,7 +10,9 @@ import {
 import { assertEventSequence } from "./checker.js";
 import {
   decodeInputTokensDetails,
+  decodeResumption,
   encodeInputTokensDetails,
+  encodeResumption,
   validateCitation,
   validateCitationValue,
 } from "./nonstream.js";
@@ -76,6 +78,9 @@ function encodeEvent(event: Event): JsonObject {
           ? {}
           : { stop_sequence: event.stop_sequence }),
         usage: encodeUsage(event.usage),
+        ...(event.resumption === undefined
+          ? {}
+          : { resumption: encodeResumption(event.resumption) }),
       };
     case "message_done":
       return { type: event.type };
@@ -119,6 +124,9 @@ function decodeEvent(value: JsonValue): Event {
               stop_sequence: string(event.stop_sequence, "event.stop_sequence"),
             }),
         usage: decodeUsage(event.usage),
+        ...(event.resumption === undefined
+          ? {}
+          : { resumption: decodeResumption(event.resumption) }),
       } satisfies MessageDelta;
     case "message_done":
       return { type };

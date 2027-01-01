@@ -1,5 +1,9 @@
 import { OxaError } from "../../error.js";
-import { audioNativeOmissionLosses } from "../../ir/native.js";
+import {
+  audioNativeOmissionLosses,
+  NATIVE_KIND_RESUMPTION,
+  RESUMPTION_LOSS_DETAIL,
+} from "../../ir/native.js";
 import {
   classifyToolCalls,
   planStrictRequest,
@@ -628,7 +632,16 @@ function encodeRequestWithPlan(
       reason: "unmapped-field",
       detail: "thinking budget has no field when a thinking level is set",
     });
-  for (const ann of req.native ?? []) {
+  for (const [index, ann] of (req.native ?? []).entries()) {
+    if (ann.source === "anthropic" && ann.kind === NATIVE_KIND_RESUMPTION) {
+      losses.push({
+        path: `native[${index}]`,
+        field: ann.omission?.field || "resumption",
+        reason: ann.omission?.reason || "unsupported-semantic",
+        detail: ann.omission?.detail || RESUMPTION_LOSS_DETAIL,
+      });
+      continue;
+    }
     if (ann.source !== "google") continue;
     if (
       [
@@ -796,6 +809,13 @@ export function encodeResponse(
   }
   const usage = encodeUsage(resp.usage);
   losses.push(...usage.losses);
+  if (resp.resumption !== undefined)
+    losses.push({
+      path: "stop_details.resumption",
+      field: "resumption",
+      reason: "unsupported-semantic",
+      detail: RESUMPTION_LOSS_DETAIL,
+    });
   return {
     value: {
       responseId: resp.id,

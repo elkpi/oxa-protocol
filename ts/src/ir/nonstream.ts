@@ -85,6 +85,7 @@ import {
   type Params,
   type Request,
   type Response,
+  type Resumption,
   type ResponseFormat,
   type Tool,
   type ToolChangeGroup,
@@ -1078,6 +1079,26 @@ function collectToolResults(
   }
 }
 
+export function encodeResumption(resumption: Resumption): JsonObject {
+  if (!resumption.type) fail("ir: resumption type cannot be empty");
+  return {
+    type: resumption.type,
+    ...(resumption.token === undefined ? {} : { token: resumption.token }),
+  };
+}
+
+export function decodeResumption(value: JsonValue | undefined): Resumption {
+  const obj = object(value, "resumption");
+  const type = nonEmptyString(obj.type, "resumption.type");
+  if (obj.token !== undefined && typeof obj.token !== "string") {
+    fail("resumption.token must be a string");
+  }
+  return {
+    type,
+    ...(obj.token === undefined ? {} : { token: obj.token as string }),
+  };
+}
+
 export function encodeResponse(response: Response): JsonObject {
   return {
     specVersion,
@@ -1089,6 +1110,9 @@ export function encodeResponse(response: Response): JsonObject {
       ? {}
       : { stop_sequence: response.stop_sequence }),
     usage: encodeUsage(response.usage),
+    ...(response.resumption === undefined
+      ? {}
+      : { resumption: encodeResumption(response.resumption) }),
   };
 }
 
@@ -1108,6 +1132,9 @@ export function decodeResponse(document: JsonValue): Response {
           stop_sequence: string(root.stop_sequence, "response.stop_sequence"),
         }),
     usage: decodeUsage(root.usage),
+    ...(root.resumption === undefined
+      ? {}
+      : { resumption: decodeResumption(root.resumption) }),
   };
 }
 

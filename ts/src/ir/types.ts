@@ -362,6 +362,8 @@ export interface MessageDelta {
   readonly stop_reason: StopReason;
   readonly stop_sequence?: string;
   readonly usage: Usage;
+  /** Optional opaque Anthropic resumption token (spec/12 N-AN-25, since 4.6.0). */
+  readonly resumption?: Resumption;
   /** Non-document companion carried only by an explicit streaming entry; the
    * IR codec never serializes it (spec/01 §5.1). */
   readonly terminal?: Terminal;
@@ -533,4 +535,12 @@ export interface Response {
   readonly stop_reason: StopReason;
   readonly stop_sequence?: string;
   readonly usage: Usage;
+  readonly resumption?: Resumption;
+}
+
+/** Opaque Anthropic Messages resumption token (spec/12 N-AN-25, since 4.6.0).
+ * Token presence is preserved: an empty-string token is present. */
+export interface Resumption {
+  readonly type: string;
+  readonly token?: string;
 }

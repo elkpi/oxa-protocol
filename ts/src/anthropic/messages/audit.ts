@@ -444,8 +444,10 @@ const RESPONSE: WireAuditSpec = {
         type: undefined,
         category: undefined,
         explanation: undefined,
+        resumption: { fields: { type: undefined, token: undefined } },
       },
     },
+    incomplete_content: undefined,
     usage: USAGE,
   },
 };
@@ -467,6 +469,7 @@ export const ANTHROPIC_REQUEST: WireAuditSpec = {
     output_config: OUTPUT_CONFIG,
     context_management: CONTEXT_MANAGEMENT,
     metadata: { fields: { user_id: undefined } },
+    resumption: { fields: { type: undefined, token: undefined } },
   },
 };
 
@@ -512,7 +515,18 @@ const STREAM_DELTA: WireAuditSpec = {
 };
 
 const MESSAGE_DELTA: WireAuditSpec = {
-  fields: { stop_reason: undefined, stop_sequence: undefined },
+  fields: {
+    stop_reason: undefined,
+    stop_sequence: undefined,
+    stop_details: {
+      fields: {
+        type: undefined,
+        category: undefined,
+        explanation: undefined,
+        resumption: { fields: { type: undefined, token: undefined } },
+      },
+    },
+  },
 };
 
 const STREAM_EVENT_MESSAGE_START: WireAuditSpec = {

@@ -16,6 +16,7 @@ import {
   type Terminal,
   type Usage,
 } from "../../ir/index.js";
+import { RESUMPTION_LOSS_DETAIL } from "../../ir/native.js";
 import {
   integer,
   isJsonArray,
@@ -891,6 +892,17 @@ export class InteractionsStreamEncoder {
         fail("interactions: message_delta with an open block");
       if (this.#finished) fail("interactions: duplicate message_delta");
       validateUsage(event.usage);
+      const resumptionLosses: Loss[] =
+        event.resumption === undefined
+          ? []
+          : [
+              {
+                path: "stop_details.resumption",
+                field: "resumption",
+                reason: "unsupported-semantic",
+                detail: RESUMPTION_LOSS_DETAIL,
+              },
+            ];
       if (this.#terminalFacts && event.terminal !== undefined) {
         validateTerminal(event.terminal, event.stop_reason);
         switch (event.terminal.category) {
@@ -903,7 +915,10 @@ export class InteractionsStreamEncoder {
               this.#finished = true;
               return {
                 value: [],
-                losses: [terminalNotEncodableLoss(event.terminal)],
+                losses: [
+                  terminalNotEncodableLoss(event.terminal),
+                  ...resumptionLosses,
+                ],
               };
             }
             break;
@@ -915,7 +930,7 @@ export class InteractionsStreamEncoder {
               value: [
                 this.#completedEvent(event.terminal.category, event.usage),
               ],
-              losses: usageLosses(event.usage),
+              losses: [...usageLosses(event.usage), ...resumptionLosses],
             };
           case "budget_exceeded":
             // The status enum deprecates BUDGET_EXCEEDED; current Google
@@ -923,13 +938,16 @@ export class InteractionsStreamEncoder {
             this.#finished = true;
             return {
               value: [this.#completedEvent("incomplete", event.usage)],
-              losses: usageLosses(event.usage),
+              losses: [...usageLosses(event.usage), ...resumptionLosses],
             };
           case "refusal":
             this.#finished = true;
             return {
               value: [],
-              losses: [terminalNotEncodableLoss(event.terminal)],
+              losses: [
+                terminalNotEncodableLoss(event.terminal),
+                ...resumptionLosses,
+              ],
             };
         }
       }
@@ -950,7 +968,7 @@ export class InteractionsStreamEncoder {
       this.#finished = true;
       return {
         value: [this.#completedEvent(status, event.usage)],
-        losses: usageLosses(event.usage),
+        losses: [...usageLosses(event.usage), ...resumptionLosses],
       };
     }
     if (event.type === "message_done") {

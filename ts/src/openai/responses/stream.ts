@@ -13,11 +13,13 @@ import {
   type Block,
   type Event,
   type MessagePhase,
+  type Resumption,
   type StopReason,
   type Terminal,
   type Usage,
   type WebCitation,
 } from "../../ir/index.js";
+import { RESUMPTION_LOSS_DETAIL } from "../../ir/native.js";
 import {
   isJsonNumber,
   jsonText,
@@ -2446,6 +2448,7 @@ export class ResponsesStreamEncoder {
           event.usage,
           this.#terminalFacts ? event.terminal : undefined,
           this.#citations ? event.citations : undefined,
+          event.resumption,
         );
       case "message_done":
         if (!this.#terminal)
@@ -3238,6 +3241,7 @@ export class ResponsesStreamEncoder {
     usage: Usage,
     terminal?: Terminal,
     citations?: readonly WebCitation[],
+    resumption?: Resumption,
   ): ConversionResult<readonly ResponsesStreamEvent[]> {
     try {
       // Build and fully validate the terminal event before mutating any
@@ -3284,6 +3288,14 @@ export class ResponsesStreamEncoder {
               "Responses streaming cannot attach citations after the text block closed",
           });
         }
+      }
+      if (resumption !== undefined) {
+        citationLosses.push({
+          path: "stop_details.resumption",
+          field: "resumption",
+          reason: "unsupported-semantic",
+          detail: RESUMPTION_LOSS_DETAIL,
+        });
       }
       if (terminalLoss !== undefined) {
         this.#terminal = true;
