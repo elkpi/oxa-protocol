@@ -2,9 +2,11 @@ import { OxaError } from "../../error.js";
 import type {
   Block,
   Message,
+  NativeAnnotation,
   Request,
   Response,
   Tool,
+  ToolChange,
   ToolChangeGroup,
   ToolChangePart,
   Usage,
@@ -35,6 +37,8 @@ import {
   SCHEMA_TARGET_JSON_SCHEMA,
   terminalNotEncodableLoss,
   validateTerminal,
+  validateToolChangeAvailability,
+  COMPACTION_ITEM_LOSS_DETAIL,
   type ConversionResultWithSignatureBindings,
   type ConversionResultWithTerminal,
   type SignatureBinding,
@@ -482,7 +486,26 @@ export function encodeRequest(
     fail(
       'interactions: async tool result "running" has no equivalent on the target face (spec/12 N-AN-24)',
     );
+  validateToolChangeAvailability(request);
   const losses: Loss[] = [];
+  if (Object.keys(request.metadata ?? {}).length > 0)
+    losses.push(
+      loss(
+        "metadata",
+        "metadata",
+        "unmapped-field",
+        "Interactions has no metadata field",
+      ),
+    );
+  for (const [i] of (request.compaction_items ?? []).entries())
+    losses.push(
+      loss(
+        `compaction_items[${i}]`,
+        "type",
+        "unsupported-semantic",
+        COMPACTION_ITEM_LOSS_DETAIL,
+      ),
+    );
   for (
     let messageIndex = 0;
     messageIndex < request.messages.length;
@@ -515,6 +538,7 @@ export function encodeRequest(
               "Interactions has no developer system tier",
             ),
           );
+        nativeAnnotationLosses(block.native, `system[${index}].native`, losses);
         return block.text;
       })
       .join("\n\n");
@@ -923,6 +947,25 @@ function systemInput(
   if (step.content !== undefined) {
     list(step.content, `${path}.content`).forEach((item, index) => {
       const itemPath = `${path}.content[${index}]`;
+      // A system_input is not user content, so an audio item always takes the
+      // N-IX-4 drop detail regardless of the input-audio option.
+      if (
+        item !== null &&
+        typeof item === "object" &&
+        !isJsonArray(item) &&
+        !isJsonNumber(item) &&
+        (item as JsonObject).type === "audio"
+      ) {
+        losses.push(
+          loss(
+            itemPath,
+            "type",
+            "unsupported-semantic",
+            "Interactions media has no supported IR representation",
+          ),
+        );
+        return;
+      }
       const block = contentBlock(
         item,
         itemPath,
@@ -1610,8 +1653,19 @@ function requestSteps(
             fail("interactions: function result content must be text");
           let resultText = "";
           let kept = 0;
+          nativeAnnotationLosses(
+            block.native,
+            `messages[${i}].content[${j}].native`,
+            losses,
+            true,
+          );
           block.content.forEach((part, k) => {
             if (part.type === "text") {
+              nativeAnnotationLosses(
+                part.native,
+                `messages[${i}].content[${j}].content[${k}].native`,
+                losses,
+              );
               if (part.citations?.length)
                 losses.push(
                   citationLossAt(`messages[${i}].content[${j}].content[${k}]`),
@@ -1656,6 +1710,11 @@ function requestSteps(
     } else
       message.content.forEach((block, j) => {
         if (block.type === "text") {
+          nativeAnnotationLosses(
+            block.native,
+            `messages[${i}].content[${j}].native`,
+            losses,
+          );
           if (block.signature)
             losses.push(
               loss(
@@ -1700,7 +1759,8 @@ function requestSteps(
             signature =
               resolved.signature === "" ? undefined : resolved.signature;
           }
-          if (!(rejected && !block.thinking))
+          if (!(rejected && !block.thinking)) {
+            nativeAnnotationLosses(block.native, `${path}.native`, losses);
             stepsOut.push(
               encodeThought(
                 signature === undefined
@@ -1708,9 +1768,15 @@ function requestSteps(
                   : { type: "thinking", thinking: block.thinking, signature },
               ),
             );
+          }
         } else if (block.type === "tool_use") {
           if (!block.id || !block.name)
             fail("interactions: tool_use requires id and name");
+          nativeAnnotationLosses(
+            block.native,
+            `messages[${i}].content[${j}].native`,
+            losses,
+          );
           if (block.signature)
             losses.push(
               loss(
@@ -1735,6 +1801,15 @@ function requestSteps(
               INTERACTIONS_AUDIO_LOSS_DETAIL,
             ),
           );
+        } else if (block.type === "compaction") {
+          losses.push(
+            loss(
+              `messages[${i}].content[${j}]`,
+              "type",
+              "unsupported-semantic",
+              "Anthropic compaction block cannot be represented on the target face",
+            ),
+          );
         } else
           losses.push(
             loss(
@@ -1746,6 +1821,8 @@ function requestSteps(
           );
       });
   });
+  const pending = groupSteps.get(messages.length);
+  if (pending?.length) stepsOut.push(...pending);
   return stepsOut;
 }
 function toolChangeSteps(
@@ -1758,20 +1835,21 @@ function toolChangeSteps(
     const valid =
       group.content_index === -1 &&
       group.message_index > 0 &&
-      group.message_index < messages.length &&
-      messages[group.message_index]!.role === "user";
+      group.message_index <= messages.length &&
+      (group.message_index === messages.length ||
+        messages[group.message_index]!.role === "user");
+    if (!group.parts.length) {
+      losses.push(
+        loss(
+          `tool_change_groups[${i}]`,
+          "tools",
+          "unsupported-semantic",
+          "empty positional tool group cannot be represented on the target face",
+        ),
+      );
+      return;
+    }
     if (!valid) {
-      if (!group.parts.length) {
-        losses.push(
-          loss(
-            `tool_change_groups[${i}]`,
-            "tools",
-            "unsupported-semantic",
-            "empty positional tool group cannot be represented on the target face",
-          ),
-        );
-        return;
-      }
       group.parts.forEach((part, j) => {
         const textPart = part.type === "text";
         losses.push(
@@ -1787,23 +1865,13 @@ function toolChangeSteps(
       });
       return;
     }
-    if (!group.parts.length) {
-      losses.push(
-        loss(
-          `tool_change_groups[${i}]`,
-          "tools",
-          "unsupported-semantic",
-          "empty positional tool group cannot be represented on the target face",
-        ),
-      );
-      return;
-    }
     const content: JsonValue[] = [];
     const removedTools: JsonValue[] = [];
     const addedTools: JsonValue[] = [];
     for (const [j, part] of group.parts.entries()) {
       const partPath = `tool_change_groups[${i}].parts[${j}]`;
       if (part.type === "text") {
+        nativeAnnotationLosses(part.native, `${partPath}.native`, losses);
         content.push({ type: "text", text: part.text });
         continue;
       }
@@ -1831,6 +1899,7 @@ function toolChangeSteps(
                 "Interactions has no strict field",
               ),
             );
+          changeMemberLosses(change, partPath, losses);
           addedTools.push({
             type: "function",
             name: change.tool.name,
@@ -1855,6 +1924,7 @@ function toolChangeSteps(
         ) {
           if (!change.ref.name)
             fail(`interactions: ${partPath}.change.ref requires a name`);
+          changeMemberLosses(change, partPath, losses);
           removedTools.push({ type: "function", name: change.ref.name });
         } else
           losses.push(
@@ -1882,6 +1952,73 @@ function toolChangeSteps(
   });
   return byIndex;
 }
+
+/** Reports each annotation the Interactions face cannot carry (N-IX-23). */
+function nativeAnnotationLosses(
+  native: readonly NativeAnnotation[] | undefined,
+  basePath: string,
+  losses: Loss[],
+  skipProjectedFunctionResponse = false,
+): void {
+  (native ?? []).forEach((annotation, k) => {
+    if (
+      skipProjectedFunctionResponse &&
+      annotation.source === "google" &&
+      annotation.kind === "function_response"
+    )
+      return;
+    losses.push(
+      loss(
+        `${basePath}[${k}]`,
+        annotation.kind,
+        "unmapped-field",
+        "Interactions has no native annotation representation",
+      ),
+    );
+  });
+}
+
+/** Reports the native annotations and non-empty extension members a
+ * representable tool change carries (N-IX-23). An unrepresentable part is one
+ * unsupported-semantic unit and never reaches this helper. */
+function changeMemberLosses(
+  change: ToolChange,
+  partPath: string,
+  losses: Loss[],
+): void {
+  if (change.tool !== undefined)
+    nativeAnnotationLosses(
+      change.tool.native,
+      `${partPath}.change.tool.native`,
+      losses,
+    );
+  if (change.ref?.extra !== undefined && Object.keys(change.ref.extra).length)
+    losses.push(
+      loss(
+        `${partPath}.change.ref.extra`,
+        "extra",
+        "unmapped-field",
+        "source-native tool change extension cannot be represented on the target face",
+      ),
+    );
+  nativeAnnotationLosses(change.native, `${partPath}.change.native`, losses);
+  for (const [field, extra] of [
+    ["extra", change.extra],
+    ["tool_extra", change.tool_extra],
+    ["definition_extra", change.definition_extra],
+  ] as const) {
+    if (extra !== undefined && Object.keys(extra).length)
+      losses.push(
+        loss(
+          `${partPath}.change.${field}`,
+          field,
+          "unmapped-field",
+          "source-native tool change extension cannot be represented on the target face",
+        ),
+      );
+  }
+}
+
 function responseSteps(blocks: readonly Block[], losses: Loss[]): JsonValue[] {
   const stepsOut: JsonValue[] = [];
   let content: JsonValue[] = [];
@@ -1938,7 +2075,16 @@ function responseSteps(blocks: readonly Block[], losses: Loss[]): JsonValue[] {
         name: block.name,
         arguments: parsedObject(block.input),
       });
-    } else
+    } else if (block.type === "compaction_item")
+      losses.push(
+        loss(
+          `content[${index}]`,
+          "type",
+          "unsupported-semantic",
+          COMPACTION_ITEM_LOSS_DETAIL,
+        ),
+      );
+    else
       losses.push(
         loss(
           `content[${index}]`,
@@ -1958,6 +2104,7 @@ function encodeContent(
   inputAudio = false,
 ): JsonObject | undefined {
   if (block.type === "text") {
+    nativeAnnotationLosses(block.native, `${path}.native`, losses);
     if (block.signature)
       losses.push(
         loss(
@@ -1971,14 +2118,18 @@ function encodeContent(
     if (block.citations?.length) losses.push(citationLossAt(path));
     return { type: "text", text: block.text };
   }
-  if (block.type === "image" && block.data && block.media_type)
+  if (block.type === "image" && block.data && block.media_type) {
+    nativeAnnotationLosses(block.native, `${path}.native`, losses);
     return { type: "image", mime_type: block.media_type, data: block.data };
+  }
   if (
     block.type === "document" &&
     block.data &&
     block.media_type === "application/pdf"
-  )
+  ) {
+    nativeAnnotationLosses(block.native, `${path}.native`, losses);
     return { type: "document", mime_type: block.media_type, data: block.data };
+  }
   if (block.type === "audio") {
     if (
       inputAudio &&
@@ -2055,6 +2206,16 @@ function encodeTools(toolsIn: readonly Tool[], losses: Loss[]): JsonObject[] {
           "Interactions has no strict field",
         ),
       );
+    for (const [k, annotation] of (tool.native ?? []).entries())
+      if (annotation.source !== "google")
+        losses.push(
+          loss(
+            `tools[${index}].native[${k}]`,
+            annotation.kind,
+            "unmapped-field",
+            "Interactions has no native annotation representation",
+          ),
+        );
     return [
       {
         type: "function",
