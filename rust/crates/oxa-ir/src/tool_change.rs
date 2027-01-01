@@ -29,8 +29,9 @@ fn validate_change(change: &ToolChange, path: &str) -> Result<(), Error> {
     Ok(())
 }
 
-/// Validates compaction placement, positional tool-change bounds, and change
-/// shapes for directly constructed requests as well as decoded documents.
+/// Validates compaction item fields and placement, positional tool-change
+/// bounds, and change shapes for directly constructed requests as well as
+/// decoded documents.
 pub fn validate_tool_availability(request: &Request) -> Result<(), Error> {
     for (i, message) in request.messages.iter().enumerate() {
         for (j, block) in message.content.iter().enumerate() {
