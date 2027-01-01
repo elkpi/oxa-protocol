@@ -1010,6 +1010,9 @@ static Status validate_face_request(const ir::Request& req) {
 
 static StatusOr<Conversion<json::Value>> encode_request_with_gate(
     const ir::Request& req, const Options& opts, const ir::SignatureGate* prepared_gate) {
+    if (ir::has_running_tool_results(req)) {
+        return invalid_argument("chatcompletions: async tool result \"running\" has no equivalent on the target face (spec/12 N-AN-24)");
+    }
     OXA_RETURN_IF_ERROR(validate_face_request(req));
     OXA_ASSIGN_OR_RETURN(auto signature_gate,
                          ir::signature_gate_for(req, ir::SIGNATURE_ORIGIN_GENERATE_CONTENT,
@@ -1563,6 +1566,12 @@ static StatusOr<Conversion<json::Value>> encode_request_with_gate(
                             }
                         }
                         tm.set("content", std::move(parts));
+                    }
+                    if (ctr->status == ir::TOOL_RESULT_STATUS_FAILED) {
+                        losses.push_back(make_cc_loss(
+                            "messages[" + std::to_string(i) + "].content[" + std::to_string(result_indexes[ri]) + "].status",
+                            "status", ir::LOSS_UNMAPPED_FIELD,
+                            "Chat Completions tool messages have no status field"));
                     }
                     messages_arr.push_back(std::move(tm));
                     continue;

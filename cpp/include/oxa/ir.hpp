@@ -160,6 +160,9 @@ inline constexpr std::string_view APPLY_PATCH_CALL_STATUS_COMPLETED = "completed
 
 inline constexpr std::string_view APPLY_PATCH_RESULT_STATUS_COMPLETED = "completed";
 inline constexpr std::string_view APPLY_PATCH_RESULT_STATUS_FAILED = "failed";
+inline constexpr std::string_view TOOL_RESULT_STATUS_RUNNING = "running";
+inline constexpr std::string_view TOOL_RESULT_STATUS_COMPLETED = "completed";
+inline constexpr std::string_view TOOL_RESULT_STATUS_FAILED = "failed";
 
 inline constexpr std::string_view APPLY_PATCH_OP_CREATE_FILE = "create_file";
 inline constexpr std::string_view APPLY_PATCH_OP_DELETE_FILE = "delete_file";
@@ -363,6 +366,7 @@ struct ToolResultBlock {
     std::vector<struct BlockHolder> content;  // filled below via Block alias
     bool is_error = false;
     std::vector<NativeAnnotation> native;
+    std::string status;
 
     ToolResultBlock();
     ToolResultBlock(std::string tid, std::vector<struct BlockHolder> c, bool err = false, std::vector<NativeAnnotation> nat = {});
@@ -383,6 +387,7 @@ struct CustomToolResultBlock {
     std::string tool_use_id;
     std::variant<std::string, std::vector<struct BlockHolder>> output;
     std::vector<NativeAnnotation> native;
+    std::string status;
 
     CustomToolResultBlock();
     CustomToolResultBlock(std::string tid, std::variant<std::string, std::vector<struct BlockHolder>> out, std::vector<NativeAnnotation> nat = {});
@@ -828,6 +833,12 @@ std::vector<SignatureBinding> response_signature_bindings(const Response& respon
                                                           std::string_view origin);
 // Validates INV-3/4 tool pairing before checked replay (spec/01 §3.10).
 Status validate_tool_pairs(const Request& request);
+// INV-3a: whether any tool result carries status "running".
+bool has_running_tool_results(const Request& request);
+// INV-3a: pair-check only when at least one result carries a status.
+Status validate_async_tool_pairing(const Request& request);
+// Custom/apply-patch or any tool-result status triggers INV-3 pairing.
+Status validate_custom_conversation(const Request& request);
 
 // Explicit signature options shared by the faces. Setting bindings (even an
 // empty vector) selects checked request encoding and opts a stream decoder

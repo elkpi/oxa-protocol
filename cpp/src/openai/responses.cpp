@@ -2517,6 +2517,9 @@ struct ReasoningBuilder {
 
 StatusOr<Conversion<json::Value>> encode_request(const ir::Request& req,
                                                  const Options& opts) {
+    if (ir::has_running_tool_results(req)) {
+        return invalid_argument("responses: async tool result \"running\" has no equivalent on the target face (spec/12 N-AN-24)");
+    }
     OXA_RETURN_IF_ERROR(ir::validate_tool_availability(req));
     OXA_RETURN_IF_ERROR(ir::validate_tool_strict(req));
     for (std::size_t i = 0; i < req.messages.size(); ++i) {
@@ -2919,6 +2922,12 @@ StatusOr<Conversion<json::Value>> encode_request(const ir::Request& req,
                             parts.push_back(std::move(part));
                         }
                         item.set("output", std::move(parts));
+                    }
+                    if (custom->status == ir::TOOL_RESULT_STATUS_FAILED) {
+                        losses.push_back(make_resp_loss(
+                            "messages[" + std::to_string(i) + "].content[" + std::to_string(result_indexes[ri]) + "].status",
+                            "status", ir::LOSS_UNMAPPED_FIELD,
+                            "Responses custom_tool_call_output items have no status field"));
                     }
                 } else {
                     const auto* tr = std::get_if<ir::ToolResultBlock>(&result);

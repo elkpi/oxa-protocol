@@ -643,6 +643,9 @@ StatusOr<json::Value> encode_params(const ir::Request& req,
 StatusOr<Conversion<json::Value>> encode_request_with_plan(const ir::Request& req, const Options& opts,
                                                            const ir::StrictRequestPlan* schema_plan,
                                                            const ir::SignatureGate* prepared_gate) {
+    if (ir::has_running_tool_results(req)) {
+        return invalid_argument("gemini: async tool result \"running\" has no equivalent on the target face (spec/12 N-AN-24)");
+    }
     std::vector<ir::Loss> losses;
     OXA_ASSIGN_OR_RETURN(auto signature_gate,
                          ir::signature_gate_for(req, ir::SIGNATURE_ORIGIN_GENERATE_CONTENT,
