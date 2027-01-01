@@ -1108,6 +1108,40 @@ fn schema_sources_follow_tools_past_a_native_member() {
 }
 
 #[test]
+fn gemini_request_losses_use_fixed_details() {
+    let request: oxa_ir::Request = oxa_ir::from_json(
+        r#"{
+            "specVersion":"0.3.0","model":"m",
+            "system":[{"type":"text","text":"sys","native":[{"source":"anthropic","kind":"cache_control","value":"{\"type\":\"ephemeral\"}"}]}],
+            "messages":[{"role":"user","content":[{"type":"compaction","content":null},{"type":"text","text":"hi"}]}],
+            "compaction_items":[{"encrypted_content":"cipher","after_message":-1}]
+        }"#,
+    )
+    .unwrap();
+    let (_, losses) = oxa_gemini::encode_request(&request, &Config::default()).unwrap();
+    let detail = |path: &str| {
+        losses
+            .iter()
+            .find(|loss| loss.path == path)
+            .unwrap_or_else(|| panic!("missing loss at {path}: {losses:?}"))
+            .detail
+            .as_str()
+    };
+    assert_eq!(
+        detail("system[0].native.cache_control"),
+        "Gemini cache_control has no IR equivalent"
+    );
+    assert_eq!(
+        detail("messages[0].content[0]"),
+        "Anthropic compaction block cannot be represented on the target face"
+    );
+    assert_eq!(
+        detail("compaction_items[0]"),
+        oxa_ir::COMPACTION_ITEM_LOSS_DETAIL
+    );
+}
+
+#[test]
 fn positional_tool_changes_are_validated_and_compaction_uses_canonical_loss() {
     let base: oxa_ir::Request = serde_json::from_value(serde_json::json!({
         "model": "m",
