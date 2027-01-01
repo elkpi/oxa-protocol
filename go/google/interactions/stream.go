@@ -444,7 +444,8 @@ func streamUsage(raw json.RawMessage, losses *[]ir.Loss) (ir.Usage, error) {
 type StreamEncoder struct {
 	o                *options
 	id, model        string
-	next             int
+	next             int // next IR block index
+	wireNext         int // next emitted Interactions step index
 	open             string
 	blockKind        string
 	signature        string
@@ -583,13 +584,13 @@ func (e *StreamEncoder) Apply(event ir.Event) ([]json.RawMessage, []ir.Loss, err
 				e.citationLossed = true
 			}
 			if block.Text != "" {
-				initial = mustJSON(map[string]any{"event_type": "step.delta", "index": e.next, "delta": map[string]any{"type": "text", "text": block.Text}})
+				initial = mustJSON(map[string]any{"event_type": "step.delta", "index": e.wireNext, "delta": map[string]any{"type": "text", "text": block.Text}})
 			}
 		case ir.ThinkingBlock:
 			e.open, e.signature = "thought", block.Signature
 			losses = append(losses, ir.ThinkingKindOmissions(fmt.Sprintf("events[%d].block.kind", ordinal), block.Kind)...)
 			if block.Thinking != "" {
-				initial = mustJSON(map[string]any{"event_type": "step.delta", "index": e.next, "delta": map[string]any{"type": "thought_summary", "content": map[string]any{"type": "text", "text": block.Thinking}}})
+				initial = mustJSON(map[string]any{"event_type": "step.delta", "index": e.wireNext, "delta": map[string]any{"type": "thought_summary", "content": map[string]any{"type": "text", "text": block.Thinking}}})
 			}
 		case ir.ToolUseBlock:
 			if block.ID == "" || block.Name == "" {
@@ -606,8 +607,14 @@ func (e *StreamEncoder) Apply(event ir.Event) ([]json.RawMessage, []ir.Loss, err
 			e.toolInput, e.fragmentSeen = input, false
 			e.toolFragments.Reset()
 			e.open, e.signature = "function_call", block.Signature
-			raw := mustJSON(map[string]any{"event_type": "step.start", "index": e.next, "step": map[string]any{"type": "function_call", "id": block.ID, "name": block.Name, "arguments": map[string]any{}}})
+			raw := mustJSON(map[string]any{"event_type": "step.start", "index": e.wireNext, "step": map[string]any{"type": "function_call", "id": block.ID, "name": block.Name, "arguments": map[string]any{}}})
 			return []json.RawMessage{raw}, nil, nil
+		case ir.CompactionItemBlock:
+			if block.EncryptedContent == "" {
+				return nil, nil, fmt.Errorf("interactions: compaction item encrypted_content is required")
+			}
+			e.open = "drop"
+			return nil, []ir.Loss{{Path: fmt.Sprintf("events[%d].block", ordinal), Field: "type", Reason: ir.LossUnsupportedSemantic, Detail: ir.CompactionItemLossDetail}}, nil
 		case ir.CustomToolUseBlock:
 			input, present, err := jsonString(block.Input)
 			if err != nil || !present {
@@ -621,7 +628,7 @@ func (e *StreamEncoder) Apply(event ir.Event) ([]json.RawMessage, []ir.Loss, err
 			e.open = "drop"
 			return nil, []ir.Loss{{Path: "block", Field: "type", Reason: ir.LossUnsupportedSemantic, Detail: "Interactions has no representation for this block"}}, nil
 		}
-		start := mustJSON(map[string]any{"event_type": "step.start", "index": e.next, "step": map[string]any{"type": e.open}})
+		start := mustJSON(map[string]any{"event_type": "step.start", "index": e.wireNext, "step": map[string]any{"type": e.open}})
 		if initial != nil {
 			return []json.RawMessage{start, initial}, losses, nil
 		}
@@ -653,9 +660,9 @@ func (e *StreamEncoder) Apply(event ir.Event) ([]json.RawMessage, []ir.Loss, err
 		}
 		switch delta := event.Delta.(type) {
 		case ir.TextDelta:
-			return []json.RawMessage{mustJSON(map[string]any{"event_type": "step.delta", "index": e.next, "delta": map[string]any{"type": "text", "text": delta.Text}})}, nil, nil
+			return []json.RawMessage{mustJSON(map[string]any{"event_type": "step.delta", "index": e.wireNext, "delta": map[string]any{"type": "text", "text": delta.Text}})}, nil, nil
 		case ir.ThinkingDelta:
-			return []json.RawMessage{mustJSON(map[string]any{"event_type": "step.delta", "index": e.next, "delta": map[string]any{"type": "thought_summary", "content": map[string]any{"type": "text", "text": delta.Text}}})}, nil, nil
+			return []json.RawMessage{mustJSON(map[string]any{"event_type": "step.delta", "index": e.wireNext, "delta": map[string]any{"type": "thought_summary", "content": map[string]any{"type": "text", "text": delta.Text}}})}, nil, nil
 		case ir.SignatureDelta:
 			if delta.Signature == "" {
 				return nil, nil, fmt.Errorf("interactions: signature delta requires a non-empty signature")
@@ -665,7 +672,7 @@ func (e *StreamEncoder) Apply(event ir.Event) ([]json.RawMessage, []ir.Loss, err
 				e.signaturePending = delta.Signature
 				return nil, nil, nil
 			}
-			return []json.RawMessage{mustJSON(map[string]any{"event_type": "step.delta", "index": e.next, "delta": map[string]any{"type": "thought_signature", "signature": delta.Signature}})}, nil, nil
+			return []json.RawMessage{mustJSON(map[string]any{"event_type": "step.delta", "index": e.wireNext, "delta": map[string]any{"type": "thought_signature", "signature": delta.Signature}})}, nil, nil
 		case ir.InputJSONDelta:
 			var fragment string
 			trimmed := bytes.TrimSpace(delta.PartialJSON)
@@ -674,7 +681,7 @@ func (e *StreamEncoder) Apply(event ir.Event) ([]json.RawMessage, []ir.Loss, err
 			}
 			e.fragmentSeen = true
 			e.toolFragments.WriteString(fragment)
-			return []json.RawMessage{mustJSON(map[string]any{"event_type": "step.delta", "index": e.next, "delta": map[string]any{"type": "arguments_delta", "arguments": delta.PartialJSON}})}, nil, nil
+			return []json.RawMessage{mustJSON(map[string]any{"event_type": "step.delta", "index": e.wireNext, "delta": map[string]any{"type": "arguments_delta", "arguments": delta.PartialJSON}})}, nil, nil
 		case ir.CitationDelta:
 			if e.citationLossed {
 				return nil, nil, nil
@@ -705,17 +712,18 @@ func (e *StreamEncoder) Apply(event ir.Event) ([]json.RawMessage, []ir.Loss, err
 				return nil, nil, fmt.Errorf("interactions: tool input does not match delta fragments")
 			}
 			if !e.fragmentSeen {
-				events = append(events, mustJSON(map[string]any{"event_type": "step.delta", "index": e.next, "delta": map[string]any{"type": "arguments_delta", "arguments": e.toolInput}}))
+				events = append(events, mustJSON(map[string]any{"event_type": "step.delta", "index": e.wireNext, "delta": map[string]any{"type": "arguments_delta", "arguments": e.toolInput}}))
 			}
 		}
 		if e.signature != "" {
-			events = append(events, mustJSON(map[string]any{"event_type": "step.delta", "index": e.next, "delta": map[string]any{"type": "thought_signature", "signature": e.signature}}))
+			events = append(events, mustJSON(map[string]any{"event_type": "step.delta", "index": e.wireNext, "delta": map[string]any{"type": "thought_signature", "signature": e.signature}}))
 		}
 		if e.signaturePending != "" {
-			events = append(events, mustJSON(map[string]any{"event_type": "step.delta", "index": e.next, "delta": map[string]any{"type": "thought_signature", "signature": e.signaturePending}}))
+			events = append(events, mustJSON(map[string]any{"event_type": "step.delta", "index": e.wireNext, "delta": map[string]any{"type": "thought_signature", "signature": e.signaturePending}}))
 		}
-		events = append(events, mustJSON(map[string]any{"event_type": "step.stop", "index": e.next}))
+		events = append(events, mustJSON(map[string]any{"event_type": "step.stop", "index": e.wireNext}))
 		e.next++
+		e.wireNext++
 		e.open, e.blockKind, e.signature, e.signatureSet, e.signaturePending, e.citationLossed = "", "", "", false, "", false
 		return events, nil, nil
 	case ir.MessageDelta:

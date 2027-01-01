@@ -40,12 +40,21 @@ func EncodeRequestJSON(req *ir.Request, opts ...Option) (json.RawMessage, []ir.L
 	if ir.HasRunningToolResults(req) {
 		return nil, nil, fmt.Errorf("interactions: async tool result %q has no equivalent on the target face (spec/12 N-AN-24)", ir.ToolResultStatusRunning)
 	}
+	if err := ir.ValidateToolChangeAvailability(req); err != nil {
+		return nil, nil, err
+	}
 	o := newOptions(opts...)
 	gate, err := o.signatures.RequestGate(req, ir.SignatureOriginInteractions, "interactions")
 	if err != nil {
 		return nil, nil, err
 	}
 	enc := &encoder{inputAudio: o.inputAudio}
+	if len(req.Metadata) > 0 {
+		enc.loss("metadata", "metadata", ir.LossUnmappedField, "Interactions has no metadata field")
+	}
+	for i := range req.CompactionItems {
+		enc.loss(fmt.Sprintf("compaction_items[%d]", i), "type", ir.LossUnsupportedSemantic, ir.CompactionItemLossDetail)
+	}
 	out := map[string]any{"model": o.models.Map(req.Model)}
 	if len(req.System) > 0 {
 		parts := make([]string, len(req.System))
@@ -54,6 +63,7 @@ func EncodeRequestJSON(req *ir.Request, opts ...Option) (json.RawMessage, []ir.L
 				enc.loss(fmt.Sprintf("system[%d]", i), "role", ir.LossDegraded, "Interactions has no developer system tier")
 			}
 			parts[i] = block.Text
+			enc.nativeAnnotationLosses(block.Native, fmt.Sprintf("system[%d].native", i))
 		}
 		out["system_instruction"] = strings.Join(parts, "\n\n")
 	}
@@ -312,6 +322,7 @@ func (e *encoder) requestSteps(msgs []ir.Message, groups []ir.ToolChangeGroup, g
 			}
 			switch block := block.(type) {
 			case ir.TextBlock:
+				e.nativeAnnotationLosses(block.Native, path+".native")
 				if block.Signature != "" {
 					e.loss(path, "signature", ir.LossUnmappedField, "Interactions model_output steps have no signature field")
 				}
@@ -329,6 +340,7 @@ func (e *encoder) requestSteps(msgs []ir.Message, groups []ir.ToolChangeGroup, g
 					}
 				}
 				block.Signature = sig
+				e.nativeAnnotationLosses(block.Native, path+".native")
 				e.losses = append(e.losses, ir.ThinkingKindOmissions(path+".kind", block.Kind)...)
 				step, err := thoughtStep(block, path)
 				if err != nil {
@@ -343,6 +355,7 @@ func (e *encoder) requestSteps(msgs []ir.Message, groups []ir.ToolChangeGroup, g
 				if err != nil {
 					return nil, fmt.Errorf("interactions: %s: %w", path, err)
 				}
+				e.nativeAnnotationLosses(block.Native, path+".native")
 				if block.Signature != "" {
 					e.loss(path, "signature", ir.LossUnmappedField, "Interactions function_call steps have no signature field")
 				}
@@ -353,10 +366,15 @@ func (e *encoder) requestSteps(msgs []ir.Message, groups []ir.ToolChangeGroup, g
 				} else {
 					e.loss(path, "type", ir.LossUnsupportedSemantic, "Interactions has no representation for this block")
 				}
+			case ir.CompactionBlock:
+				e.loss(path, "type", ir.LossUnsupportedSemantic, "Anthropic compaction block cannot be represented on the target face")
 			default:
 				e.loss(path, "type", ir.LossUnsupportedSemantic, "Interactions has no representation for this block")
 			}
 		}
+	}
+	if pending := groupSteps[len(msgs)]; len(pending) > 0 {
+		steps = append(steps, pending...)
 	}
 	return steps, nil
 }
@@ -364,12 +382,13 @@ func (e *encoder) requestSteps(msgs []ir.Message, groups []ir.ToolChangeGroup, g
 func (e *encoder) toolChangeSteps(msgs []ir.Message, groups []ir.ToolChangeGroup) (map[int][]any, error) {
 	byIndex := make(map[int][]any)
 	for i, group := range groups {
-		valid := group.ContentIndex == -1 && group.MessageIndex > 0 && group.MessageIndex < len(msgs) && msgs[group.MessageIndex].Role == ir.RoleUser
+		valid := group.ContentIndex == -1 && group.MessageIndex > 0 && group.MessageIndex <= len(msgs) &&
+			(group.MessageIndex == len(msgs) || msgs[group.MessageIndex].Role == ir.RoleUser)
+		if len(group.Parts) == 0 {
+			e.loss(fmt.Sprintf("tool_change_groups[%d]", i), "tools", ir.LossUnsupportedSemantic, "empty positional tool group cannot be represented on the target face")
+			continue
+		}
 		if !valid {
-			if len(group.Parts) == 0 {
-				e.loss(fmt.Sprintf("tool_change_groups[%d]", i), "tools", ir.LossUnsupportedSemantic, "empty positional tool group cannot be represented on the target face")
-				continue
-			}
 			for j, part := range group.Parts {
 				field, detail := "op", "positional tool availability change cannot be represented on the target face"
 				if part.Type == ir.ToolChangePartTypeText {
@@ -379,15 +398,12 @@ func (e *encoder) toolChangeSteps(msgs []ir.Message, groups []ir.ToolChangeGroup
 			}
 			continue
 		}
-		if len(group.Parts) == 0 {
-			e.loss(fmt.Sprintf("tool_change_groups[%d]", i), "tools", ir.LossUnsupportedSemantic, "empty positional tool group cannot be represented on the target face")
-			continue
-		}
 		var content, removedTools, addedTools []any
 		for j, part := range group.Parts {
 			partPath := fmt.Sprintf("tool_change_groups[%d].parts[%d]", i, j)
 			switch part.Type {
 			case ir.ToolChangePartTypeText:
+				e.nativeAnnotationLosses(part.Native, partPath+".native")
 				content = append(content, map[string]any{"type": "text", "text": part.Text})
 			case ir.ToolChangePartTypeToolChange:
 				if part.Change == nil {
@@ -404,12 +420,13 @@ func (e *encoder) toolChangeSteps(msgs []ir.Message, groups []ir.ToolChangeGroup
 						if len(schema) == 0 || schema[0] != '{' || !json.Valid(schema) {
 							return nil, fmt.Errorf("interactions: %s.change.tool parameters must be an object", partPath)
 						}
+						if change.Tool.Strict != nil {
+							e.loss(partPath+".change.tool.strict", "strict", ir.LossUnmappedField, "Interactions has no strict field")
+						}
+						e.changeMemberLosses(change, partPath)
 						tool := map[string]any{"type": "function", "name": change.Tool.Name, "parameters": json.RawMessage(schema)}
 						if change.Tool.Description != "" {
 							tool["description"] = change.Tool.Description
-						}
-						if change.Tool.Strict != nil {
-							e.loss(partPath+".change.tool.strict", "strict", ir.LossUnmappedField, "Interactions has no strict field")
 						}
 						addedTools = append(addedTools, tool)
 					} else {
@@ -420,6 +437,7 @@ func (e *encoder) toolChangeSteps(msgs []ir.Message, groups []ir.ToolChangeGroup
 						if change.Ref.Name == "" {
 							return nil, fmt.Errorf("interactions: %s.change.ref requires a name", partPath)
 						}
+						e.changeMemberLosses(change, partPath)
 						removedTools = append(removedTools, map[string]any{"type": "function", "name": change.Ref.Name})
 					} else {
 						e.loss(partPath, "op", ir.LossUnsupportedSemantic, "positional tool availability change cannot be represented on the target face")
@@ -454,6 +472,38 @@ func (e *encoder) toolChangeSteps(msgs []ir.Message, groups []ir.ToolChangeGroup
 		byIndex[group.MessageIndex] = append(byIndex[group.MessageIndex], step)
 	}
 	return byIndex, nil
+}
+
+// nativeAnnotationLosses reports annotations on a retained positional host.
+func (e *encoder) nativeAnnotationLosses(native []ir.NativeAnnotation, basePath string) {
+	for k, ann := range native {
+		e.loss(fmt.Sprintf("%s[%d]", basePath, k), ann.Kind, ir.LossUnmappedField, "Interactions has no native annotation representation")
+	}
+}
+
+// changeMemberLosses reports the native annotations and non-empty extension
+// members a representable tool change carries (N-IX-23). An unrepresentable
+// part is one unsupported-semantic unit and never reaches this helper.
+func (e *encoder) changeMemberLosses(change *ir.ToolChange, partPath string) {
+	if change.Tool != nil {
+		e.nativeAnnotationLosses(change.Tool.Native, partPath+".change.tool.native")
+	}
+	if change.Ref != nil && len(change.Ref.Extra) > 0 {
+		e.loss(partPath+".change.ref.extra", "extra", ir.LossUnmappedField, "source-native tool change extension cannot be represented on the target face")
+	}
+	e.nativeAnnotationLosses(change.Native, partPath+".change.native")
+	for _, ext := range []struct {
+		field  string
+		fields map[string]json.RawMessage
+	}{
+		{"extra", change.Extra},
+		{"tool_extra", change.ToolExtra},
+		{"definition_extra", change.DefinitionExtra},
+	} {
+		if len(ext.fields) > 0 {
+			e.loss(partPath+".change."+ext.field, ext.field, ir.LossUnmappedField, "source-native tool change extension cannot be represented on the target face")
+		}
+	}
 }
 
 func (e *encoder) responseSteps(blocks []ir.Block) ([]any, error) {
@@ -503,6 +553,8 @@ func (e *encoder) responseSteps(blocks []ir.Block) ([]any, error) {
 				e.loss(path, "signature", ir.LossUnmappedField, "Interactions function_call steps have no signature field")
 			}
 			steps = append(steps, map[string]any{"type": "function_call", "id": block.ID, "name": block.Name, "arguments": json.RawMessage(args)})
+		case ir.CompactionItemBlock:
+			e.loss(path, "type", ir.LossUnsupportedSemantic, ir.CompactionItemLossDetail)
 		default:
 			e.loss(path, "type", ir.LossUnsupportedSemantic, "Interactions has no representation for this block")
 		}
@@ -514,6 +566,7 @@ func (e *encoder) responseSteps(blocks []ir.Block) ([]any, error) {
 func (e *encoder) item(block ir.Block, path string) (any, bool, error) {
 	switch block := block.(type) {
 	case ir.TextBlock:
+		e.nativeAnnotationLosses(block.Native, path+".native")
 		if block.Signature != "" {
 			e.loss(path, "signature", ir.LossUnmappedField, "Interactions text content has no signature field")
 		}
@@ -527,12 +580,14 @@ func (e *encoder) item(block ir.Block, path string) (any, bool, error) {
 			e.loss(path, "type", ir.LossUnsupportedSemantic, "Interactions image has no supported representation")
 			return nil, false, nil
 		}
+		e.nativeAnnotationLosses(block.Native, path+".native")
 		return map[string]any{"type": "image", "mime_type": block.MediaType, "data": block.Data}, true, nil
 	case ir.DocumentBlock:
 		if block.URL != "" || block.FileID != "" || block.MediaType != "application/pdf" || block.Data == "" {
 			e.loss(path, "type", ir.LossUnsupportedSemantic, "Interactions document has no supported representation")
 			return nil, false, nil
 		}
+		e.nativeAnnotationLosses(block.Native, path+".native")
 		return map[string]any{"type": "document", "mime_type": block.MediaType, "data": block.Data}, true, nil
 	case ir.AudioBlock:
 		if !e.inputAudio {
@@ -567,6 +622,11 @@ func (e *encoder) tools(tools []ir.Tool) ([]any, error) {
 		}
 		if tool.Strict != nil {
 			e.loss(fmt.Sprintf("tools[%d].strict", i), "strict", ir.LossUnmappedField, "Interactions has no strict field")
+		}
+		for k, ann := range tool.Native {
+			if ann.Source != ir.NativeSourceGoogle {
+				e.loss(fmt.Sprintf("tools[%d].native[%d]", i, k), ann.Kind, ir.LossUnmappedField, "Interactions has no native annotation representation")
+			}
 		}
 		schema := bytes.TrimSpace(tool.InputSchema)
 		if len(schema) == 0 || schema[0] != '{' || !json.Valid(schema) {
@@ -642,9 +702,16 @@ func functionResult(result ir.ToolResultBlock, path string, e *encoder) (map[str
 	}
 	var text strings.Builder
 	kept := 0
+	for k, ann := range result.Native {
+		if ann.Source == ir.NativeSourceGoogle && ann.Kind == ir.NativeKindFunctionResponse {
+			continue // This annotation is fully projected into the tool result.
+		}
+		e.loss(fmt.Sprintf("%s.native[%d]", path, k), ann.Kind, ir.LossUnmappedField, "Interactions has no native annotation representation")
+	}
 	for index, block := range result.Content {
 		switch value := block.(type) {
 		case ir.TextBlock:
+			e.nativeAnnotationLosses(value.Native, fmt.Sprintf("%s.content[%d].native", path, index))
 			if len(value.Citations) > 0 {
 				e.citationLoss(fmt.Sprintf("%s.content[%d]", path, index))
 			}
