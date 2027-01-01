@@ -504,6 +504,7 @@ function encodeRequestWithPlan(
         reason: "degraded",
         detail: "Gemini has no developer system tier",
       });
+    losses.push(...foreignNativeLosses(block.native, `system[${i}]`));
     return { text: block.text };
   });
   const p = req.params;

@@ -244,6 +244,8 @@ for (const [name, mode] of [
   ["gemini.nonstream.signature-origin-unverified-rejected-from-ir", "request"],
   ["gemini.nonstream.text-response-from-ir", "response"],
   ["gemini.nonstream.tool-response-from-ir", "response"],
+  ["gemini.nonstream.compaction-item-loss-response-from-ir", "response"],
+  ["gemini.nonstream.request-native-host-losses-from-ir", "request"],
   ["gemini.nonstream.multimodal-request-from-ir", "request"],
   ["gemini.nonstream.unsigned-tool-loop-request-from-ir", "request"],
   ["gemini.nonstream.refusal-response-from-ir", "response"],
