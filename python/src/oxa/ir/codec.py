@@ -1532,6 +1532,10 @@ def validate_tool_availability(req: Request) -> None:
     for i, item in enumerate(req.compaction_items):
         if not isinstance(item.encrypted_content, str) or not item.encrypted_content:
             raise CodecError(f"ir: compaction_items[{i}].encrypted_content is required")
+        if not isinstance(item.id, str):
+            raise CodecError(f"ir: compaction_items[{i}].id must be a string")
+        if not isinstance(item.created_by, str):
+            raise CodecError(f"ir: compaction_items[{i}].created_by must be a string")
         after = item.after_message
         if type(after) is not int or after < -1 or after >= len(req.messages):
             raise CodecError(f"ir: compaction_items[{i}].after_message is out of range")
