@@ -88,6 +88,12 @@ func (e *StreamEncoder) Apply(ev ir.Event) ([]*Response, []ir.Loss, error) {
 				thought := true
 				initialChunks = append(initialChunks, e.chunk(&Part{Text: stringPtr(b.Thinking), Thought: &thought})...)
 			}
+		case ir.CompactionItemBlock:
+			if b.EncryptedContent == "" {
+				return nil, nil, fmt.Errorf("gemini: compaction item encrypted_content is required")
+			}
+			e.activeKind = "drop"
+			return nil, []ir.Loss{loss(fmt.Sprintf("events[%d].block", ordinal), "type", ir.LossUnsupportedSemantic, ir.CompactionItemLossDetail)}, nil
 		case ir.ToolUseBlock:
 			if b.ID == "" || b.Name == "" {
 				return nil, nil, fmt.Errorf("gemini: functionCall requires non-empty id and name")
@@ -104,6 +110,9 @@ func (e *StreamEncoder) Apply(ev ir.Event) ([]*Response, []ir.Loss, error) {
 	case ir.ContentBlockDelta:
 		if e.activeKind == "" || v.Index != e.activeIndex {
 			return nil, nil, fmt.Errorf("gemini: delta does not match open block")
+		}
+		if e.activeKind == "drop" {
+			return nil, nil, fmt.Errorf("gemini: compaction item does not accept deltas")
 		}
 		if e.signatureDeltaSeen {
 			return nil, nil, fmt.Errorf("gemini: delta after signature_delta")
