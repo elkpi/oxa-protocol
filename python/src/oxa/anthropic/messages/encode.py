@@ -826,6 +826,8 @@ def encode_request_block(
                 "tool_use_id": block.tool_use_id,
                 "content": block.output,
             }
+            if block.status:
+                encoded["status"] = block.status
         else:
             wire_content: list[dict[str, Any]] = []
             for i, inner in enumerate(block.output or []):
@@ -859,6 +861,8 @@ def encode_request_block(
                 "tool_use_id": block.tool_use_id,
                 "content": wire_content,
             }
+            if block.status:
+                encoded["status"] = block.status
 
     elif isinstance(block, ToolUseBlock):
         if not block.id:
@@ -1241,7 +1245,9 @@ def encode_tool_result_block(
         "tool_use_id": block.tool_use_id,
         "content": wire_content,
     }
-    if block.is_error:
+    if block.status:
+        out["status"] = block.status
+    elif block.is_error:
         out["is_error"] = True
 
     cc = get_block_cache_control(block.native)

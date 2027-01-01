@@ -786,6 +786,10 @@ def _encode_request(
     signature_gate: SignatureGate | None = None,
 ) -> tuple[dict[str, Any], list[Any]]:
     """Converts an IR request to a Gemini generateContent body (IR → face)."""
+    from oxa.ir.tool_result_status import has_running_tool_results
+
+    if has_running_tool_results(req):
+        _fail('async tool result "running" has no equivalent on the target face (spec/12 N-AN-24)')
     try:
         validate_native_request(req)
     except Exception as exc:

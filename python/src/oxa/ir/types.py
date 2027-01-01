@@ -275,6 +275,7 @@ class ToolResultBlock:
     tool_use_id: str
     content: list[Block] = field(default_factory=list)
     is_error: bool = False
+    status: str = ""
     native: tuple[NativeAnnotation, ...] = ()
     type: str = field(default=BLOCK_TYPE_TOOL_RESULT, init=False)
 
@@ -302,6 +303,7 @@ class CustomToolResultBlock:
     """A custom tool result with string or text/image-list output."""
     tool_use_id: str
     output: str | list[TextBlock | ImageBlock | AudioBlock]
+    status: str = ""
     native: tuple[NativeAnnotation, ...] = ()
     type: str = field(default=BLOCK_TYPE_CUSTOM_TOOL_RESULT, init=False)
 

@@ -229,6 +229,12 @@ def _encode_request(
     gemini_compat_output: bool,
     signature_gate: SignatureGate | None = None,
 ) -> tuple[dict[str, Any] | None, list[Loss]]:
+    from oxa.ir.tool_result_status import has_running_tool_results
+
+    if has_running_tool_results(req):
+        raise ValueError(
+            'chatcompletions: async tool result "running" has no equivalent on the target face (spec/12 N-AN-24)'
+        )
     from oxa.ir.codec import validate_tool_availability
     validate_tool_availability(req)
     losses: list[Loss] = []

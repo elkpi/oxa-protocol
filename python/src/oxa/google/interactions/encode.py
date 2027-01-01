@@ -187,6 +187,12 @@ def _encode_request(
     signature_gate: SignatureGate | None = None,
     input_audio: bool = False,
 ) -> tuple[dict[str, Any] | None, list[Loss]]:
+    from oxa.ir.tool_result_status import has_running_tool_results
+
+    if has_running_tool_results(req):
+        raise InteractionsError(
+            'interactions: async tool result "running" has no equivalent on the target face (spec/12 N-AN-24)'
+        )
     losses: list[Loss] = []
     out: dict[str, Any] = {"model": table.map(req.model) if table is not None else req.model}
     if req.system:

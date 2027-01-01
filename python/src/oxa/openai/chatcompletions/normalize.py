@@ -1011,14 +1011,24 @@ def encode_tool_result(block: Block, path: str) -> tuple[dict[str, Any], list[Lo
 
 
 def encode_custom_tool_result(block: CustomToolResultBlock, path: str) -> tuple[dict[str, Any], list[Loss]]:
+    status_losses: list[Loss] = []
+    if block.status == "failed":
+        status_losses.append(
+            loss(
+                f"{path}.status",
+                "status",
+                LOSS_UNMAPPED_FIELD,
+                "Chat Completions tool messages have no status field",
+            )
+        )
     if isinstance(block.output, str):
         return {
             "role": ROLE_TOOL,
             "content": block.output,
             "tool_call_id": block.tool_use_id,
-        }, []
+        }, status_losses
     content_parts: list[dict[str, Any]] = []
-    losses: list[Loss] = []
+    losses: list[Loss] = list(status_losses)
     for index, inner in enumerate(block.output or []):
         if isinstance(inner, TextBlock):
             content_parts.append({"type": CONTENT_PART_TYPE_TEXT, "text": inner.text})
