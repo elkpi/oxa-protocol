@@ -44,12 +44,18 @@ func encodeRequest(req *ir.Request, o *options, plan *ir.StrictRequestPlan) (*Re
 	if ir.HasRunningToolResults(req) {
 		return nil, nil, fmt.Errorf("gemini: async tool result %q has no equivalent on the target face (spec/12 N-AN-24)", ir.ToolResultStatusRunning)
 	}
+	if err := ir.ValidateToolChangeAvailability(req); err != nil {
+		return nil, nil, err
+	}
 	if err := ir.ValidateNativeRequest(req); err != nil {
 		return nil, nil, err
 	}
 	out := &Request{}
 	var losses []ir.Loss
 
+	for i := range req.CompactionItems {
+		losses = append(losses, loss(fmt.Sprintf("compaction_items[%d]", i), "type", ir.LossUnsupportedSemantic, ir.CompactionItemLossDetail))
+	}
 	for i, group := range req.ToolChangeGroups {
 		if len(group.Parts) == 0 {
 			losses = append(losses, loss(fmt.Sprintf("tool_change_groups[%d]", i), "tools", ir.LossUnsupportedSemantic, "empty positional tool group cannot be represented on the target face"))
@@ -71,8 +77,10 @@ func encodeRequest(req *ir.Request, o *options, plan *ir.StrictRequestPlan) (*Re
 			losses = append(losses, loss(fmt.Sprintf("system[%d]", i), "role", ir.LossDegraded,
 				"Gemini has no developer system tier"))
 		}
-		for key := range nativeExtra(block.Native) {
-			losses = append(losses, unmappedField(fmt.Sprintf("system[%d].native.%s", i, key), key))
+		for _, ann := range block.Native {
+			if ann.Source != ir.NativeSourceGoogle {
+				losses = append(losses, unmappedField(fmt.Sprintf("system[%d].native.%s", i, ann.Kind), ann.Kind))
+			}
 		}
 	}
 
@@ -197,17 +205,14 @@ func appendContent(c *Content, parts ...Part) *Content {
 	return c
 }
 
-func nativeExtra(native []ir.NativeAnnotation) map[string]struct{} {
-	if len(native) == 0 {
-		return nil
-	}
-	out := map[string]struct{}{}
+func foreignNativeLosses(native []ir.NativeAnnotation, path string) []ir.Loss {
+	var losses []ir.Loss
 	for _, ann := range native {
-		if ann.Source != "google" {
-			out[ann.Source] = struct{}{}
+		if ann.Source != ir.NativeSourceGoogle {
+			losses = append(losses, unmappedField(path+".native."+ann.Kind, ann.Kind))
 		}
 	}
-	return out
+	return losses
 }
 
 type encodedCall struct {
@@ -317,12 +322,11 @@ func encodeBlock(o *options, block ir.Block, ref ir.SignatureRef, calls map[stri
 				ir.LossUnsupportedSemantic, "Gemini has no text citations field"))
 		}
 		losses = append(losses, ir.PhaseOmissions(path+".phase", b.Phase)...)
-		for _, ann := range b.Native {
-			losses = append(losses, unmappedField(path+".native."+ann.Kind, ann.Kind))
-		}
+		losses = append(losses, foreignNativeLosses(b.Native, path)...)
 		parts = append(parts, Part{Text: stringPtr(b.Text), ThoughtSignature: optString(signature)})
 	case ir.ThinkingBlock:
 		thought := true
+		losses = append(losses, foreignNativeLosses(b.Native, path)...)
 		losses = append(losses, ir.ThinkingKindOmissions(path+".kind", b.Kind)...)
 		parts = append(parts, Part{Text: stringPtr(b.Thinking), Thought: &thought,
 			ThoughtSignature: optString(signature)})
@@ -349,6 +353,9 @@ func encodeBlock(o *options, block ir.Block, ref ir.SignatureRef, calls map[stri
 		default:
 			return nil, nil, fmt.Errorf("gemini: %s image carries neither data nor url", path)
 		}
+		if len(parts) > 0 {
+			losses = append(losses, foreignNativeLosses(b.Native, path)...)
+		}
 	case ir.DocumentBlock:
 		if b.FileID != "" || (b.MediaType != "" && b.MediaType != "application/pdf") {
 			return nil, nil, fmt.Errorf("gemini: %s document must be an inline or URL PDF", path)
@@ -360,10 +367,12 @@ func encodeBlock(o *options, block ir.Block, ref ir.SignatureRef, calls map[stri
 		} else {
 			return nil, nil, fmt.Errorf("gemini: %s document carries neither data nor url", path)
 		}
+		losses = append(losses, foreignNativeLosses(b.Native, path)...)
 	case ir.ToolUseBlock:
 		if b.ID == "" || b.Name == "" {
 			return nil, nil, fmt.Errorf("gemini: %s functionCall requires non-empty id and name", path)
 		}
+		losses = append(losses, foreignNativeLosses(b.Native, path)...)
 		if !*sawCall && b.Signature == "" {
 			losses = append(losses, loss(path, "signature", ir.LossDegraded,
 				"function call history carries no thought signature"))
@@ -387,6 +396,7 @@ func encodeBlock(o *options, block ir.Block, ref ir.SignatureRef, calls map[stri
 		if err != nil {
 			return nil, nil, err
 		}
+		losses = append(losses, foreignNativeLosses(b.Native, path)...)
 		losses = append(losses, resultLosses...)
 		fr := &FunctionResponse{Name: call.name, Response: response, Parts: resultParts}
 		if call.native {
@@ -401,9 +411,14 @@ func encodeBlock(o *options, block ir.Block, ref ir.SignatureRef, calls map[stri
 	case ir.CustomToolUseBlock, ir.CustomToolResultBlock:
 		losses = append(losses, loss(path, "type", ir.LossUnsupportedSemantic,
 			"Gemini has no custom tool representation"))
+	case ir.CompactionBlock:
+		losses = append(losses, loss(path, "type", ir.LossUnsupportedSemantic,
+			"Anthropic compaction block cannot be represented on the target face"))
+	case ir.CompactionItemBlock:
+		losses = append(losses, loss(path, "type", ir.LossUnsupportedSemantic, ir.CompactionItemLossDetail))
 	case ir.RedactedThinkingBlock, ir.EncryptedContentBlock, ir.WebSearchCallBlock,
-		ir.ToolReferenceBlock, ir.CompactionItemBlock, ir.ServerToolUseBlock,
-		ir.WebSearchToolResultBlock, ir.CompactionBlock,
+		ir.ToolReferenceBlock, ir.ServerToolUseBlock,
+		ir.WebSearchToolResultBlock,
 		ir.ApplyPatchToolUseBlock, ir.ApplyPatchToolResultBlock:
 		losses = append(losses, loss(path, "type", ir.LossUnsupportedSemantic,
 			"Gemini has no equivalent for this block"))
@@ -462,7 +477,8 @@ func encodeFunctionResponse(b ir.ToolResultBlock, call encodedCall, path string)
 		if text, ok := b.Content[0].(ir.TextBlock); ok && text.Signature == "" {
 			if projected, isErr, err := decodeFunctionResponseText([]byte(raw)); err == nil &&
 				projected == text.Text && isErr == b.IsError {
-				losses := ir.PhaseOmissions(path+".content[0].phase", text.Phase)
+				losses := foreignNativeLosses(text.Native, path+".content[0]")
+				losses = append(losses, ir.PhaseOmissions(path+".content[0].phase", text.Phase)...)
 				return json.RawMessage(raw), nil, projected, losses, nil
 			}
 		}
@@ -477,6 +493,7 @@ func encodeFunctionResponse(b ir.ToolResultBlock, call encodedCall, path string)
 		case ir.TextBlock:
 			text.WriteString(v.Text)
 			parts = append(parts, Part{Text: stringPtr(v.Text)})
+			losses = append(losses, foreignNativeLosses(v.Native, innerPath)...)
 			losses = append(losses, ir.PhaseOmissions(innerPath+".phase", v.Phase)...)
 		case ir.AudioBlock:
 			allText = false
@@ -494,8 +511,10 @@ func encodeFunctionResponse(b ir.ToolResultBlock, call encodedCall, path string)
 			switch {
 			case v.Data != "":
 				parts = append(parts, Part{InlineData: &Blob{MimeType: v.MediaType, Data: v.Data}})
+				losses = append(losses, foreignNativeLosses(v.Native, innerPath)...)
 			case v.URL != "" && v.MediaType != "":
 				parts = append(parts, Part{FileData: &FileData{MimeType: v.MediaType, FileURI: v.URL}})
+				losses = append(losses, foreignNativeLosses(v.Native, innerPath)...)
 			case v.URL != "":
 				losses = append(losses, loss(innerPath, "media_type", ir.LossUnsupportedSemantic,
 					"Gemini image URLs require a media type"))
@@ -514,6 +533,7 @@ func encodeFunctionResponse(b ir.ToolResultBlock, call encodedCall, path string)
 			default:
 				return nil, nil, "", nil, fmt.Errorf("gemini: %s document carries neither data nor url", innerPath)
 			}
+			losses = append(losses, foreignNativeLosses(v.Native, innerPath)...)
 		default:
 			return nil, nil, "", nil, fmt.Errorf("gemini: %s non-text tool result content is not implemented", innerPath)
 		}
