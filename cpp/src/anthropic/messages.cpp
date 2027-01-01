@@ -747,9 +747,28 @@ StatusOr<std::pair<std::vector<ir::Block>, std::vector<ir::Loss>>> decode_conten
             if (const auto* tcid = item.find("tool_use_id"); tcid && tcid->is_string()) {
                 tcid_str = tcid->as_string();
             }
+            std::string tr_status;
+            if (const auto* sv = item.find("status"); sv != nullptr && !sv->is_null()) {
+                if (!sv->is_string()) {
+                    return invalid_argument("anthropic: " + block_path() + ".status must be a string");
+                }
+                if (item.find("is_error") != nullptr) {
+                    return invalid_argument("anthropic: " + block_path() + ".status cannot be combined with is_error");
+                }
+                const std::string& s = sv->as_string();
+                if (s == ir::TOOL_RESULT_STATUS_RUNNING || s == ir::TOOL_RESULT_STATUS_COMPLETED ||
+                    s == ir::TOOL_RESULT_STATUS_FAILED) {
+                    tr_status = s;
+                } else {
+                    losses.push_back(make_ant_loss(
+                        block_path() + ".status", "status", ir::LOSS_UNMAPPED_VALUE,
+                        "unknown async status treated as a final result (N-AN-24)"));
+                }
+            }
             if (custom_call_ids && custom_call_ids->count(tcid_str)) {
                 ir::CustomToolResultBlock ctr;
                 ctr.tool_use_id = std::move(tcid_str);
+                ctr.status = tr_status;
                 const auto* c_val = item.find("content");
                 if (c_val && c_val->is_string()) {
                     ctr.output = c_val->as_string();
@@ -765,9 +784,14 @@ StatusOr<std::pair<std::vector<ir::Block>, std::vector<ir::Loss>>> decode_conten
             } else {
                 ir::ToolResultBlock tr;
                 tr.tool_use_id = std::move(tcid_str);
-                if (const auto* ie = item.find("is_error"); ie && ie->is_bool()) {
+                if (tr_status == ir::TOOL_RESULT_STATUS_FAILED) {
+                    tr.is_error = true;
+                } else if (!tr_status.empty()) {
+                    tr.is_error = false;
+                } else if (const auto* ie = item.find("is_error"); ie && ie->is_bool()) {
                     tr.is_error = ie->as_bool();
                 }
+                tr.status = tr_status;
                 const auto* c_val = item.find("content");
                 if (c_val) {
                     OXA_ASSIGN_OR_RETURN(auto inner_res, decode_content_blocks(c_val, block_path() + ".content", keep_raw_input, custom_tools, custom_call_ids, declared_tools, is_request, true));
@@ -1482,6 +1506,9 @@ static StatusOr<Conversion<ir::Request>> decode_request_unchecked(const json::Va
     }
     req.params = std::move(params);
     OXA_RETURN_IF_ERROR(decode_request_native(wire, req, losses));
+    if (auto st = ir::validate_async_tool_pairing(req); !st.ok()) {
+        return invalid_argument("anthropic: " + std::string(st.message()));
+    }
 
     return Conversion<ir::Request>{std::move(req), std::move(losses)};
 }
@@ -2045,6 +2072,9 @@ static StatusOr<Conversion<json::Value>> encode_request_with_gate(
                         }
                         bw.set("content", std::move(c_arr));
                     }
+                    if (!ctr->status.empty()) {
+                        bw.set("status", json::Value::string(ctr->status));
+                    }
                     if (auto cc = get_block_cache_control(ctr->native)) {
                         bw.set("cache_control", std::move(*cc));
                     }
@@ -2056,7 +2086,11 @@ static StatusOr<Conversion<json::Value>> encode_request_with_gate(
                     json::Value bw = json::Value::object();
                     bw.set("type", json::Value::string("tool_result"));
                     bw.set("tool_use_id", json::Value::string(tr->tool_use_id));
-                    if (tr->is_error) bw.set("is_error", json::Value::boolean(true));
+                    if (!tr->status.empty()) {
+                        bw.set("status", json::Value::string(tr->status));
+                    } else if (tr->is_error) {
+                        bw.set("is_error", json::Value::boolean(true));
+                    }
                     json::Value inner_arr = json::Value::array();
                     for (std::size_t ci = 0; ci < tr->content.size(); ++ci) {
                         const auto& inner = tr->content[ci];

@@ -1,8 +1,11 @@
 #include <stdexcept>
 
 #include "oxa/anthropic/messages.hpp"
+#include "oxa/google/gemini.hpp"
+#include "oxa/google/interactions.hpp"
 #include "oxa/openai/chatcompletions.hpp"
 #include "oxa/openai/responses.hpp"
+#include "oxa/systemone/jev.hpp"
 #include "oxa/vectest.hpp"
 #include "test_util.hpp"
 
@@ -189,7 +192,7 @@ int main() {
         }
     }
     CHECK(rep_res->failures.empty());
-    CHECK(rep_res->executed == 164);
+    CHECK(rep_res->executed == 179);
 
     // Test non-positive budget rejection in enabled thinking
     {
@@ -525,6 +528,85 @@ int main() {
         CHECK(encoded->losses[0].path == "params.response_format");
         CHECK(encoded->losses[0].field == "response_format");
         CHECK(encoded->losses[0].reason == oxa::ir::LOSS_UNMAPPED_FIELD);
+    }
+    // N-AN-24 async tool result unit checks
+    {
+        using oxa::json::parse;
+        const auto wrap = [](const std::string& extra) {
+            return parse(R"({"model":"claude-sonnet-4-5","max_tokens":1024,"messages":[{"role":"user","content":"hi"},{"role":"assistant","content":[{"type":"tool_use","id":"t1","name":"f","input":{}}]},{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":"ok",)" +
+                          extra + R"(}]}]})");
+        };
+        for (const char* is_err : {"false", "true", "null"}) {
+            auto w = wrap(std::string(R"("status":"completed","is_error":)") + is_err);
+            CHECK(w.ok());
+            auto d = oxa::anthropic::messages::decode_request(*w);
+            CHECK(!d.ok());
+            CHECK(d.status().to_string().find("cannot be combined with is_error") != std::string::npos);
+        }
+        {
+            // Orphan / never-open result fails INV-3a
+            auto bad_orphan = parse(R"({"model":"claude-sonnet-4-5","max_tokens":1024,"messages":[{"role":"user","content":[{"type":"tool_result","tool_use_id":"nope","content":"ok","status":"completed"}]}]})");
+            CHECK(bad_orphan.ok());
+            CHECK(!oxa::anthropic::messages::decode_request(*bad_orphan).ok());
+
+            auto closed_twice = parse(R"({"model":"claude-sonnet-4-5","max_tokens":1024,"messages":[{"role":"user","content":"hi"},{"role":"assistant","content":[{"type":"tool_use","id":"t1","name":"f","input":{}}]},{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":"a","status":"running"}]},{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":"b","status":"completed"}]},{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":"c","status":"completed"}]}]})");
+            CHECK(closed_twice.ok());
+            auto d = oxa::anthropic::messages::decode_request(*closed_twice);
+            CHECK(!d.ok());
+            CHECK(d.status().to_string().find("INV-3") != std::string::npos);
+
+            // Failed derives is_error, and re-encodes with status only.
+            auto failed_w = wrap(R"("status":"failed")");
+            CHECK(failed_w.ok());
+            auto fd = oxa::anthropic::messages::decode_request(*failed_w);
+            CHECK(fd.ok());
+            CHECK(fd->losses.empty());
+            const auto* tr = std::get_if<oxa::ir::ToolResultBlock>(&fd->value.messages[2].content[0]);
+            CHECK(tr != nullptr && tr->is_error && tr->status == "failed");
+            auto fe = oxa::anthropic::messages::encode_request(fd->value);
+            CHECK(fe.ok());
+            const auto& out_b = fe->value.find("messages")->as_array()[2].find("content")->as_array()[0];
+            CHECK(out_b.find("is_error") == nullptr);
+            CHECK(out_b.find("status") != nullptr && out_b.find("status")->as_string() == "failed");
+
+            // Running refused on all five non-Anthropic encoders.
+            // Use a valid pair so only the running refusal triggers.
+            auto run_pair = parse(R"({"model":"claude-sonnet-4-5","max_tokens":1024,"messages":[{"role":"user","content":"hi"},{"role":"assistant","content":[{"type":"tool_use","id":"t1","name":"f","input":{}}]},{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":"ok","status":"running"}]}]})");
+            CHECK(run_pair.ok());
+            auto rd = oxa::anthropic::messages::decode_request(*run_pair);
+            CHECK(rd.ok());
+            CHECK(!oxa::openai::chatcompletions::encode_request(rd->value).ok());
+            CHECK(oxa::openai::chatcompletions::encode_request(rd->value).status().to_string().find("chatcompletions: async tool result") != std::string::npos);
+            CHECK(!oxa::openai::chatcompletions::encode_request(rd->value).ok());
+            CHECK(!oxa::openai::responses::encode_request(rd->value).ok());
+            CHECK(!oxa::google::gemini::encode_request(rd->value).ok());
+            CHECK(!oxa::google::interactions::encode_request(rd->value).ok());
+            CHECK(!oxa::systemone::jev::encode_request(rd->value).ok());
+            CHECK(oxa::systemone::jev::encode_request(rd->value).status().to_string().find("jev: async tool result") != std::string::npos);
+        }
+        {
+            auto null_w = wrap(R"("status":null)");
+            CHECK(null_w.ok());
+            auto d = oxa::anthropic::messages::decode_request(*null_w);
+            CHECK(d.ok() && d->losses.empty());
+            auto unknown_w = wrap(R"("status":"weird")");
+            CHECK(unknown_w.ok());
+            auto ud = oxa::anthropic::messages::decode_request(*unknown_w);
+            CHECK(ud.ok());
+            CHECK(ud->losses.size() == 1 && ud->losses[0].reason == oxa::ir::LOSS_UNMAPPED_VALUE);
+            CHECK(std::get_if<oxa::ir::ToolResultBlock>(&ud->value.messages[2].content[0])->status.empty());
+
+            // Wrap a proper pair for completed so INV-3a passes.
+            auto comp_pair = parse(R"({"model":"claude-sonnet-4-5","max_tokens":1024,"messages":[{"role":"user","content":"hi"},{"role":"assistant","content":[{"type":"tool_use","id":"t1","name":"f","input":{}}]},{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":"ok","status":"completed"}]}]})");
+            CHECK(comp_pair.ok());
+            auto cd = oxa::anthropic::messages::decode_request(*comp_pair);
+            CHECK(cd.ok() && cd->losses.empty());
+
+            // IR JSON consistency validation
+            auto bad_ir = parse(R"({"specVersion":"0.3.0","model":"m","messages":[{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":[],"status":"failed"}]}]})");
+            CHECK(bad_ir.ok());
+            CHECK(!oxa::ir::load_request(*bad_ir).ok());
+        }
     }
     std::printf("test_anthropic: all %zu vectors passed\n", rep_res->executed);
     return 0;

@@ -389,6 +389,7 @@ json::Value dump_block_impl(const Block& b, F&& recurse) {
         else { json::Value output = json::Value::array();
             for (const auto& inner : std::get<std::vector<BlockHolder>>(cr->output)) output.push_back(recurse(inner.block));
             out.set("output", std::move(output)); }
+        if (!cr->status.empty()) out.set("status", json::Value::string(cr->status));
         return out;
     }
     if (const auto* st = std::get_if<ServerToolUseBlock>(&b)) {
@@ -466,6 +467,7 @@ json::Value dump_block_impl(const Block& b, F&& recurse) {
         for (const auto& inner : tr->content) content.push_back(recurse(inner.block));
         out.set("content", std::move(content));
         if (tr->is_error) out.set("is_error", json::Value::boolean(true));
+        if (!tr->status.empty()) out.set("status", json::Value::string(tr->status));
         return out;
     }
     if (const auto* tr_ref = std::get_if<ToolReferenceBlock>(&b)) {
@@ -833,6 +835,14 @@ StatusOr<Block> load_block_impl(const json::Value& v, Recurse&& recurse, std::ve
             }
             cr.output = std::move(parts);
         } else return invalid_argument("custom_tool_result output must be a string or array");
+        if (const json::Value* st = v.find("status"); st != nullptr && !st->is_null()) {
+            if (!st->is_string()) return invalid_argument("custom_tool_result status must be a string");
+            cr.status = st->as_string();
+            if (!cr.status.empty() && cr.status != TOOL_RESULT_STATUS_RUNNING &&
+                cr.status != TOOL_RESULT_STATUS_COMPLETED && cr.status != TOOL_RESULT_STATUS_FAILED) {
+                return invalid_argument("ir: invalid custom_tool_result status \"" + cr.status + "\"");
+            }
+        }
         return Block(std::move(cr));
     }
     if (kind == "web_search_call") {
@@ -904,6 +914,17 @@ StatusOr<Block> load_block_impl(const json::Value& v, Recurse&& recurse, std::ve
         if (is_err != nullptr) {
             if (!is_err->is_bool()) return invalid_argument("tool_result is_error must be a boolean");
             tr.is_error = is_err->as_bool();
+        }
+        if (const json::Value* st = v.find("status"); st != nullptr && !st->is_null()) {
+            if (!st->is_string()) return invalid_argument("tool_result status must be a string");
+            tr.status = st->as_string();
+            if (tr.status == TOOL_RESULT_STATUS_FAILED) {
+                if (!tr.is_error) return invalid_argument("ir: tool_result status \"failed\" implies is_error");
+            } else if (tr.status == TOOL_RESULT_STATUS_RUNNING || tr.status == TOOL_RESULT_STATUS_COMPLETED) {
+                if (tr.is_error) return invalid_argument("ir: tool_result status \"" + tr.status + "\" conflicts with is_error");
+            } else if (!tr.status.empty()) {
+                return invalid_argument("ir: invalid tool_result status \"" + tr.status + "\"");
+            }
         }
         return Block(std::move(tr));
     }
@@ -1703,6 +1724,7 @@ StatusOr<Request> load_request(const json::Value& v) {
         }
         if (!out.empty()) r.metadata = std::move(out);
     }
+    OXA_RETURN_IF_ERROR(validate_custom_conversation(r));
     return r;
 }
 

@@ -1123,6 +1123,9 @@ StatusOr<Conversion<ir::Request>> decode_request(std::string_view wire_json,
 }
 
 StatusOr<Conversion<json::Value>> encode_request(const ir::Request& req, const Options& opts) {
+    if (ir::has_running_tool_results(req)) {
+        return invalid_argument("jev: async tool result \"running\" has no equivalent on the target face (spec/12 N-AN-24)");
+    }
     const ir::ResponseFormat* format = nullptr;
     if (req.params.has_value() && req.params->response_format.has_value()) {
         format = &*req.params->response_format;

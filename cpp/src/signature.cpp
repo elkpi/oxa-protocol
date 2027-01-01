@@ -5,6 +5,8 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <map>
+#include <set>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -49,6 +51,7 @@ std::optional<SignatureBinding> signature_record(std::string_view origin, Signat
 struct PairKind {
     std::string kind;
     std::string id;
+    bool running = false;
     bool operator==(const PairKind& other) const {
         return kind == other.kind && id == other.id;
     }
@@ -135,6 +138,7 @@ std::vector<SignatureBinding> response_signature_bindings(const Response& respon
 
 Status validate_tool_pairs(const Request& request) {
     std::vector<PairKind> pending;
+    std::map<std::string, std::string> open;
     for (std::size_t index = 0; index < request.messages.size(); ++index) {
         const auto& message = request.messages[index];
         std::vector<PairKind> calls;
@@ -147,23 +151,13 @@ Status validate_tool_pairs(const Request& request) {
             } else if (const auto* call = std::get_if<ApplyPatchToolUseBlock>(&block)) {
                 calls.push_back(PairKind{"apply_patch", call->id});
             } else if (const auto* result = std::get_if<ToolResultBlock>(&block)) {
-                results.push_back(PairKind{"function", result->tool_use_id});
+                results.push_back(PairKind{"function", result->tool_use_id,
+                                          result->status == TOOL_RESULT_STATUS_RUNNING});
             } else if (const auto* result = std::get_if<CustomToolResultBlock>(&block)) {
-                results.push_back(PairKind{"custom", result->tool_use_id});
+                results.push_back(PairKind{"custom", result->tool_use_id,
+                                          result->status == TOOL_RESULT_STATUS_RUNNING});
             } else if (const auto* result = std::get_if<ApplyPatchToolResultBlock>(&block)) {
                 results.push_back(PairKind{"apply_patch", result->tool_use_id});
-            }
-        }
-        if (!results.empty() || !pending.empty()) {
-            if (message.role != ROLE_USER || results.size() != pending.size()) {
-                return invalid_argument("ir: messages[" + std::to_string(index) +
-                                        "] tool results do not match preceding calls (INV-3)");
-            }
-            for (std::size_t i = 0; i < results.size(); ++i) {
-                if (!(results[i] == pending[i])) {
-                    return invalid_argument("ir: messages[" + std::to_string(index) +
-                                            "] tool result identity/type/order mismatch (INV-3)");
-                }
             }
         }
         if (!calls.empty() && message.role != ROLE_ASSISTANT) {
@@ -177,12 +171,110 @@ Status validate_tool_pairs(const Request& request) {
             }
             seen.push_back(call.id);
         }
+        if (!results.empty() || !pending.empty()) {
+            const std::string prefix = "ir: messages[" + std::to_string(index) + "] ";
+            if (message.role != ROLE_USER) {
+                return invalid_argument(prefix + "tool results do not match preceding calls (INV-3)");
+            }
+            std::vector<bool> answered(pending.size(), false);
+            std::size_t answer_order = 0;
+            std::set<std::string> seen_late;
+            for (const auto& r : results) {
+                std::size_t match = pending.size();
+                for (std::size_t pi = 0; pi < pending.size(); ++pi) {
+                    if (pending[pi].id == r.id) {
+                        match = pi;
+                        break;
+                    }
+                }
+                if (match < pending.size()) {
+                    if (answered[match]) {
+                        return invalid_argument(prefix + "duplicate tool result for call \"" + r.id + "\" (INV-3)");
+                    }
+                    if (pending[match].kind != r.kind || match < answer_order) {
+                        return invalid_argument(prefix + "tool result identity/type/order mismatch (INV-3)");
+                    }
+                    answered[match] = true;
+                    answer_order = match + 1;
+                    if (r.running) open[r.id] = r.kind;
+                    continue;
+                }
+                auto it = open.find(r.id);
+                if (it == open.end() || seen_late.count(r.id) != 0) {
+                    return invalid_argument(prefix + "orphan tool result for call \"" + r.id + "\" (INV-3)");
+                }
+                if (it->second != r.kind) {
+                    return invalid_argument(prefix + "tool result identity/type/order mismatch (INV-3)");
+                }
+                seen_late.insert(r.id);
+                if (!r.running) open.erase(it);
+            }
+            for (bool a : answered) {
+                if (!a) {
+                    return invalid_argument(prefix + "tool results do not match preceding calls (INV-3)");
+                }
+            }
+        }
         pending = std::move(calls);
     }
     if (!pending.empty()) {
         return invalid_argument("ir: tool calls require following results (INV-3)");
     }
     return ok_status();
+}
+
+bool has_running_tool_results(const Request& request) {
+    for (const auto& message : request.messages) {
+        for (const auto& block : message.content) {
+            if (const auto* tr = std::get_if<ToolResultBlock>(&block)) {
+                if (tr->status == TOOL_RESULT_STATUS_RUNNING) return true;
+            } else if (const auto* ctr = std::get_if<CustomToolResultBlock>(&block)) {
+                if (ctr->status == TOOL_RESULT_STATUS_RUNNING) return true;
+            }
+        }
+    }
+    return false;
+}
+
+Status validate_async_tool_pairing(const Request& request) {
+    for (const auto& message : request.messages) {
+        for (const auto& block : message.content) {
+            if (const auto* tr = std::get_if<ToolResultBlock>(&block)) {
+                if (!tr->status.empty()) return validate_tool_pairs(request);
+            } else if (const auto* ctr = std::get_if<CustomToolResultBlock>(&block)) {
+                if (!ctr->status.empty()) return validate_tool_pairs(request);
+            }
+        }
+    }
+    return ok_status();
+}
+
+Status validate_custom_conversation(const Request& request) {
+    bool has_custom = false;
+    bool has_status = false;
+    for (const auto& message : request.messages) {
+        for (const auto& block : message.content) {
+            if (std::holds_alternative<CustomToolUseBlock>(block) ||
+                std::holds_alternative<CustomToolResultBlock>(block) ||
+                std::holds_alternative<ApplyPatchToolUseBlock>(block) ||
+                std::holds_alternative<ApplyPatchToolResultBlock>(block)) {
+                has_custom = true;
+            } else if (const auto* tr = std::get_if<ToolResultBlock>(&block)) {
+                if (!tr->status.empty()) has_status = true;
+            }
+        }
+    }
+    if (!has_custom && !has_status) return ok_status();
+    bool valid_first = !request.messages.empty() && request.messages[0].role == ROLE_USER;
+    if (!request.messages.empty() && request.messages[0].role == ROLE_ASSISTANT) {
+        for (const auto& block : request.messages[0].content) {
+            if (std::holds_alternative<WebSearchCallBlock>(block)) valid_first = true;
+        }
+    }
+    if (!valid_first) {
+        return invalid_argument("ir: first message must be user or assistant web search history (INV-2)");
+    }
+    return validate_tool_pairs(request);
 }
 
 SignatureGate::Resolution SignatureGate::resolve(const SignatureRef& ref, const Block& block,

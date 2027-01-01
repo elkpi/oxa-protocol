@@ -664,6 +664,9 @@ StatusOr<ir::TerminalConversion<ir::Response>> decode_response_with_terminal(
 
 static StatusOr<Conversion<json::Value>> encode_request_with_gate(
     const ir::Request& request, const Options& opts, const ir::SignatureGate* prepared_gate) {
+    if (ir::has_running_tool_results(request)) {
+        return invalid_argument("interactions: async tool result \"running\" has no equivalent on the target face (spec/12 N-AN-24)");
+    }
     OXA_ASSIGN_OR_RETURN(auto signature_gate,
                          ir::signature_gate_for(request, ir::SIGNATURE_ORIGIN_INTERACTIONS,
                                                 "interactions", opts.signatures, prepared_gate));
