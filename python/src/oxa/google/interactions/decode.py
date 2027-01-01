@@ -30,6 +30,10 @@ from oxa.ir.types import (
     TextBlock,
     ThinkingBlock,
     Tool,
+    ToolChange,
+    ToolChangeGroup,
+    ToolChangePart,
+    ToolChangeRef,
     ToolChoice,
     ToolResultBlock,
     ToolUseBlock,
@@ -44,7 +48,7 @@ _SERVER = {
     "google_maps_call", "google_maps_result", "mcp_server_tool_call", "mcp_server_tool_result",
     "retrieval_call", "retrieval_result", "processing_call", "processing_result",
 }
-_STEPS = _SERVER | {"user_input", "model_output", "thought", "function_call", "function_result"}
+_STEPS = _SERVER | {"user_input", "model_output", "thought", "function_call", "function_result", "system_input"}
 _CONTENT = {"text", "image", "document", "audio", "video"}
 AUDIO_UNSUPPORTED_DETAIL = "audio input has no representation on the target face"
 
@@ -93,7 +97,7 @@ def decode_request(
         system.append(TextBlock(text=wire["system_instruction"]))
     if "input" not in wire:
         raise InteractionsError("interactions: input is required")
-    messages = _input(wire["input"], losses, document, input_audio)
+    messages, groups = _input(wire["input"], losses, document, input_audio)
     # INV-2: the projection must start with a user message. Interactions has no
     # web-search history exception, so an assistant-first projection is invalid.
     if not messages or messages[0].role != "user":
@@ -127,7 +131,7 @@ def decode_request(
     tools = _tools(wire["tools"], losses, document) if "tools" in wire else None
     if document is not None:
         _order_json_losses(document, losses)
-    return Request(model=model, messages=messages, system=system, tools=tools, tool_choice=choice, params=params, native=tuple(native)), losses
+    return Request(model=model, messages=messages, system=system, tools=tools, tool_choice=choice, params=params, native=tuple(native), tool_change_groups=groups), losses
 
 
 def decode_response(wire: dict[str, Any], raw_text: str = "", table: Table | None = None) -> tuple[Response, list[Loss]]:
@@ -224,25 +228,31 @@ def _integer(value: Any, path: str) -> int:
     return value
 
 
-def _input(value: Any, losses: list[Loss], document: RawDocument | None, input_audio: bool = False) -> list[Message]:
+def _input(value: Any, losses: list[Loss], document: RawDocument | None, input_audio: bool = False) -> tuple[list[Message], list[ToolChangeGroup]]:
     if isinstance(value, str):
-        return [Message("user", [TextBlock(text=value)])]
+        return [Message("user", [TextBlock(text=value)])], []
     if isinstance(value, dict):
         if _step_like(value):
+            if value.get("type") == "system_input":
+                raise InteractionsError("interactions: input cannot begin with a system_input step")
             messages: list[Message] = []
-            _request_step(value, "input", messages, losses, document, "", input_audio)
-            return messages or (_raise("interactions: input has no representable content"))
+            groups: list[ToolChangeGroup] = []
+            _request_step(value, "input", messages, groups, losses, document, "", input_audio)
+            return (messages or (_raise("interactions: input has no representable content"))), groups
         block = _content(value, "input", losses, False, input_audio, True)
         if block is None:
             raise InteractionsError("interactions: input has no representable content")
-        return [Message("user", [block])]
+        return [Message("user", [block])], []
     if isinstance(value, list) and value:
         first = value[0]
         if _step_like(first):
             messages = []
+            groups = []
             prev_kind = ""
             for index, step in enumerate(value):
-                projected = _request_step(step, f"input[{index}]", messages, losses, document, prev_kind, input_audio)
+                if index == 0 and isinstance(step, dict) and step.get("type") == "system_input":
+                    raise InteractionsError("interactions: input[0] cannot be a system_input step")
+                projected = _request_step(step, f"input[{index}]", messages, groups, losses, document, prev_kind, input_audio)
                 # Only a step that projected IR content advances the joining
                 # history. Dropped (unknown/server) steps and steps whose content
                 # was entirely dropped stay transparent to the same-side run.
@@ -250,20 +260,19 @@ def _input(value: Any, losses: list[Loss], document: RawDocument | None, input_a
                     prev_kind = step.get("type")
             if not messages:
                 raise InteractionsError("interactions: input has no representable content")
-            return messages
+            return messages, groups
         blocks = [block for index, item in enumerate(value) if (block := _content(item, f"input[{index}]", losses, False, input_audio, True)) is not None]
         if not blocks:
             raise InteractionsError("interactions: input has no representable content")
-        return [Message("user", blocks)]
+        return [Message("user", blocks)], []
     raise InteractionsError("interactions: input has an unsupported JSON type")
-
 
 def _raise(message: str) -> list[Message]:
     raise InteractionsError(message)
 
 
 def _request_step(
-    step: Any, path: str, messages: list[Message], losses: list[Loss],
+    step: Any, path: str, messages: list[Message], groups: list[ToolChangeGroup], losses: list[Loss],
     document: RawDocument | None, prev_kind: str, input_audio: bool = False,
 ) -> bool:
     """Project one step; return True when it contributed IR content."""
@@ -319,9 +328,58 @@ def _request_step(
         else:
             messages.append(Message("user", [block]))
         return True
+    elif kind == "system_input":
+        groups.append(_system_input(step, path, len(messages), losses, document, input_audio))
+        return False
     else:
         losses.append(Loss(path, "type", "unsupported-semantic", "Interactions server tool step has no IR equivalent" if kind in _SERVER else "Interactions step has no supported IR representation"))
         return False
+
+
+def _system_input(
+    step: dict[str, Any], path: str, message_index: int, losses: list[Loss],
+    document: RawDocument | None, input_audio: bool,
+) -> ToolChangeGroup:
+    parts: list[ToolChangePart] = []
+    if "content" in step:
+        for index, item in enumerate(_array(step["content"], f"{path}.content")):
+            item_path = f"{path}.content[{index}]"
+            block = _content(item, item_path, losses, False, input_audio, False)
+            if block is None:
+                continue
+            if isinstance(block, TextBlock):
+                parts.append(ToolChangePart(type="text", text=block.text))
+            else:
+                losses.append(Loss(item_path, "type", "unsupported-semantic", "Interactions system_input content has no supported IR representation"))
+    if "removed_tools" in step:
+        for index, item in enumerate(_array(step["removed_tools"], f"{path}.removed_tools")):
+            item_path = f"{path}.removed_tools[{index}]"
+            entry = _object(item, item_path)
+            if entry.get("type") != "function":
+                raise InteractionsError(f"interactions: {item_path} requires type function")
+            name = entry.get("name")
+            if not isinstance(name, str) or not name:
+                raise InteractionsError(f"interactions: {item_path} requires a non-empty name")
+            _audit_unknown(entry, {"type", "name"}, item_path, losses)
+            parts.append(ToolChangePart(type="tool_change", change=ToolChange(op="remove", ref=ToolChangeRef(type="tool_reference", name=name))))
+    if "added_tools" in step:
+        for index, item in enumerate(_array(step["added_tools"], f"{path}.added_tools")):
+            item_path = f"{path}.added_tools[{index}]"
+            entry = _object(item, item_path)
+            if entry.get("type") != "function":
+                losses.append(Loss(item_path, "type", "unsupported-semantic", "Interactions tool has no supported IR representation"))
+                continue
+            name = entry.get("name")
+            if not isinstance(name, str) or not name or not isinstance(entry.get("parameters"), dict):
+                raise InteractionsError(f"interactions: {item_path} function requires a name and parameters")
+            _audit_unknown(entry, {"type", "name", "description", "parameters"}, item_path, losses)
+            parameters = entry["parameters"]
+            raw_parameters = document.field(f"{item_path}.parameters") if document is not None else None
+            if raw_parameters is not None:
+                parameters = _RawObject(raw_parameters, label="tool parameters", default_mode="compact")
+            parts.append(ToolChangePart(type="tool_change", change=ToolChange(op="add", tool=Tool(name=name, description=entry.get("description"), input_schema=parameters))))
+    _audit_unknown(step, {"type", "content", "added_tools", "removed_tools"}, path, losses)
+    return ToolChangeGroup(message_index=message_index, content_index=-1, parts=parts)
 
 
 def _response_step(

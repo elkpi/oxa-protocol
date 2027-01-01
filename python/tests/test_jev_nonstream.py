@@ -214,10 +214,15 @@ class ToolChangeGroupsTest(unittest.TestCase):
         )
         wire, losses = encode_request(mixed)
         tool_losses = [
-            loss for loss in losses if loss.path == "tool_change_groups[0]"
+            loss for loss in losses if loss.path == "tool_change_groups"
         ]
         self.assertEqual(len(tool_losses), 1)
+        self.assertEqual(tool_losses[0].field, "tool_change_groups")
         self.assertEqual(tool_losses[0].reason, "unsupported-semantic")
+        self.assertEqual(
+            tool_losses[0].detail,
+            "N-JEV-10: positional availability has no Jev equivalent",
+        )
 
 
 class RoundTripTest(unittest.TestCase):

@@ -369,12 +369,12 @@ def _request_losses(request: Any) -> list[Loss]:
         losses.append(_loss_unmapped("metadata", key, "N-JEV-10: no Jev equivalent"))
     if request.native:
         losses.append(jev10("native", "native", "N-JEV-10: no Jev equivalent"))
-    for index in range(len(request.tool_change_groups)):
+    if request.tool_change_groups:
         losses.append(
             _loss_unsupported(
-                f"tool_change_groups[{index}]",
                 "tool_change_groups",
-                "N-JEV-10: positional tool availability changes have no Jev equivalent",
+                "tool_change_groups",
+                "N-JEV-10: positional availability has no Jev equivalent",
             )
         )
     return losses

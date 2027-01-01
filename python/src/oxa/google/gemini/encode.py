@@ -811,6 +811,17 @@ def _encode_request(
     except Exception as exc:
         raise GeminiEncodeError(str(exc)) from exc
     losses: list[Any] = []
+    for index, group in enumerate(req.tool_change_groups):
+        if not group.parts:
+            losses.append(_loss(f"tool_change_groups[{index}]", "tools", LOSS_UNSUPPORTED_SEMANTIC, "empty positional tool group cannot be represented on the target face"))
+        for part_index, part in enumerate(group.parts):
+            is_text = part.type == "text"
+            losses.append(_loss(
+                f"tool_change_groups[{index}].parts[{part_index}]",
+                "type" if is_text else "op",
+                LOSS_UNSUPPORTED_SEMANTIC,
+                "positional system text has no equivalent on the target face" if is_text else "positional tool availability change cannot be represented on the target face",
+            ))
     calls = _index_calls(req)
     contents: list[dict[str, Any]] = []
     for message, paths, refs in _merge_same_role(req.messages):

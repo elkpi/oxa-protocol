@@ -36,6 +36,7 @@ from oxa.ir.types import (
     ResponseFormatText,
     TextBlock,
     ThinkingBlock,
+    ToolChangeGroup,
     ToolResultBlock,
     ToolUseBlock,
     Usage,
@@ -203,7 +204,7 @@ def _encode_request(
                 losses.append(Loss(f"system[{index}]", "role", "degraded", "Interactions has no developer system tier"))
             parts.append(block.text)
         out["system_instruction"] = "\n\n".join(parts)
-    steps = _request_steps(req.messages, losses, signature_gate=signature_gate, input_audio=input_audio)
+    steps = _request_steps(req.messages, losses, signature_gate=signature_gate, input_audio=input_audio, groups=req.tool_change_groups)
     if not steps:
         raise InteractionsError("interactions: request has no encodable input")
     if steps[0]["type"] != "user_input":
@@ -371,10 +372,15 @@ def _request_steps(
     *,
     signature_gate: SignatureGate | None = None,
     input_audio: bool = False,
+    groups: list[ToolChangeGroup] | None = None,
 ) -> list[dict[str, Any]]:
     steps: list[dict[str, Any]] = []
+    group_steps = _tool_change_steps(messages, groups or [], losses)
     for i, message in enumerate(messages):
         if message.role == "user":
+            pending = group_steps.get(i)
+            if pending:
+                steps.extend(pending)
             content: list[dict[str, Any]] = []
             for j, block in enumerate(message.content):
                 validate_block_standard_fields(
@@ -467,6 +473,84 @@ def _request_steps(
                 else:
                     losses.append(Loss(f"messages[{i}].content[{j}]", "type", "unsupported-semantic", "Interactions has no representation for this block"))
     return steps
+
+
+def _tool_change_steps(
+    messages: list[Any], groups: list[ToolChangeGroup], losses: list[Loss]
+) -> dict[int, list[dict[str, Any]]]:
+    by_index: dict[int, list[dict[str, Any]]] = {}
+    for i, group in enumerate(groups):
+        valid = (
+            group.content_index == -1
+            and group.message_index > 0
+            and group.message_index < len(messages)
+            and messages[group.message_index].role == "user"
+        )
+        if not valid:
+            if not group.parts:
+                losses.append(Loss(f"tool_change_groups[{i}]", "tools", LOSS_UNSUPPORTED_SEMANTIC, "empty positional tool group cannot be represented on the target face"))
+                continue
+            for j, part in enumerate(group.parts):
+                is_text = part.type == "text"
+                losses.append(Loss(
+                    f"tool_change_groups[{i}].parts[{j}]",
+                    "type" if is_text else "op",
+                    LOSS_UNSUPPORTED_SEMANTIC,
+                    "positional system text has no equivalent on the target face" if is_text else "positional tool availability change cannot be represented on the target face",
+                ))
+            continue
+        if not group.parts:
+            losses.append(Loss(f"tool_change_groups[{i}]", "tools", LOSS_UNSUPPORTED_SEMANTIC, "empty positional tool group cannot be represented on the target face"))
+            continue
+        content: list[dict[str, Any]] = []
+        removed_tools: list[dict[str, Any]] = []
+        added_tools: list[dict[str, Any]] = []
+        for j, part in enumerate(group.parts):
+            part_path = f"tool_change_groups[{i}].parts[{j}]"
+            if part.type == "text":
+                content.append({"type": "text", "text": part.text or ""})
+                continue
+            if part.type != "tool_change" or part.change is None:
+                raise InteractionsError(f"interactions: {part_path} is invalid")
+            change = part.change
+            if change.op == "add":
+                tool = change.tool
+                if tool is not None and tool.type in ("", "function"):
+                    if not tool.name or not isinstance(tool.input_schema, dict):
+                        raise InteractionsError(f"interactions: {part_path}.change.tool requires a name and an object input_schema")
+                    if tool.strict is not None:
+                        losses.append(Loss(f"{part_path}.change.tool.strict", "strict", "unmapped-field", "Interactions has no strict field"))
+                    item: dict[str, Any] = {"type": "function", "name": tool.name}
+                    if tool.description:
+                        item["description"] = tool.description
+                    item["parameters"] = tool.input_schema
+                    added_tools.append(item)
+                else:
+                    losses.append(Loss(part_path, "op", LOSS_UNSUPPORTED_SEMANTIC, "positional tool availability change cannot be represented on the target face"))
+            elif change.op == "remove":
+                ref = change.ref
+                if ref is not None and ref.type == "tool_reference":
+                    if not ref.name:
+                        raise InteractionsError(f"interactions: {part_path}.change.ref requires a name")
+                    removed_tools.append({"type": "function", "name": ref.name})
+                else:
+                    losses.append(Loss(part_path, "op", LOSS_UNSUPPORTED_SEMANTIC, "positional tool availability change cannot be represented on the target face"))
+            else:
+                raise InteractionsError(f"interactions: {part_path}.change op is invalid")
+        if not content and not removed_tools and not added_tools:
+            continue
+        step: dict[str, Any] = dict(group.extra or {})
+        step["type"] = "system_input"
+        if content:
+            step["content"] = content
+        if removed_tools:
+            step["removed_tools"] = removed_tools
+        if added_tools:
+            step["added_tools"] = added_tools
+        if group.id:
+            step["id"] = group.id
+        by_index.setdefault(group.message_index, []).append(step)
+    return by_index
 
 
 def _response_steps(blocks: list[Any], losses: list[Loss]) -> list[dict[str, Any]]:
