@@ -5,6 +5,41 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v4.5.0] - 2027-01-01
+
+### Added
+
+- Anthropic async tool results (spec/01 INV-3a, spec/12 N-AN-24, spec/13
+  §2): a request `tool_result` MAY carry `status` (`running` / `completed`
+  / `failed`). `running` leaves the call open; a later user message MAY
+  carry further results for an open call (progress updates keep it open,
+  any other result closes it). `ToolResultBlock` and
+  `CustomToolResultBlock` gain an optional IR `status`; `failed` implies
+  `IsError: true`, the other values imply `IsError: false`, and the wire
+  spelling round-trips (`status: "failed"` renders as `status`, an
+  `is_error: true` block without `status` renders as `is_error`). A block
+  stating a non-empty `status` alongside an `is_error` member of either
+  value is a structural error (the raw entry detects `false` by key
+  presence); an explicit `null` or empty-string `status` counts as absent
+  and records no loss; an unknown status value records one
+  `unmapped-value` loss and decodes as a final result. IR JSON rejects a
+  contradictory `status`/`is_error` pair in both directions, and IR JSON
+  request codecs enforce INV-2 and INV-3a pairing on status-bearing and
+  custom / apply-patch histories. The `wait` tool declaration keeps its
+  spec/16 named native mapping. Cross-face: a request carrying any
+  `running` result is a structural error on every non-Anthropic target and
+  produces no document; `completed` converts as the default with no loss;
+  `failed` follows each target's existing `is_error` rules, and a `failed`
+  custom result reports one `unmapped-field` loss on `status` where the
+  target renders custom results. The IR contract stays `0.3.0`; the shared
+  suite is 1151 vectors.
+
+- Rust migration (4.5.0): `oxa_ir::Block::ToolResult` and
+  `Block::CustomToolResult` gain `status: Option<String>`; downstream struct
+  literals and exhaustive matches need the new field or `..`. `oxa_ir`
+  exports `validate_async_tool_pairing` and `has_running_tool_results`;
+  `oxa_anthropic::BlockWire` gains `status` and `is_error_set`.
+
 ## [v4.4.1] - 2026-12-26
 
 ### Changed
