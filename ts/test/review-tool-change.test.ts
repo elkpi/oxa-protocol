@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
+import { encodeRequest as encodeAnthropic } from "../src/anthropic/messages/nonstream.js";
+import { encodeRequest as encodeChatcompletions } from "../src/openai/chatcompletions/nonstream.js";
+import { encodeRequest as encodeResponses } from "../src/openai/responses/nonstream.js";
 import { encodeRequest as encodeGemini } from "../src/google/gemini/encode.js";
 import { encodeRequest as encodeInteractions } from "../src/google/interactions/convert.js";
 import {
@@ -49,5 +52,31 @@ for (const [name, encode] of [
     assert.throws(() =>
       encode({ ...base, tool_change_groups: [bad] } as Request),
     );
+  });
+}
+
+for (const [name, encode] of [
+  ["anthropic", encodeAnthropic],
+  ["chatcompletions", encodeChatcompletions],
+  ["responses", encodeResponses],
+  ["gemini", encodeGemini],
+  ["interactions", encodeInteractions],
+  ["jev", encodeJev],
+] as const) {
+  test(`${name} rejects out-of-range compaction item placement`, () => {
+    assert.doesNotThrow(() =>
+      encode({
+        ...base,
+        compaction_items: [{ encrypted_content: "cipher", after_message: -1 }],
+      }),
+    );
+    for (const after_message of [-2, base.messages.length]) {
+      assert.throws(() =>
+        encode({
+          ...base,
+          compaction_items: [{ encrypted_content: "cipher", after_message }],
+        } as Request),
+      );
+    }
   });
 }

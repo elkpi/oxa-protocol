@@ -676,6 +676,13 @@ export function validateToolChangeAvailability(request: Request): void {
         invalid("ir: compaction block must be the first block of messages[0]");
     }),
   );
+  (request.compaction_items ?? []).forEach((item, i) => {
+    if (
+      item.after_message < -1 ||
+      item.after_message >= request.messages.length
+    )
+      invalid(`ir: compaction_items[${i}].after_message is out of range`);
+  });
   (request.tool_change_groups ?? []).forEach((group, i) => {
     const message = group.message_index;
     const content = group.content_index;
@@ -729,11 +736,6 @@ export function validateRequest(request: Request): void {
     const item = request.compaction_items![i]!;
     if (item.encrypted_content === "")
       invalid(`ir: compaction_items[${i}].encrypted_content is required`);
-    if (
-      item.after_message < -1 ||
-      item.after_message >= request.messages.length
-    )
-      invalid(`ir: compaction_items[${i}].after_message is out of range`);
   }
   if (request.metadata !== undefined) {
     for (const key of Object.keys(request.metadata)) {
