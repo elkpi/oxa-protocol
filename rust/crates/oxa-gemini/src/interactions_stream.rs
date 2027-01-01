@@ -654,6 +654,7 @@ pub struct StreamEncoder {
     id: String,
     model: String,
     next: i64,
+    wire_next: i64,
     open: String,
     block_kind: String,
     citation_lossed: bool,
@@ -809,7 +810,7 @@ impl StreamEncoder {
                         }
                         if !text.is_empty() {
                             initial = Some(
-                                json!({"event_type":"step.delta","index":self.next,"delta":{"type":"text","text":text}}),
+                                json!({"event_type":"step.delta","index":self.wire_next,"delta":{"type":"text","text":text}}),
                             );
                         }
                     }
@@ -827,7 +828,7 @@ impl StreamEncoder {
                         ));
                         if !thinking.is_empty() {
                             initial = Some(
-                                json!({"event_type":"step.delta","index":self.next,"delta":{"type":"thought_summary","content":{"type":"text","text":thinking}}}),
+                                json!({"event_type":"step.delta","index":self.wire_next,"delta":{"type":"thought_summary","content":{"type":"text","text":thinking}}}),
                             );
                         }
                     }
@@ -858,9 +859,29 @@ impl StreamEncoder {
                         self.call_blocks_seen = true;
                         return Ok((
                             vec![
-                                json!({"event_type":"step.start","index":self.next,"step":{"type":"function_call","id":id,"name":name,"arguments":{}}}),
+                                json!({"event_type":"step.start","index":self.wire_next,"step":{"type":"function_call","id":id,"name":name,"arguments":{}}}),
                             ],
                             Vec::new(),
+                        ));
+                    }
+                    Block::CompactionItem {
+                        encrypted_content, ..
+                    } => {
+                        if encrypted_content.is_empty() {
+                            return Err(Error::new(
+                                "interactions: compaction item encrypted_content is required",
+                            ));
+                        }
+                        self.open = "drop".into();
+                        self.block_kind = "other".into();
+                        return Ok((
+                            Vec::new(),
+                            vec![loss(
+                                &format!("events[{ordinal}].block"),
+                                "type",
+                                LossReason::UnsupportedSemantic,
+                                oxa_ir::COMPACTION_ITEM_LOSS_DETAIL,
+                            )],
                         ));
                     }
                     Block::CustomToolUse { input, .. } => {
@@ -895,7 +916,7 @@ impl StreamEncoder {
                     }
                 }
                 let mut events = vec![
-                    json!({"event_type":"step.start","index":self.next,"step":{"type":self.open}}),
+                    json!({"event_type":"step.start","index":self.wire_next,"step":{"type":self.open}}),
                 ];
                 if let Some(delta) = initial {
                     events.push(delta);
@@ -966,7 +987,7 @@ impl StreamEncoder {
                     }
                 };
                 Ok((
-                    vec![json!({"event_type":"step.delta","index":self.next,"delta":payload})],
+                    vec![json!({"event_type":"step.delta","index":self.wire_next,"delta":payload})],
                     Vec::new(),
                 ))
             }
@@ -1002,17 +1023,18 @@ impl StreamEncoder {
                         ));
                     }
                     if self.fragments.is_empty() {
-                        events.push(json!({"event_type":"step.delta","index":self.next,"delta":{"type":"arguments_delta","arguments":self.tool_input}}));
+                        events.push(json!({"event_type":"step.delta","index":self.wire_next,"delta":{"type":"arguments_delta","arguments":self.tool_input}}));
                     }
                 }
                 if let Some(signature) = self.signature.take().filter(|s| !s.is_empty()) {
-                    events.push(json!({"event_type":"step.delta","index":self.next,"delta":{"type":"thought_signature","signature":signature}}));
+                    events.push(json!({"event_type":"step.delta","index":self.wire_next,"delta":{"type":"thought_signature","signature":signature}}));
                 }
                 if let Some(signature) = self.signature_pending.take().filter(|s| !s.is_empty()) {
-                    events.push(json!({"event_type":"step.delta","index":self.next,"delta":{"type":"thought_signature","signature":signature}}));
+                    events.push(json!({"event_type":"step.delta","index":self.wire_next,"delta":{"type":"thought_signature","signature":signature}}));
                 }
-                events.push(json!({"event_type":"step.stop","index":self.next}));
+                events.push(json!({"event_type":"step.stop","index":self.wire_next}));
                 self.next += 1;
+                self.wire_next += 1;
                 self.open.clear();
                 self.block_kind.clear();
                 self.citation_lossed = false;

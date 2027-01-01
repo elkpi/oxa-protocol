@@ -803,6 +803,7 @@ fn encode_request_json_impl(
             "interactions: async tool result \"running\" has no equivalent on the target face (spec/12 N-AN-24)",
         ));
     }
+    oxa_ir::validate_tool_availability(request).map_err(|err| Error::new(err.to_string()))?;
     // The wire carries a placeholder where a response format schema would be;
     // a verified source text is spliced back below. The schema value's own
     // depth stays the default encoder's business.
@@ -827,10 +828,35 @@ fn encode_request_json_impl(
         format.insert("schema".into(), Value::Object(Default::default()));
     }
     let mut losses = Vec::new();
+    if value
+        .get("metadata")
+        .and_then(Value::as_object)
+        .is_some_and(|m| !m.is_empty())
+    {
+        losses.push(loss(
+            "metadata",
+            "metadata",
+            LossReason::UnmappedField,
+            "Interactions has no metadata field",
+        ));
+    }
+    for (index, _item) in request.compaction_items.iter().enumerate() {
+        losses.push(loss(
+            &format!("compaction_items[{index}]"),
+            "type",
+            LossReason::UnsupportedSemantic,
+            oxa_ir::COMPACTION_ITEM_LOSS_DETAIL,
+        ));
+    }
     let mut out = json!({"model": config.map_model(request.model.as_str())});
     if let Some(system) = value.get("system").and_then(Value::as_array) {
         let mut parts = Vec::new();
         for (index, block) in system.iter().enumerate() {
+            native_annotation_losses(
+                block.get("native").and_then(Value::as_array),
+                format!("system[{index}].native"),
+                &mut losses,
+            );
             if block.get("role").and_then(Value::as_str) == Some("developer") {
                 losses.push(loss(
                     &format!("system[{index}]"),
@@ -1331,6 +1357,11 @@ fn request_steps(
                     ));
                 }
                 Some("text") if role == "user" => {
+                    native_annotation_losses(
+                        block.get("native").and_then(Value::as_array),
+                        format!("{path}.native"),
+                        losses,
+                    );
                     if block
                         .get("signature")
                         .and_then(Value::as_str)
@@ -1371,6 +1402,11 @@ fn request_steps(
                             "Interactions image has no supported representation",
                         ));
                     } else {
+                        native_annotation_losses(
+                            block.get("native").and_then(Value::as_array),
+                            format!("{path}.native"),
+                            losses,
+                        );
                         content.push(json!({"type":"image","mime_type":media,"data":data}));
                     }
                 }
@@ -1394,10 +1430,20 @@ fn request_steps(
                             "Interactions document has no supported representation",
                         ));
                     } else {
+                        native_annotation_losses(
+                            block.get("native").and_then(Value::as_array),
+                            format!("{path}.native"),
+                            losses,
+                        );
                         content.push(json!({"type":"document","mime_type":media,"data":data}));
                     }
                 }
                 Some("text") => {
+                    native_annotation_losses(
+                        block.get("native").and_then(Value::as_array),
+                        format!("{path}.native"),
+                        losses,
+                    );
                     if block
                         .get("signature")
                         .and_then(Value::as_str)
@@ -1467,10 +1513,20 @@ fn request_steps(
                     // structural error (spec/01 §3.10).
                     let thinking = block.get("thinking").and_then(Value::as_str).unwrap_or("");
                     if !(rejected && thinking.is_empty()) {
+                        native_annotation_losses(
+                            block.get("native").and_then(Value::as_array),
+                            format!("{path}.native"),
+                            losses,
+                        );
                         steps.push(thought_step(block, &path, signature.as_deref())?);
                     }
                 }
                 Some("tool_use") => {
+                    native_annotation_losses(
+                        block.get("native").and_then(Value::as_array),
+                        format!("{path}.native"),
+                        losses,
+                    );
                     if block
                         .get("signature")
                         .and_then(Value::as_str)
@@ -1485,6 +1541,12 @@ fn request_steps(
                     }
                     push_function_call(&mut steps, raw_arguments, block, &path)?;
                 }
+                Some("compaction") => losses.push(loss(
+                    &path,
+                    "type",
+                    LossReason::UnsupportedSemantic,
+                    "Anthropic compaction block cannot be represented on the target face",
+                )),
                 _ => losses.push(loss(
                     &path,
                     "type",
@@ -1496,6 +1558,9 @@ fn request_steps(
         if !content.is_empty() {
             steps.push(json!({"type":"user_input","content":content}));
         }
+    }
+    if let Some(pending) = group_steps.get(&messages.len()) {
+        steps.extend(pending.iter().cloned());
     }
     Ok(steps)
 }
@@ -1525,21 +1590,22 @@ fn tool_change_steps(
             .unwrap_or(i64::MIN);
         let valid = content_index == -1
             && message_index > 0
-            && (message_index as usize) < messages.len()
-            && messages[message_index as usize]
-                .get("role")
-                .and_then(Value::as_str)
-                == Some("user");
+            && (message_index as usize) <= messages.len()
+            && (message_index as usize == messages.len()
+                || messages[message_index as usize]
+                    .get("role")
+                    .and_then(Value::as_str)
+                    == Some("user"));
+        if parts.is_empty() {
+            losses.push(loss(
+                &format!("tool_change_groups[{index}]"),
+                "tools",
+                LossReason::UnsupportedSemantic,
+                "empty positional tool group cannot be represented on the target face",
+            ));
+            continue;
+        }
         if !valid {
-            if parts.is_empty() {
-                losses.push(loss(
-                    &format!("tool_change_groups[{index}]"),
-                    "tools",
-                    LossReason::UnsupportedSemantic,
-                    "empty positional tool group cannot be represented on the target face",
-                ));
-                continue;
-            }
             for (part_index, part) in parts.iter().enumerate() {
                 let is_text = part.get("type").and_then(Value::as_str) == Some("text");
                 losses.push(loss(
@@ -1555,15 +1621,6 @@ fn tool_change_steps(
             }
             continue;
         }
-        if parts.is_empty() {
-            losses.push(loss(
-                &format!("tool_change_groups[{index}]"),
-                "tools",
-                LossReason::UnsupportedSemantic,
-                "empty positional tool group cannot be represented on the target face",
-            ));
-            continue;
-        }
         let mut content: Vec<Value> = Vec::new();
         let mut removed_tools: Vec<Value> = Vec::new();
         let mut added_tools: Vec<Value> = Vec::new();
@@ -1571,6 +1628,11 @@ fn tool_change_steps(
             let part_path = format!("tool_change_groups[{index}].parts[{part_index}]");
             match part.get("type").and_then(Value::as_str) {
                 Some("text") => {
+                    native_annotation_losses(
+                        part.get("native").and_then(Value::as_array),
+                        format!("{part_path}.native"),
+                        losses,
+                    );
                     content.push(json!({
                         "type": "text",
                         "text": part.get("text").and_then(Value::as_str).unwrap_or("")
@@ -1618,6 +1680,7 @@ fn tool_change_steps(
                                         "Interactions has no strict field",
                                     ));
                                 }
+                                change_member_losses(change, &part_path, losses);
                                 let mut encoded = json!({
                                     "type": "function",
                                     "name": name,
@@ -1660,6 +1723,7 @@ fn tool_change_steps(
                                 })
                                 .transpose()?;
                             if let Some(name) = tool_reference {
+                                change_member_losses(change, &part_path, losses);
                                 removed_tools.push(json!({"type": "function", "name": name}));
                             } else {
                                 losses.push(loss(
@@ -1715,6 +1779,78 @@ fn tool_change_steps(
             .push(Value::Object(step));
     }
     Ok(by_index)
+}
+
+/// Reports each annotation the Interactions face cannot carry (N-IX-23).
+fn native_annotation_losses(
+    native: Option<&Vec<Value>>,
+    base_path: String,
+    losses: &mut Vec<Loss>,
+) {
+    for (k, annotation) in native.into_iter().flatten().enumerate() {
+        losses.push(loss(
+            &format!("{base_path}[{k}]"),
+            annotation
+                .get("kind")
+                .and_then(Value::as_str)
+                .unwrap_or("native"),
+            LossReason::UnmappedField,
+            "Interactions has no native annotation representation",
+        ));
+    }
+}
+
+/// Reports the native annotations and non-empty extension members a
+/// representable tool change carries (N-IX-23). An unrepresentable part is one
+/// unsupported-semantic unit and never reaches this helper.
+fn change_member_losses(
+    change: &serde_json::Map<String, Value>,
+    part_path: &str,
+    losses: &mut Vec<Loss>,
+) {
+    if let Some(tool) = change.get("tool").filter(|tool| tool.is_object()) {
+        native_annotation_losses(
+            tool.get("native").and_then(Value::as_array),
+            format!("{part_path}.change.tool.native"),
+            losses,
+        );
+    }
+    if let Some(reference) = change.get("ref").and_then(Value::as_object)
+        && reference
+            .get("extra")
+            .and_then(Value::as_object)
+            .is_some_and(|extra| !extra.is_empty())
+    {
+        losses.push(loss(
+            &format!("{part_path}.change.ref.extra"),
+            "extra",
+            LossReason::UnmappedField,
+            "source-native tool change extension cannot be represented on the target face",
+        ));
+    }
+    native_annotation_losses(
+        change.get("native").and_then(Value::as_array),
+        format!("{part_path}.change.native"),
+        losses,
+    );
+    for (field, key) in [
+        ("extra", "extra"),
+        ("tool_extra", "tool_extra"),
+        ("definition_extra", "definition_extra"),
+    ] {
+        if change
+            .get(key)
+            .and_then(Value::as_object)
+            .is_some_and(|extra| !extra.is_empty())
+        {
+            losses.push(loss(
+                &format!("{part_path}.change.{field}"),
+                field,
+                LossReason::UnmappedField,
+                "source-native tool change extension cannot be represented on the target face",
+            ));
+        }
+    }
 }
 
 fn response_steps(
@@ -1796,6 +1932,12 @@ fn response_steps(
                 }
                 push_function_call(&mut steps, raw_arguments, block, &path)?;
             }
+            Some("compaction_item") => losses.push(loss(
+                &path,
+                "type",
+                LossReason::UnsupportedSemantic,
+                oxa_ir::COMPACTION_ITEM_LOSS_DETAIL,
+            )),
             _ => losses.push(loss(
                 &path,
                 "type",
@@ -1894,6 +2036,26 @@ fn function_result(
     }
     let mut result_text = String::new();
     let mut kept = 0;
+    for (k, ann) in block
+        .get("native")
+        .and_then(Value::as_array)
+        .map(|items| items.as_slice())
+        .unwrap_or(&[])
+        .iter()
+        .enumerate()
+    {
+        if ann.get("source").and_then(Value::as_str) == Some("google")
+            && ann.get("kind").and_then(Value::as_str) == Some("function_response")
+        {
+            continue;
+        }
+        losses.push(loss(
+            &format!("{path}.native[{k}]"),
+            ann.get("kind").and_then(Value::as_str).unwrap_or("native"),
+            LossReason::UnmappedField,
+            "Interactions has no native annotation representation",
+        ));
+    }
     for (index, part) in content.iter().enumerate() {
         if part.get("type").and_then(Value::as_str) == Some("audio") && input_audio {
             losses.push(loss(
@@ -1920,6 +2082,11 @@ fn function_result(
         {
             losses.push(citation_loss_at(&format!("{path}.content[{index}]")));
         }
+        native_annotation_losses(
+            part.get("native").and_then(Value::as_array),
+            format!("{path}.content[{index}].native"),
+            losses,
+        );
         losses.extend(oxa_ir::phase_omissions(
             &format!("{path}.content[{index}].phase"),
             part.get("phase").and_then(Value::as_str),
@@ -2034,6 +2201,27 @@ fn encode_tools(tools: &[Value], losses: &mut Vec<Loss>) -> Result<Vec<Value>, E
                 "strict",
                 LossReason::UnmappedField,
                 "Interactions has no strict field",
+            ));
+        }
+        for (k, annotation) in tool
+            .get("native")
+            .and_then(Value::as_array)
+            .map(|items| items.as_slice())
+            .unwrap_or(&[])
+            .iter()
+            .enumerate()
+        {
+            if annotation.get("source").and_then(Value::as_str) == Some("google") {
+                continue;
+            }
+            losses.push(loss(
+                &format!("tools[{index}].native[{k}]"),
+                annotation
+                    .get("kind")
+                    .and_then(Value::as_str)
+                    .unwrap_or("native"),
+                LossReason::UnmappedField,
+                "Interactions has no native annotation representation",
             ));
         }
         out.push(item);
@@ -2699,6 +2887,17 @@ fn decode_system_input(
             .ok_or_else(|| Error::new(format!("interactions: {path}.content must be an array")))?;
         for (index, entry) in content.iter().enumerate() {
             let item_path = format!("{path}.content[{index}]");
+            // A system_input is not user content, so an audio item always takes
+            // the N-IX-4 drop detail regardless of the input-audio option.
+            if entry.get("type").and_then(Value::as_str) == Some("audio") {
+                losses.push(loss(
+                    &item_path,
+                    "type",
+                    LossReason::UnsupportedSemantic,
+                    "Interactions media has no supported IR representation",
+                ));
+                continue;
+            }
             let Some(block) =
                 decode_content_item(entry, &item_path, losses, false, input_audio, false)?
             else {
