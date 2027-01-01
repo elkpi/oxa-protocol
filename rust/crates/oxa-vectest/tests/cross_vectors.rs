@@ -375,7 +375,7 @@ fn nonstream_cross_vectors() {
     assert_cross(&gemini, &responses, 7);
     assert_cross(&responses, &gemini, 7);
     assert_cross(&gemini, &anthropic, 6);
-    assert_cross(&anthropic, &gemini, 6);
+    assert_cross(&anthropic, &gemini, 7);
     assert_cross(&gemini, &jev, 1);
     assert_cross(&jev, &gemini, 1);
     assert_cross(&gemini, &gemini, 4);
@@ -384,10 +384,10 @@ fn nonstream_cross_vectors() {
         config: gemini::Config::default(),
         live: std::cell::RefCell::new(gemini::Config::default()),
     };
-    assert_cross(&interactions, &chatcompletions, 9);
+    assert_cross(&interactions, &chatcompletions, 10);
     assert_cross(&chatcompletions, &interactions, 5);
-    assert_cross(&interactions, &anthropic, 7);
-    assert_cross(&anthropic, &interactions, 7);
+    assert_cross(&interactions, &anthropic, 8);
+    assert_cross(&anthropic, &interactions, 8);
     assert_cross(&interactions, &responses, 7);
     assert_cross(&responses, &interactions, 8);
     assert_cross(&interactions, &gemini, 8);

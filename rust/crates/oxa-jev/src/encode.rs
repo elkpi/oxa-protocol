@@ -130,17 +130,16 @@ fn request_losses(request: &IrRequest) -> Vec<Loss> {
     if request.tool_choice.is_some() {
         losses.push(jev10("tool_choice", "tool_choice"));
     }
-    for index in 0..request.tool_change_groups.len() {
-        losses.push(Loss {
-            path: format!("tool_change_groups[{index}]"),
-            field: "tool_change_groups".to_owned(),
-            reason: LossReason::UnsupportedSemantic,
-            detail: "N-JEV-10: positional tool availability changes have no Jev equivalent"
-                .to_owned(),
-        });
-    }
     if !request.native.is_empty() {
         losses.push(jev10("native", "native"));
+    }
+    if !request.tool_change_groups.is_empty() {
+        losses.push(Loss {
+            path: "tool_change_groups".to_owned(),
+            field: "tool_change_groups".to_owned(),
+            reason: LossReason::UnsupportedSemantic,
+            detail: "N-JEV-10: positional availability has no Jev equivalent".to_owned(),
+        });
     }
     losses
 }
