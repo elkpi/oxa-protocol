@@ -8,6 +8,8 @@ from typing import Any
 from oxa.google.gemini.decode import DEFAULT_TOOL_ID_PREFIX
 from oxa.google.gemini.encode import _dump_wire, _RawObject, _encode_usage
 from oxa.ir import (
+    COMPACTION_ITEM_LOSS_DETAIL,
+    CompactionItemBlock,
     LOSS_UNMAPPED_VALUE,
     LOSS_UNSUPPORTED_SEMANTIC,
     STOP_END_TURN,
@@ -58,6 +60,7 @@ class StreamEncoder:
         self._id = ""
         self._model = ""
         self._next_index = 0
+        self._drop_block = False
         self._index = -1
         self._kind: str | None = None
         self._block: Any = None
@@ -106,6 +109,22 @@ class StreamEncoder:
                 self._error("content_block_start out of grammar order")
             block = ev.block
             validate_block_standard_fields(block, f"events[{ordinal}].block")
+            if isinstance(block, CompactionItemBlock):
+                if not block.encrypted_content:
+                    self._error("compaction item encrypted_content is required")
+                self._drop_block = True
+                self._kind = "drop"
+                self._index = ev.index
+                self._signature = ""
+                self._signature_delta = False
+                return [], [
+                    Loss(
+                        path=f"events[{ordinal}].block",
+                        field="type",
+                        reason=LOSS_UNSUPPORTED_SEMANTIC,
+                        detail=COMPACTION_ITEM_LOSS_DETAIL,
+                    )
+                ]
             block_losses: list[Loss] = []
             initial_chunks: list[dict[str, Any]] = []
             if isinstance(block, TextBlock):
@@ -146,6 +165,8 @@ class StreamEncoder:
         if isinstance(ev, ContentBlockDelta):
             if self._kind is None or ev.index != self._index:
                 self._error("delta does not match open block")
+            if self._kind == "drop":
+                self._error("compaction item does not accept deltas")
             if self._signature_delta:
                 self._error("delta after signature_delta")
             delta = ev.delta
@@ -177,6 +198,12 @@ class StreamEncoder:
         if isinstance(ev, ContentBlockStop):
             if self._kind is None or ev.index != self._index:
                 self._error("stop does not match open block")
+            if self._kind == "drop":
+                self._kind = None
+                self._block = None
+                self._drop_block = False
+                self._next_index += 1
+                return [], []
             part: dict[str, Any] | None = None
             if self._kind == "tool":
                 block = self._block
