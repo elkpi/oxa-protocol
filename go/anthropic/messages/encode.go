@@ -1041,6 +1041,16 @@ func EncodeResponse(resp *ir.Response, opts ...Option) (*Response, []ir.Loss, er
 			Explanation: expl,
 		}
 	}
+	if resp.Resumption != nil {
+		wireResumption, err := encodeResponseResumption(resp.Resumption)
+		if err != nil {
+			return nil, nil, err
+		}
+		if out.StopDetails == nil {
+			out.StopDetails = &StopDetailsWire{Type: out.StopReason}
+		}
+		out.StopDetails.Resumption = wireResumption
+	}
 	return out, losses, nil
 }
 

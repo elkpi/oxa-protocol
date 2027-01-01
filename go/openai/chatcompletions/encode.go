@@ -486,6 +486,9 @@ func encodeResponse(resp *ir.Response, citations []ir.WebCitation, opts ...Optio
 			ReasoningTokens: *resp.Usage.OutputTokensDetails.ReasoningTokens,
 		}
 	}
+	if resp.Resumption != nil {
+		losses = append(losses, loss("stop_details.resumption", "resumption", ir.LossUnsupportedSemantic, ir.ResumptionLossDetail))
+	}
 
 	return &Response{
 		ID:      resp.ID,

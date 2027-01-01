@@ -47,6 +47,7 @@ type MessageDelta struct {
 	StopReason   StopReason
 	StopSequence string // same conditional rule as Response.StopSequence
 	Usage        Usage
+	Resumption   *Resumption // optional opaque Anthropic resumption token (spec/12 N-AN-25, since 4.6.0)
 	// Terminal rides on the final delta only for an explicit streaming entry;
 	// it is not serialized and default entries leave it nil (spec/01 §5.1).
 	Terminal *Terminal `json:"-"`

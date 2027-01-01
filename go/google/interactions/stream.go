@@ -725,6 +725,16 @@ func (e *StreamEncoder) Apply(event ir.Event) ([]json.RawMessage, []ir.Loss, err
 		if e.finished {
 			return nil, nil, fmt.Errorf("interactions: duplicate message_delta")
 		}
+		var resumptionLoss []ir.Loss
+		if event.Resumption != nil {
+			if err := ir.ValidateResumption(event.Resumption); err != nil {
+				return nil, nil, fmt.Errorf("interactions: %w", err)
+			}
+			resumptionLoss = []ir.Loss{{
+				Path: "stop_details.resumption", Field: "resumption",
+				Reason: ir.LossUnsupportedSemantic, Detail: ir.ResumptionLossDetail,
+			}}
+		}
 		status := "completed"
 		if e.o != nil && e.o.terminalFacts && event.Terminal != nil {
 			if err := ir.ValidateTerminal(event.Terminal, event.StopReason); err != nil {
@@ -740,17 +750,23 @@ func (e *StreamEncoder) Apply(event ir.Event) ([]json.RawMessage, []ir.Loss, err
 					status = "incomplete"
 				}
 				e.finished = true
-				return []json.RawMessage{e.completedEvent(status, event.Usage)}, usageLosses(event.Usage), nil
+				losses := append([]ir.Loss{}, resumptionLoss...)
+				losses = append(losses, usageLosses(event.Usage)...)
+				return []json.RawMessage{e.completedEvent(status, event.Usage)}, losses, nil
 			case ir.TerminalRefusal:
 				e.finished = true
-				return nil, []ir.Loss{ir.TerminalNotEncodableLoss(event.Terminal)}, nil
+				losses := append([]ir.Loss{}, resumptionLoss...)
+				losses = append(losses, ir.TerminalNotEncodableLoss(event.Terminal))
+				return nil, losses, nil
 			case ir.TerminalRequiresAction:
 				if !e.callBlocksSeen {
 					return nil, nil, fmt.Errorf("interactions: requires_action terminal has no call block")
 				}
 				if e.calls == 0 {
 					e.finished = true
-					return nil, []ir.Loss{ir.TerminalNotEncodableLoss(event.Terminal)}, nil
+					losses := append([]ir.Loss{}, resumptionLoss...)
+					losses = append(losses, ir.TerminalNotEncodableLoss(event.Terminal))
+					return nil, losses, nil
 				}
 			}
 		}
@@ -771,7 +787,8 @@ func (e *StreamEncoder) Apply(event ir.Event) ([]json.RawMessage, []ir.Loss, err
 			return nil, nil, fmt.Errorf("interactions: %w", err)
 		}
 		e.finished = true
-		losses := usageLosses(event.Usage)
+		losses := append([]ir.Loss{}, resumptionLoss...)
+		losses = append(losses, usageLosses(event.Usage)...)
 		return []json.RawMessage{e.completedEvent(status, event.Usage)}, losses, nil
 	case ir.MessageDone:
 		if !e.finished {

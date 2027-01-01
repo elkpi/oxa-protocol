@@ -480,6 +480,12 @@ func EncodeResponse(resp *ir.Response, opts ...Option) (*Response, []ir.Loss, er
 		})
 	}
 	losses = append(losses, usageLosses(resp.Usage)...)
+	if resp.Resumption != nil {
+		losses = append(losses, ir.Loss{
+			Path: "stop_details.resumption", Field: "resumption",
+			Reason: ir.LossUnsupportedSemantic, Detail: ir.ResumptionLossDetail,
+		})
+	}
 
 	return &Response{
 		Model:   o.models.Map(resp.Model),

@@ -42,6 +42,7 @@ type StreamDecoder struct {
 	stop         ir.StopReason
 	stopSeq      string
 	usage        ir.Usage
+	resumption   *ir.Resumption
 	stopped      bool // message_stop fed
 	flushed      bool
 }
@@ -375,6 +376,26 @@ func (d *StreamDecoder) feed(ev *StreamEvent) ([]ir.Event, error) {
 		if loss != nil {
 			d.losses = append(d.losses, *loss)
 		}
+		if ev.Delta.StopDetails != nil {
+			if ev.Delta.StopDetails.Resumption != nil {
+				resumption, resumptionLoss, err := decodeResponseResumption(ev.Delta.StopDetails.Resumption)
+				if err != nil {
+					return nil, err
+				}
+				d.resumption = resumption
+				if resumptionLoss != nil {
+					resumptionLoss.Path = "delta." + resumptionLoss.Path
+					d.losses = append(d.losses, *resumptionLoss)
+				}
+			} else {
+				d.losses = append(d.losses, ir.Loss{
+					Path:   "delta.stop_details",
+					Field:  "stop_details",
+					Reason: ir.LossUnmappedField,
+					Detail: "stop_details is not mapped on the streaming path without a resumption object",
+				})
+			}
+		}
 		d.stop = stop
 		d.stopSeq = ev.Delta.StopSequence
 		if ev.Usage != nil {
@@ -393,7 +414,7 @@ func (d *StreamDecoder) feed(ev *StreamEvent) ([]ir.Event, error) {
 			return nil, fmt.Errorf("anthropic: message_stop without a preceding message_delta")
 		}
 		d.stopped = true
-		delta := ir.MessageDelta{StopReason: d.stop, Usage: d.usage}
+		delta := ir.MessageDelta{StopReason: d.stop, Usage: d.usage, Resumption: d.resumption}
 		if d.stop == ir.StopSequence {
 			// IR schema rule: StopSequence only when the reason is
 			// stop_sequence (same conditional as Response.StopSequence).

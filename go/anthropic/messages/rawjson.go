@@ -126,6 +126,7 @@ type rawRequestShadow struct {
 	CacheControl      json.RawMessage        `json:"cache_control"`
 	OutputConfig      *OutputConfigWire      `json:"output_config"`
 	ContextManagement *ContextManagementWire `json:"context_management"`
+	Resumption        *ResumptionWire        `json:"resumption"`
 }
 
 func DecodeRequestJSON(raw []byte, opts ...Option) (*ir.Request, []ir.Loss, error) {
@@ -152,6 +153,7 @@ func DecodeRequestJSON(raw []byte, opts ...Option) (*ir.Request, []ir.Loss, erro
 		CacheControl:      shadow.CacheControl,
 		OutputConfig:      shadow.OutputConfig,
 		ContextManagement: shadow.ContextManagement,
+		Resumption:        shadow.Resumption,
 	}
 	if len(shadow.Metadata) > 0 && string(shadow.Metadata) != "null" {
 		wire.Metadata = shadow.Metadata
@@ -1020,10 +1022,10 @@ func schemaForRawTypeSeen(t reflect.Type, seen map[reflect.Type]*rawJSONSchema) 
 		schema := &rawJSONSchema{variantConstant: true}
 		seen[t] = schema
 		schema.variant = func(node *rawJSONNode) *rawJSONSchema {
-			return rawObjectSchema(t, []string{"id", "type", "role", "model", "content", "stop_reason", "stop_sequence", "stop_details", "usage"},
+			return rawObjectSchema(t, []string{"id", "type", "role", "model", "content", "stop_reason", "stop_sequence", "stop_details", "incomplete_content", "usage"},
 				map[string]*rawJSONSchema{
 					"content":      {items: schemaForResponseBlock(seen)},
-					"stop_details": rawObjectSchema(reflect.TypeOf(StopDetailsWire{}), []string{"type", "category", "explanation"}, nil, seen),
+					"stop_details": rawObjectSchema(reflect.TypeOf(StopDetailsWire{}), []string{"type", "category", "explanation", "resumption"}, nil, seen),
 				},
 				seen)
 		}
@@ -1048,7 +1050,10 @@ func schemaForRawTypeSeen(t reflect.Type, seen map[reflect.Type]*rawJSONSchema) 
 						"citation": citationSchema(seen),
 					}, seen)
 			default:
-				return rawObjectSchema(t, []string{"stop_reason", "stop_sequence"}, nil, seen)
+				return rawObjectSchema(t, []string{"stop_reason", "stop_sequence", "stop_details"},
+					map[string]*rawJSONSchema{
+						"stop_details": rawObjectSchema(reflect.TypeOf(StopDetailsWire{}), []string{"type", "category", "explanation", "resumption"}, nil, seen),
+					}, seen)
 			}
 		}
 		return schema
@@ -1135,7 +1140,7 @@ func schemaForRawTypeSeen(t reflect.Type, seen map[reflect.Type]*rawJSONSchema) 
 			}
 		case reflect.TypeOf(Response{}):
 			schema.fields["content"] = &rawJSONSchema{items: schemaForResponseBlock(seen)}
-			schema.fields["stop_details"] = rawObjectSchema(reflect.TypeOf(StopDetailsWire{}), []string{"type", "category", "explanation"}, nil, seen)
+			schema.fields["stop_details"] = rawObjectSchema(reflect.TypeOf(StopDetailsWire{}), []string{"type", "category", "explanation", "resumption"}, nil, seen)
 		}
 		return schema
 	default:

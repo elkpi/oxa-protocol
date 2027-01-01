@@ -60,14 +60,15 @@ func NewStreamEncoder(opts ...Option) *StreamEncoder {
 // keeps empty input_json_delta fragments present on the wire.
 func (d StreamDelta) MarshalJSON() ([]byte, error) {
 	type deltaWire struct {
-		Type         string  `json:"type,omitempty"`
-		Text         string  `json:"text,omitempty"`
-		PartialJSON  *string `json:"partial_json,omitempty"`
-		Thinking     string  `json:"thinking,omitempty"`
-		Signature    string  `json:"signature,omitempty"`
-		Citation     any     `json:"citation,omitempty"`
-		StopReason   string  `json:"stop_reason,omitempty"`
-		StopSequence string  `json:"stop_sequence,omitempty"`
+		Type         string           `json:"type,omitempty"`
+		Text         string           `json:"text,omitempty"`
+		PartialJSON  *string          `json:"partial_json,omitempty"`
+		Thinking     string           `json:"thinking,omitempty"`
+		Signature    string           `json:"signature,omitempty"`
+		Citation     any              `json:"citation,omitempty"`
+		StopReason   string           `json:"stop_reason,omitempty"`
+		StopSequence string           `json:"stop_sequence,omitempty"`
+		StopDetails  *StopDetailsWire `json:"stop_details,omitempty"`
 	}
 	wire := deltaWire{
 		Type:         d.Type,
@@ -77,6 +78,7 @@ func (d StreamDelta) MarshalJSON() ([]byte, error) {
 		Citation:     d.Citation,
 		StopReason:   d.StopReason,
 		StopSequence: d.StopSequence,
+		StopDetails:  d.StopDetails,
 	}
 	if d.Type == DeltaTypeInputJSONDelta || d.PartialJSON != "" {
 		partial := d.PartialJSON
@@ -438,7 +440,15 @@ func (e *StreamEncoder) apply(ev ir.Event) ([]*StreamEvent, []ir.Loss, error) {
 			return nil, nil, fmt.Errorf("anthropic: %w", err)
 		}
 		e.deltaSeen = true
-		return []*StreamEvent{{Type: EventTypeMessageDelta, Delta: &StreamDelta{StopReason: reason, StopSequence: seq}, Usage: &UsageWire{
+		var stopDetails *StopDetailsWire
+		if event.Resumption != nil {
+			wireResumption, err := encodeResponseResumption(event.Resumption)
+			if err != nil {
+				return nil, nil, err
+			}
+			stopDetails = &StopDetailsWire{Type: reason, Resumption: wireResumption}
+		}
+		return []*StreamEvent{{Type: EventTypeMessageDelta, Delta: &StreamDelta{StopReason: reason, StopSequence: seq, StopDetails: stopDetails}, Usage: &UsageWire{
 			InputTokens:              event.Usage.InputTokens,
 			OutputTokens:             event.Usage.OutputTokens,
 			CacheCreationInputTokens: event.Usage.CacheCreationInputTokens,

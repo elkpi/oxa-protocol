@@ -1029,6 +1029,9 @@ func encodeResponse(resp *ir.Response, citations []ir.WebCitation, opts ...Optio
 	} else if incomplete != nil {
 		out.Status = StatusIncomplete
 	}
+	if resp.Resumption != nil {
+		losses = append(losses, loss("stop_details.resumption", "resumption", ir.LossUnsupportedSemantic, ir.ResumptionLossDetail))
+	}
 	return out, losses, nil
 }
 

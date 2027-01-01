@@ -706,6 +706,12 @@ func encodeRequestNative(req *ir.Request, wire *Request) ([]ir.Loss, error) {
 					wire.ToolChoice.HasDisableParallelToolUse = true
 				}
 			}
+		case ir.NativeKindResumption:
+			wireResumption, err := encodeRequestResumption(n)
+			if err != nil {
+				return nil, err
+			}
+			wire.Resumption = wireResumption
 		default:
 			losses = append(losses, ir.Loss{
 				Path:   fmt.Sprintf("native[%d]", i),

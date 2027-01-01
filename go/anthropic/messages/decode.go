@@ -35,6 +35,11 @@ func DecodeRequest(wire *Request, opts ...Option) (*ir.Request, []ir.Loss, error
 		Params:   ir.Params{MaxTokens: &maxTokens},
 		Metadata: metadata,
 	}
+	resumptionLosses, err := decodeRequestResumption(wire.Resumption, req)
+	if err != nil {
+		return nil, nil, err
+	}
+	losses = append(losses, resumptionLosses...)
 	declaredTools := make(map[string]bool)
 	customTools := make(map[string]bool)
 	nativeTools := make(map[string]bool)
@@ -1189,6 +1194,24 @@ func DecodeResponse(wire *Response, opts ...Option) (*ir.Response, []ir.Loss, er
 				Category: cat,
 			})
 		}
+	}
+	if wire.StopDetails != nil && wire.StopDetails.Resumption != nil {
+		resumption, resumptionLoss, err := decodeResponseResumption(wire.StopDetails.Resumption)
+		if err != nil {
+			return nil, nil, err
+		}
+		resp.Resumption = resumption
+		if resumptionLoss != nil {
+			losses = append(losses, *resumptionLoss)
+		}
+	}
+	if len(wire.IncompleteContent) > 0 {
+		losses = append(losses, ir.Loss{
+			Path:   "incomplete_content",
+			Field:  "incomplete_content",
+			Reason: ir.LossUnmappedField,
+			Detail: ir.IncompleteContentLossDetail,
+		})
 	}
 	resp.StopReason = stop
 	resp.StopSequence = wire.StopSequence
