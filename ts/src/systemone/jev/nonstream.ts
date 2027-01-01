@@ -16,6 +16,8 @@ import {
   phaseOmissions,
   validateBlockStandardFields,
   validateUsage,
+  validateToolChangeAvailability,
+  COMPACTION_ITEM_LOSS_DETAIL,
   type Block,
   type Message,
   type Request,
@@ -703,6 +705,7 @@ export function encodeRequest(
     fail(
       'async tool result "running" has no equivalent on the target face (spec/12 N-AN-24)',
     );
+  validateToolChangeAvailability(request);
   for (
     let messageIndex = 0;
     messageIndex < request.messages.length;
@@ -785,6 +788,13 @@ function requestLosses(request: Request): Loss[] {
       detail: "N-JEV-10: no Jev equivalent",
     });
   if ((request.native?.length ?? 0) > 0) losses.push(jev10("native", "native"));
+  for (const [i] of (request.compaction_items ?? []).entries())
+    losses.push({
+      path: `compaction_items[${i}]`,
+      field: "type",
+      reason: "unsupported-semantic",
+      detail: COMPACTION_ITEM_LOSS_DETAIL,
+    });
   if ((request.tool_change_groups?.length ?? 0) > 0)
     losses.push({
       path: "tool_change_groups",
@@ -800,9 +810,18 @@ function stateFromIR(
   questions: Readonly<Record<string, JevQuestion>>,
 ): { state: string; losses: Loss[] } {
   const sysParts: string[] = [];
-  for (const block of request.system ?? []) {
+  const nativeLosses: Loss[] = [];
+  (request.system ?? []).forEach((block, i) => {
     if (block.text !== "") sysParts.push(block.text);
-  }
+    (block.native ?? []).forEach((ann, k) =>
+      nativeLosses.push({
+        path: `system[${i}].native[${k}]`,
+        field: ann.kind,
+        reason: "unmapped-field",
+        detail: "Jev has no native annotation representation",
+      }),
+    );
+  });
   if (sysParts.length === 0) fail("EncodeRequest requires system text");
 
   const expected = new Map<string, string>();
@@ -833,7 +852,10 @@ function stateFromIR(
         "N-JEV-10: not the derived question rendering; Jev has no conversation turns",
     });
   }
-  return { state: stripTemplate(sysParts.join("\n\n")), losses };
+  return {
+    state: stripTemplate(sysParts.join("\n\n")),
+    losses: [...nativeLosses, ...losses],
+  };
 }
 
 // isDerivedQuestionRendering reports whether the message's content is exactly
@@ -1080,7 +1102,10 @@ export function encodeResponse(
       path: `content[${index}]`,
       field: "type",
       reason: "unsupported-semantic",
-      detail: "N-JEV-15: non-text blocks are excluded from answers",
+      detail:
+        block.type === "compaction_item"
+          ? COMPACTION_ITEM_LOSS_DETAIL
+          : "N-JEV-15: non-text blocks are excluded from answers",
     });
   });
   if (texts.length === 0) fail("response has no text content");
