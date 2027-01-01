@@ -16,7 +16,7 @@ fn invalid_tool_changes_and_positions_are_rejected() {
 }
 
 #[test]
-fn out_of_range_compaction_items_are_rejected() {
+fn invalid_compaction_items_are_rejected() {
     for after in [-2, 1] {
         let input = format!(
             r#"{{"specVersion":"0.3.0","model":"m","messages":[{{"role":"user","content":[{{"type":"text","text":"go"}}]}}],"compaction_items":[{{"encrypted_content":"cipher","after_message":{after}}}]}}"#
@@ -26,9 +26,17 @@ fn out_of_range_compaction_items_are_rejected() {
             "accepted after_message {after}"
         );
     }
+    let empty = r#"{"specVersion":"0.3.0","model":"m","messages":[{"role":"user","content":[{"type":"text","text":"go"}]}],"compaction_items":[{"encrypted_content":"","after_message":-1}]}"#;
+    assert!(
+        from_json::<Request>(empty).is_err(),
+        "accepted empty encrypted_content"
+    );
     let valid = r#"{"specVersion":"0.3.0","model":"m","messages":[{"role":"user","content":[{"type":"text","text":"go"}]}],"compaction_items":[{"encrypted_content":"cipher","after_message":-1}]}"#;
     let mut request = from_json::<Request>(valid).unwrap();
     request.compaction_items[0].after_message = 1;
+    assert!(oxa_ir::validate_tool_availability(&request).is_err());
+    request.compaction_items[0].after_message = -1;
+    request.compaction_items[0].encrypted_content.clear();
     assert!(oxa_ir::validate_tool_availability(&request).is_err());
 }
 
