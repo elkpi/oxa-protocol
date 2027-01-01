@@ -600,6 +600,9 @@ func (e *encoder) item(block ir.Block, path string) (any, bool, error) {
 		}
 		e.losses = append(e.losses, ir.AudioNativeOmissionLosses(block, path, "interactions")...)
 		return map[string]any{"type": "audio", "mime_type": block.Source.MediaType, "data": block.Source.Data}, true, nil
+	case ir.CompactionBlock:
+		e.loss(path, "type", ir.LossUnsupportedSemantic, "Anthropic compaction block cannot be represented on the target face")
+		return nil, false, nil
 	default:
 		e.loss(path, "type", ir.LossUnsupportedSemantic, "Interactions has no representation for this block")
 		return nil, false, nil
