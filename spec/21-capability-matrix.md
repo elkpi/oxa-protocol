@@ -273,10 +273,34 @@ Gemini grounding 网页引用是显式入口的非文档 `WebCitation` 伴随数
 - Interactions `system_input`（N-IX-23）：同脸向量
   `interactions.nonstream.system-input-request-to-ir`、
   `interactions.nonstream.system-input-request-from-ir`、
-  `interactions.nonstream.system-input-empty-to-ir`；跨面向量
+  `interactions.nonstream.system-input-empty-to-ir`、
+  `interactions.nonstream.system-input-losses-to-ir`、
+  `interactions.nonstream.system-input-audio-content-to-ir`、
+  `interactions.nonstream.system-input-tail-to-ir`、
+  `interactions.nonstream.system-input-tail-from-ir`、
+  `interactions.nonstream.system-input-encode-losses-from-ir`；跨面向量
   `cross.nonstream.interactions-to-anthropic-system-input-request`、
   `cross.nonstream.anthropic-to-interactions-mid-conversation-system-request`、
+  `cross.nonstream.anthropic-to-interactions-tail-system-request`、
   `cross.nonstream.interactions-to-chatcompletions-system-input-request`。
+- Compaction 与 tool-native 静默丢弃补齐（N-GM-38、N-IX-24、N-R-22、N-JEV-10）：
+  `cross.nonstream.responses-to-gemini-compaction-item-request`、
+  `cross.nonstream.responses-to-interactions-compaction-item-request`、
+  `jev.nonstream.compaction-item-loss-request-from-ir`、
+  `cross.nonstream.anthropic-to-gemini-compaction-block-request`、
+  `cross.nonstream.anthropic-to-interactions-compaction-block-request`、
+  `cross.nonstream.anthropic-to-gemini-tool-native-request` 与
+  `cross.nonstream.anthropic-to-interactions-tool-native-request`。
+- Review 补充向量：`interactions.nonstream.system-input-google-native-loss-from-ir`、
+  `interactions.nonstream.system-input-assistant-boundary-loss-from-ir`、
+  `interactions.nonstream.request-native-host-losses-from-ir`、
+  `gemini.nonstream.request-native-host-losses-from-ir`、
+  `jev.nonstream.system-native-loss-request-from-ir`；compaction 响应与流式
+  向量分别为 `gemini.nonstream.compaction-item-loss-response-from-ir`、
+  `interactions.nonstream.compaction-item-loss-response-from-ir`、
+  `jev.nonstream.compaction-item-loss-response-from-ir`、
+  `gemini.stream.compaction-item-loss-from-ir` 和
+  `interactions.stream.compaction-item-loss-from-ir`。
 - `tool_change_groups` 的既有静默丢弃补齐（N-GM-35、N-IX-23、N-JEV-10）：
   `cross.nonstream.anthropic-to-gemini-mid-conversation-system-request`、
   `cross.nonstream.anthropic-to-interactions-mid-conversation-system-request`、

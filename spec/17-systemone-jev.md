@@ -103,8 +103,12 @@ line, a criteria line, or blank, and its question (id, type) set equals
 the reconstructed questions'; any other user message content, and all
 assistant/tool message content, has no Jev destination and records one
 N-JEV-10 `unsupported-semantic` loss per message, including messages carrying audio as described in [19](19-audio-input.md). Sampling parameters,
-tools, tool choice, metadata, native annotations, and positional tool
-availability changes (`tool_change_groups`) record losses (N-JEV-10).
+tools, tool choice, metadata, and native annotations record their N-JEV-10 losses; positional tool
+availability changes (`tool_change_groups`) record one `unsupported-semantic` loss at
+`tool_change_groups`, field `tool_change_groups`, when the list is non-empty (§8).
+Each omitted native annotation on a system block records an `unmapped-field`
+loss at `system[i].native[k]`, field equal to the annotation's kind, detail
+`Jev has no native annotation representation`.
 
 ## 4. Response Field Mapping
 
@@ -127,7 +131,10 @@ The reverse direction parses model output back into typed answers:
 
 - All `TextBlock`s concatenate in order; the result MUST parse as a
   non-empty JSON object of answer objects, else a structural error. An
-  empty content list is a structural error.
+  empty content list is a structural error. A Responses `CompactionItemBlock`
+  is omitted with one `unsupported-semantic` loss at `content[i]`, field
+  `type`, detail `Responses compaction item cannot be represented on the
+  target face` (spec/11 N-R-22); other non-text blocks follow N-JEV-15.
 - **Answer completeness.** With `WithQuestions` context installed, every
   supported-type question (noul/choice/score) MUST have an answer keyed
   by its ID; a missing key is a structural error. Box and unsupported-type
@@ -279,6 +286,7 @@ Buckets follow [spec/02 §9](02-loss-policy.md#9-loss-conventions--derived-and-e
 | IR tools / tool_choice / metadata / native annotations | unmapped-field | IR → request | N-JEV-10: no Jev equivalent |
 | IR native resumption annotation (spec/12 N-AN-25) | unmapped-field | IR → request | N-JEV-10: no Jev equivalent (one loss at `native`, field `native`) |
 | IR positional tool changes (`tool_change_groups`) | unsupported-semantic | IR → request | N-JEV-10: positional availability has no Jev equivalent (one loss at `tool_change_groups`, field `tool_change_groups`, when the list is non-empty) |
+| `Request.CompactionItems` (spec/11 N-R-22) | unsupported-semantic | IR → request | one loss per item at `compaction_items[i]`, field `type`, detail `Responses compaction item cannot be represented on the target face` |
 | request carrying `status: "running"` tool result (spec/12 N-AN-24) | structural error | IR → request | async tool results have no Jev representation; no document is produced |
 | IR response resumption (spec/12 N-AN-25) | unsupported-semantic | IR → response | Anthropic resumption token has no equivalent on the target face (path `stop_details.resumption`, field `resumption`) |
 | non-derived user, assistant, and tool message content | unsupported-semantic | IR → request | N-JEV-10: not the derived question rendering; Jev has no conversation turns |

@@ -193,15 +193,23 @@ step in a response is not mapped (N-IX-5, N-IX-12).
   video, or an item N-IX-4 drops) records one `unsupported-semantic` loss at
   its item path, field `type` (detail `Interactions system_input content has
   no supported IR representation` for media that N-IX-4 would otherwise
-  map), and is not stored. `added_tools`, when present, MUST be an array;
+  map), and is not stored. A `system_input` is not user content, so a
+  `content` `audio` item always takes the N-IX-4 drop detail
+  (`Interactions media has no supported IR representation`), regardless of
+  the input-audio option (spec/19 N-AUD-5 applies only to user content).
+  `added_tools`, when present, MUST be an array;
   each entry follows the N-IX-8 tool rules: a `function` tool becomes a
   `ToolChange{op: "add"}`; any other type records one `unsupported-semantic`
-  loss at the entry, field `type`, and is dropped. `removed_tools`, when
+  loss at the entry, field `type`, and is dropped as one unsupported unit
+  that does not also report its own members (N-IX-8, N-IX-12).
+  `removed_tools`, when
   present, MUST be an array; every entry MUST be an object with
   `type: "function"` and a non-empty string `name` (otherwise a structural
   error) and becomes a `ToolChange{op: "remove"}` with a `tool_reference`
-  to that name. Unknown members of the step, its content items, and its
-  tool entries report one `unmapped-field` loss at their exact path. The
+  to that name. Unknown members of the step and of its content items report
+  one `unmapped-field` loss at their exact path, as do unknown members of a
+  mapped tool entry (a function `added_tools` entry and every
+  `removed_tools` entry). The
   parts of the group are ordered: content text parts in order, then
   `removed_tools` changes in order, then `added_tools` changes in order.
   The step decodes to one `Request.ToolChangeGroups` entry with
@@ -213,20 +221,38 @@ step in a response is not mapped (N-IX-5, N-IX-12).
   object or at index 0 of a step array) is a structural error.
   `Request.Tools` is not modified by `added_tools` or `removed_tools`.
 
-- **Encode.** Each `Request.ToolChangeGroups` entry at a valid position
-  (spec/01 §3.9) is written as a `system_input` step directly before the
+- **Encode.** The request encoder MUST reject a structurally invalid group
+  (`message_index` out of range, `content_index < -1`, or a `content_index
+  >= 0` position outside its message) with a structural error, exactly as
+  the IR validator does (spec/01 §3.9). Each remaining entry at a valid
+  position is written as a `system_input` step directly before the
   steps of the user message at `message_index`. A valid position is
-  `content_index == -1`, `message_index` inside `messages`, and
-  `messages[message_index].Role == "user"` with `message_index > 0` (a
+  `content_index == -1` with `message_index > 0`, and either `message_index`
+  inside `messages` where `messages[message_index].Role == "user"`, or
+  `message_index` equal to the number of messages, in which case the step
+  is appended after the last step (a
   group before the first message would produce a leading `system_input`,
-  which the decoder rejects). Text parts become `content` text items in
+  which the decoder rejects). A group before an assistant message is not
+  shifted to another boundary: its parts report the losses below, even when
+  it came from decoding a `system_input` at that boundary. Text parts become `content` text items in
   order; remove changes become `removed_tools` `{type: "function", name}`
   entries in order; add changes with a function tool become `added_tools`
   entries in order (`removed_tools` is processed before `added_tools` by
   the API; the fields are separate arrays). A function tool requires a
   non-empty name and an object `parameters` (structural error otherwise);
   its `strict` reports one `unmapped-field` loss at the tool's `.strict`
-  path. A group `id` is written as the step's `id` string and group `extra`
+  path. A representable part's native annotations (`part.native[k]`,
+  `change.native[k]`, `change.tool.native[k]`) each report one
+  `unmapped-field` loss at that path with the annotation's `kind` as the
+  field and the detail `Interactions has no native annotation representation`,
+  including for annotations whose source is `google`;
+  a non-empty `change.extra`, `change.tool_extra`,
+  `change.definition_extra`, or `change.ref.extra` reports one
+  `unmapped-field` loss at that property with the detail
+  `source-native tool change extension cannot be represented on the target face`. A part
+  reported as unrepresentable is one `unsupported-semantic` unit and does
+  not also report these members (N-IX-12). A group `id` is written as the
+  step's `id` string and group `extra`
   members are written at the step top level, with no loss. A group at an
   invalid position, an empty group, or a part that cannot be represented
   records the same part-level `unsupported-semantic` losses as
@@ -235,9 +261,25 @@ step in a response is not mapped (N-IX-5, N-IX-12).
   `type`), tool change `positional tool availability change cannot be
   represented on the target face` (field `op`), and empty group
   `empty positional tool group cannot be represented on the target face`
-  (field `tools`); no step is emitted for them. Non-function add tools and
+  (field `tools`); no step is emitted for them, and such a group does not
+  record separate losses for its `id` or `extra` (the N-AN-22 convention).
+  Non-function add tools and
   non-`tool_reference` removals are unrepresentable parts. `Request.Tools`
   is not mutated.
+
+**N-IX-24.** Anthropic compaction blocks, Responses compaction items, and
+native annotations on a function tool have no Interactions representation.
+A `CompactionBlock` in `messages[i].content[j]` reports one
+`unsupported-semantic` loss at the block path, field `type`, with the
+detail `Anthropic compaction block cannot be represented on the target
+face`, and the message's remaining blocks still encode. Each
+`Request.CompactionItems` entry reports one `unsupported-semantic` loss at
+`compaction_items[i]`, field `type`, with the detail `Responses compaction
+item cannot be represented on the target face`. On a function tool, a
+native annotation whose source is not `google` reports one `unmapped-field`
+loss at `tools[i].native[k]` (field = the annotation's `kind`, detail
+`Interactions has no native annotation representation`) and is dropped; the
+tool still encodes (N-IX-15).
 
 ## 4. Response decode — Interactions → IR
 
@@ -359,7 +401,17 @@ each report one `unmapped-field` loss. `tool_choice` modes `auto`, `any`, and
 reports one `unmapped-field` loss and is omitted. A `ToolChoice` whose
 `disable_parallel` is explicitly set reports one `unmapped-field` loss at
 `tool_choice`, field `disable_parallel`, because Interactions has no parallel
-tool control.
+tool control. Non-empty `Request.Metadata` records one `unmapped-field`
+loss at `metadata`, field `metadata`, detail `Interactions has no metadata
+field`. A system block or retained text, thinking, image, document, tool-use,
+or tool-result block, including retained text inside a tool result, records
+one `unmapped-field` loss for each omitted native annotation at its exact
+`<host>.native[k]` path, field equal to the annotation's kind, detail
+`Interactions has no native annotation representation`. The projected
+Google `function_response` annotation is exempt under spec/15 §3.9; its
+projection is already carried by the tool result. Do not report individual
+annotations when their entire host block is omitted. Retained audio uses the
+existing N-AUD-5 annotation rules.
 
 **N-IX-16.** `previous_interaction_id` is written only from its native
 annotation. Encoding it to any other face reports one

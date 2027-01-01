@@ -351,6 +351,9 @@ Each group has `message_index`, `content_index`, and `parts`, with optional
 an index equal to the number of messages with -1 means after the conversation.
 Otherwise it identifies the boundary before that content index, including the
 boundary after the last block. Groups at the same boundary retain list order.
+Every request encoder MUST reject a group whose position is outside these
+bounds or whose change does not have exactly one valid tool or reference;
+this includes directly constructed in-memory requests.
 
 A part is `{"type":"text","text":...}` or
 `{"type":"tool_change","change":...}`. A change has `op` equal to `add`
