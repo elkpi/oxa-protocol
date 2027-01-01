@@ -5,8 +5,8 @@ use std::collections::BTreeSet;
 use serde_json::{Value, json};
 
 use oxa_ir::{
-    AudioSource, Block, Loss, LossReason, Message as IrMessage, Role, SystemBlock, ToolChoice,
-    ToolChoiceMode, ToolType,
+    AudioSource, Block, Loss, LossReason, Message as IrMessage, Role, SystemBlock,
+    TOOL_RESULT_STATUS_FAILED, ToolChoice, ToolChoiceMode, ToolType,
 };
 
 use crate::error::Error;
@@ -1348,7 +1348,7 @@ pub(crate) fn encode_tool_result(block: &Block, path: &str) -> (Message, Vec<Los
                 )
             }
         };
-        if status.as_deref() == Some("failed") {
+        if status.as_deref() == Some(TOOL_RESULT_STATUS_FAILED) {
             losses.push(loss(
                 format!("{path}.status"),
                 "status",

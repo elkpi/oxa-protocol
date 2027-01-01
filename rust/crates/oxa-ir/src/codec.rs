@@ -6,6 +6,10 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 
+use crate::signature::{
+    TOOL_RESULT_STATUS_COMPLETED, TOOL_RESULT_STATUS_FAILED, TOOL_RESULT_STATUS_RUNNING,
+};
+
 /// The IR contract version emitted by this crate (spec/01 §6).
 pub const SPEC_VERSION: &str = "0.3.0";
 
@@ -226,17 +230,19 @@ fn check_block_shapes(document: &Value) -> Result<(), Error> {
                     .unwrap_or(false);
                 match status {
                     "" => {}
-                    "failed" if !is_error => {
+                    TOOL_RESULT_STATUS_FAILED if !is_error => {
                         return Err(Error::Custom(
                             "ir: tool_result status \"failed\" implies is_error".into(),
                         ));
                     }
-                    "running" | "completed" if is_error => {
+                    TOOL_RESULT_STATUS_RUNNING | TOOL_RESULT_STATUS_COMPLETED if is_error => {
                         return Err(Error::Custom(format!(
                             "ir: tool_result status {status:?} conflicts with is_error"
                         )));
                     }
-                    "failed" | "running" | "completed" => {}
+                    TOOL_RESULT_STATUS_FAILED
+                    | TOOL_RESULT_STATUS_RUNNING
+                    | TOOL_RESULT_STATUS_COMPLETED => {}
                     other => {
                         return Err(Error::Custom(format!(
                             "ir: invalid tool_result status {other:?}"
@@ -249,7 +255,12 @@ fn check_block_shapes(document: &Value) -> Result<(), Error> {
                     check_blocks(output, allow_audio)?;
                 }
                 let status = block.get("status").and_then(Value::as_str).unwrap_or("");
-                if !matches!(status, "" | "running" | "completed" | "failed") {
+                if !matches!(
+                    status,
+                    "" | TOOL_RESULT_STATUS_RUNNING
+                        | TOOL_RESULT_STATUS_COMPLETED
+                        | TOOL_RESULT_STATUS_FAILED
+                ) {
                     return Err(Error::Custom(format!(
                         "ir: invalid custom_tool_result status {status:?}"
                     )));
@@ -733,9 +744,7 @@ pub fn to_json<T: Serialize>(value: &T) -> Result<String, Error> {
     if document.get("messages").is_some() {
         let request: crate::Request = serde_json::from_str(&serde_json::to_string(&document)?)?;
         crate::validate_tool_availability(&request)?;
-        if crate::signature::has_status_or_custom(&request) {
-            crate::validate_tool_pairs(&request)?;
-        }
+        crate::validate_custom_conversation(&request)?;
     }
     check_citations(&document)?;
     check_params(&document)?;
@@ -765,9 +774,7 @@ pub fn from_json<T: DeserializeOwned>(json: &str) -> Result<T, Error> {
     if document.get("messages").is_some() {
         let request: crate::Request = serde_json::from_str(&serde_json::to_string(&document)?)?;
         crate::validate_tool_availability(&request)?;
-        if crate::signature::has_status_or_custom(&request) {
-            crate::validate_tool_pairs(&request)?;
-        }
+        crate::validate_custom_conversation(&request)?;
     }
     check_citations(&document)?;
     check_params(&document)?;

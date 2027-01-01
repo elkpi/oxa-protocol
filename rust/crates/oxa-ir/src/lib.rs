@@ -78,7 +78,11 @@ pub use signature::{
     SignatureRef, SignatureSubject, SignatureTarget, bind_signature, block_signature,
     call_fingerprint, encode_strict_request_with_signatures, has_running_tool_results,
     request_signature_ref, response_signature_bindings, response_signature_ref,
-    signature_fingerprint, signature_subject, validate_async_tool_pairing, validate_tool_pairs,
+    signature_fingerprint, signature_subject, validate_async_tool_pairing,
+    validate_custom_conversation, validate_tool_pairs,
+};
+pub use signature::{
+    TOOL_RESULT_STATUS_COMPLETED, TOOL_RESULT_STATUS_FAILED, TOOL_RESULT_STATUS_RUNNING,
 };
 pub use standard_fields::{
     MESSAGE_PHASE_COMMENTARY, MESSAGE_PHASE_FINAL_ANSWER, THINKING_KIND_REASONING_TEXT,
