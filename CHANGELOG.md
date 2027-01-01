@@ -5,6 +5,60 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v4.6.0] - 2027-01-02
+
+### Added
+
+- Anthropic resumption tokens (spec/01 §4.1/§5.1, spec/12 N-AN-25, spec/15
+  §3.10, spec/20 §5): a request `resumption` option (`enabled` / `disabled`,
+  optional token; an empty-string token is present) is retained as an
+  Anthropic `NativeAnnotation` (`kind: "resumption"`) with its wire shape and
+  records one `unsupported-semantic` decode loss; same-face encode restores it
+  with no loss and other faces report the annotation's omission loss (Jev
+  uses its existing N-JEV-10 `unmapped-field` at `native`/`native`). A
+  response `stop_details.resumption` object maps to the optional
+  `Response.Resumption` / `MessageDelta.Resumption` IR object (`type`
+  required, opaque `token` optional; an empty-string token is present),
+  independently of `stop_reason` and `stop_details.type`; an unknown `type`
+  is preserved with one `unmapped-value` loss; the token never appears in a
+  loss detail. Streaming reads it from
+  `message_delta.delta.stop_details.resumption` and writes it back on the
+  same field. `incomplete_content` is view-only and dropped with one
+  `unmapped-field` loss; the encoder never writes it. Other faces omit
+  `Response.Resumption` and `MessageDelta.Resumption` with one
+  `unsupported-semantic` loss at `stop_details.resumption`, field
+  `resumption`. The IR contract stays `0.3.0`.
+
+- Interactions `system_input` steps (spec/22 N-IX-23): request `system_input`
+  steps map to positional `Request.ToolChangeGroups` entries (text parts, then
+  `removed_tools`, then function `added_tools`); leading steps are structural
+  errors and an empty step produces an empty group. Encode validates group
+  positions and tool-change shapes, writes valid groups before the user
+  message at their position (or after the last step when `message_index`
+  equals the message count), preserves group `id`/`extra`, and reports omitted
+  part members. Groups before an assistant message report part-level losses at
+  their original position. Gemini and Jev encoders now report positional
+  tool-change losses instead of silently dropping `ToolChangeGroups`.
+
+- Compaction and tool-native omission coverage (spec/18 N-GM-38, spec/22
+  N-IX-24, spec/17 §8, spec/11 N-R-22/§3.9): Gemini, Interactions, and Jev
+  report `Request.CompactionItems` at `compaction_items[i]`; Gemini and
+  Interactions name Anthropic `CompactionBlock` with the N-CC-17 detail and
+  function tools report foreign native annotations. Retained system/message
+  hosts report omitted native annotations; `Request.Metadata` reports its
+  omission; other faces use the N-R-22 compaction-item loss for responses and
+  streams while keeping native block indexes contiguous. Request encoders
+  reject invalid tool-change positions and shapes, compaction-item placement
+  and field shapes, and empty `compaction_items` ciphertext. The shared suite
+  is 1207 vectors.
+
+- Rust migration (4.6.0): `oxa_ir::Response` and `Event::MessageDelta` gain
+  `resumption: Option<Resumption>`; `oxa_ir` exports `Resumption` and the
+  resumption/native constants. Downstream struct literals and exhaustive
+  matches need the new field or `..`. `oxa_anthropic` wire structs gain
+  `resumption`, `stop_details`, and `incomplete_content` fields where
+  applicable.
+
 ## [v4.5.0] - 2027-01-01
 
 ### Added
