@@ -17,6 +17,7 @@ import {
   type Usage,
 } from "../../ir/index.js";
 import { RESUMPTION_LOSS_DETAIL } from "../../ir/native.js";
+import { COMPACTION_ITEM_LOSS_DETAIL } from "../../ir/types.js";
 import {
   integer,
   isJsonArray,
@@ -593,6 +594,7 @@ export class InteractionsStreamEncoder {
   #id = "";
   #model = "";
   #next = 0;
+  #wireNext = 0;
   #open = "";
   #blockKind = "";
   #citationLossed = false;
@@ -700,7 +702,7 @@ export class InteractionsStreamEncoder {
           value: [
             {
               event_type: "step.start",
-              index: integer(BigInt(this.#next)),
+              index: integer(BigInt(this.#wireNext)),
               step: {
                 type: "function_call",
                 id: block.id,
@@ -727,6 +729,21 @@ export class InteractionsStreamEncoder {
             },
           ],
         };
+      } else if (block.type === "compaction_item") {
+        if (!block.encrypted_content)
+          fail("interactions: compaction item encrypted_content is required");
+        this.#open = "drop";
+        return {
+          value: [],
+          losses: [
+            {
+              path: `events[${ordinal}].block`,
+              field: "type",
+              reason: "unsupported-semantic",
+              detail: COMPACTION_ITEM_LOSS_DETAIL,
+            },
+          ],
+        };
       } else {
         this.#open = "drop";
         if (this.#blockKind === "apply_patch") this.#callBlocksSeen = true;
@@ -745,20 +762,20 @@ export class InteractionsStreamEncoder {
       const value: JsonObject[] = [
         {
           event_type: "step.start",
-          index: integer(BigInt(this.#next)),
+          index: integer(BigInt(this.#wireNext)),
           step: { type: this.#open },
         },
       ];
       if (block.type === "text" && block.text)
         value.push({
           event_type: "step.delta",
-          index: integer(BigInt(this.#next)),
+          index: integer(BigInt(this.#wireNext)),
           delta: { type: "text", text: block.text },
         });
       else if (block.type === "thinking" && block.thinking)
         value.push({
           event_type: "step.delta",
-          index: integer(BigInt(this.#next)),
+          index: integer(BigInt(this.#wireNext)),
           delta: {
             type: "thought_summary",
             content: { type: "text", text: block.thinking },
@@ -812,7 +829,7 @@ export class InteractionsStreamEncoder {
         value: [
           {
             event_type: "step.delta",
-            index: integer(BigInt(this.#next)),
+            index: integer(BigInt(this.#wireNext)),
             delta: payload,
           },
         ],
@@ -853,21 +870,21 @@ export class InteractionsStreamEncoder {
         if (this.#fragments.length === 0)
           events.push({
             event_type: "step.delta",
-            index: integer(BigInt(this.#next)),
+            index: integer(BigInt(this.#wireNext)),
             delta: { type: "arguments_delta", arguments: this.#toolInput },
           });
       }
       if (this.#signature !== "") {
         events.push({
           event_type: "step.delta",
-          index: integer(BigInt(this.#next)),
+          index: integer(BigInt(this.#wireNext)),
           delta: { type: "thought_signature", signature: this.#signature },
         });
       }
       if (this.#signaturePending !== "") {
         events.push({
           event_type: "step.delta",
-          index: integer(BigInt(this.#next)),
+          index: integer(BigInt(this.#wireNext)),
           delta: {
             type: "thought_signature",
             signature: this.#signaturePending,
@@ -876,9 +893,10 @@ export class InteractionsStreamEncoder {
       }
       events.push({
         event_type: "step.stop",
-        index: integer(BigInt(this.#next)),
+        index: integer(BigInt(this.#wireNext)),
       });
       this.#next += 1;
+      this.#wireNext += 1;
       this.#open = "";
       this.#blockKind = "";
       this.#signature = "";
