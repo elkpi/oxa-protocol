@@ -37,6 +37,9 @@ func EncodeRequestJSON(req *ir.Request, opts ...Option) (json.RawMessage, []ir.L
 	if req == nil || req.Model == "" {
 		return nil, nil, fmt.Errorf("interactions: request model is required")
 	}
+	if ir.HasRunningToolResults(req) {
+		return nil, nil, fmt.Errorf("interactions: async tool result %q has no equivalent on the target face (spec/12 N-AN-24)", ir.ToolResultStatusRunning)
+	}
 	o := newOptions(opts...)
 	gate, err := o.signatures.RequestGate(req, ir.SignatureOriginInteractions, "interactions")
 	if err != nil {

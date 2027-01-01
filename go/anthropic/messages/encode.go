@@ -556,7 +556,7 @@ func encodeRequestBlock(block ir.Block, ref ir.SignatureRef, gate *ir.SignatureG
 				losses = append(losses, unsupportedBlockLoss(innerPath, inner))
 			}
 		}
-		res := BlockWire{Type: BlockTypeToolResult, ToolUseID: b.ToolUseID, Content: content}
+		res := BlockWire{Type: BlockTypeToolResult, ToolUseID: b.ToolUseID, Content: content, Status: b.Status}
 		if cc := getBlockCacheControl(b); len(cc) > 0 {
 			res.CacheControl = cc
 		}
@@ -896,6 +896,10 @@ func encodeToolResultBlock(result ir.ToolResultBlock, path string) (BlockWire, [
 	}
 	bw := BlockWire{
 		Type: BlockTypeToolResult, ToolUseID: result.ToolUseID, Content: content, IsError: result.IsError,
+	}
+	if result.Status != "" {
+		bw.Status = result.Status
+		bw.IsError = false
 	}
 	if cc := getBlockCacheControl(result); len(cc) > 0 {
 		bw.CacheControl = cc

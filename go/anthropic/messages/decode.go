@@ -251,6 +251,9 @@ func DecodeRequest(wire *Request, opts ...Option) (*ir.Request, []ir.Loss, error
 	if len(wire.StopSequences) > 0 {
 		req.Params.StopSequences = wire.StopSequences
 	}
+	if err := ir.ValidateAsyncToolPairing(req); err != nil {
+		return nil, nil, fmt.Errorf("anthropic: %w", err)
+	}
 	return req, losses, nil
 }
 
@@ -423,6 +426,31 @@ func decodeBlocks(content any, path string, customCallIDs map[string]bool, decla
 	}
 }
 
+// decodeToolResultStatus decodes the async tool-result lifecycle field
+// (spec/12 N-AN-24): a known status maps verbatim; an unknown value reports
+// one unmapped-value loss and decodes as a final result with no IR status;
+// an explicit null reads as absent on the typed wire struct; status never
+// combines with is_error: true.
+func decodeToolResultStatus(w BlockWire, path string) (string, *ir.Loss, error) {
+	if w.Status == "" {
+		return "", nil, nil
+	}
+	if w.IsError {
+		return "", nil, fmt.Errorf("anthropic: %s.status cannot be combined with is_error: true", path)
+	}
+	switch w.Status {
+	case ir.ToolResultStatusRunning, ir.ToolResultStatusCompleted, ir.ToolResultStatusFailed:
+		return w.Status, nil, nil
+	default:
+		return "", &ir.Loss{
+			Path:   path + ".status",
+			Field:  "status",
+			Reason: ir.LossUnmappedValue,
+			Detail: "unknown async status treated as a final result (N-AN-24)",
+		}, nil
+	}
+}
+
 func decodeBlock(w BlockWire, path string, customCallIDs map[string]bool, declaredTools map[string]bool, customTools map[string]bool, isRequest bool) (ir.Block, []ir.Loss, bool, error) {
 	var block ir.Block
 	var losses []ir.Loss
@@ -519,11 +547,25 @@ func decodeBlock(w BlockWire, path string, customCallIDs map[string]bool, declar
 		if w.ToolUseID == "" {
 			return nil, nil, false, fmt.Errorf("anthropic: %s.tool_use_id is required", path)
 		}
+		status, statusLoss, err := decodeToolResultStatus(w, path)
+		if err != nil {
+			return nil, nil, false, err
+		}
+		if statusLoss != nil {
+			losses = append(losses, *statusLoss)
+		}
+		isErr := w.IsError
+		if status == ir.ToolResultStatusFailed {
+			isErr = true
+		} else if status != "" {
+			isErr = false
+		}
 		if customCallIDs != nil && customCallIDs[w.ToolUseID] {
 			if str, ok := w.Content.(string); ok {
 				block = ir.CustomToolResultBlock{
 					ToolUseID: w.ToolUseID,
 					Output:    ir.CustomToolOutput{Text: &str},
+					Status:    status,
 				}
 			} else {
 				content, contentLosses, err := decodeBlocks(w.Content, path+".content", customCallIDs, declaredTools, customTools, isRequest)
@@ -544,6 +586,7 @@ func decodeBlock(w BlockWire, path string, customCallIDs map[string]bool, declar
 				block = ir.CustomToolResultBlock{
 					ToolUseID: w.ToolUseID,
 					Output:    ir.CustomToolOutput{Content: content},
+					Status:    status,
 				}
 			}
 		} else {
@@ -561,7 +604,7 @@ func decodeBlock(w BlockWire, path string, customCallIDs map[string]bool, declar
 					}
 				}
 			}
-			block = ir.ToolResultBlock{ToolUseID: w.ToolUseID, Content: content, IsError: w.IsError}
+			block = ir.ToolResultBlock{ToolUseID: w.ToolUseID, Content: content, IsError: isErr, Status: status}
 			losses = append(losses, contentLosses...)
 		}
 	case BlockTypeServerToolUse:

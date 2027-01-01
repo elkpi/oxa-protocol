@@ -342,6 +342,7 @@ type BlockWire struct {
 	ToolUseID string `json:"tool_use_id,omitempty"`
 	Content   any    `json:"content,omitempty"`
 	IsError   bool   `json:"is_error,omitempty"`
+	Status    string `json:"status,omitempty"`
 	// tool_reference
 	ToolName string `json:"tool_name,omitempty"`
 	// server tool history

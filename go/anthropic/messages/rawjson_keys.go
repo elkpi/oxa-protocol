@@ -79,6 +79,7 @@ var rawJSONInternedKeys = map[string]string{
 	"input_schema":                "input_schema",
 	"input_tokens":                "input_tokens",
 	"is_error":                    "is_error",
+	"status":                      "status",
 	"k":                           "k",
 	"keep":                        "keep",
 	"kind":                        "kind",
