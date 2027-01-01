@@ -36,5 +36,7 @@ package oxa
 // v4.4.1 is a cross-language performance release with no protocol behavior
 // changes.
 // v4.5.0 adds Anthropic async tool results (spec/01 INV-3a, spec/12 N-AN-24).
-// Every language wave passes the shared 1151-vector suite (spec/README).
-const Version = "4.5.0"
+// v4.6.0 adds Anthropic resumption tokens (spec/12 N-AN-25) and Interactions
+// system_input steps with omission coverage (spec/22 N-IX-23).
+// Every language wave passes the shared 1207-vector suite (spec/README).
+const Version = "4.6.0"

@@ -1,11 +1,11 @@
 # oxa Rust implementation
 
-The Rust workspace targets **4.5.0**. Rust emits IR documents
+The Rust workspace targets **4.6.0**. Rust emits IR documents
 with `specVersion: 0.3.0` and accepts `0.1.0`, `0.2.0`, and `0.3.0`; implementation
 and IR contract versions are independent version axes.
 
 It conforms to the **same shared `vectors/` golden set** as every other
-oxa implementation — Rust gets no vector set of its own, and CI runs all 1151
+oxa implementation — Rust gets no vector set of its own, and CI runs all 1207
 shared vectors against it, including structured outputs, Custom Tools, Apply Patch,
 native request options, Responses reasoning-summary fidelity, and Anthropic native tool declarations.
 
@@ -58,6 +58,19 @@ can still build and test outside the monorepo.
 - [x] `oxa-sse` — byte-level SSE frame adapter (spec/20 §6)
 - [x] streaming text (M6), tool-argument aggregation (M7), and reasoning blocks
       with signatures (M9) across all three faces
+
+## 4.6.0 迁移说明
+
+Spec 4.6.0 为公开类型增加可选字段和新类型：
+
+- `oxa_ir::Response` 与 `oxa_ir::Event::MessageDelta` 增加
+  `resumption: Option<Resumption>`；下游结构体字面量与穷尽匹配需要补字段或 `..`。
+- `oxa_ir` 导出 `Resumption`（`kind`/`token`）以及 `NATIVE_KIND_RESUMPTION`、
+  `RESUMPTION_LOSS_DETAIL`、`RESUMPTION_DECODE_LOSS_DETAIL`、
+  `RESUMPTION_UNKNOWN_TYPE_LOSS_DETAIL`、`INCOMPLETE_CONTENT_LOSS_DETAIL`。
+- `oxa_anthropic` 的 `Request`、`Response`、`StopDetailsWire`、`StreamDelta` 等 wire
+  结构体增加 `resumption`、`incomplete_content`、`stop_details` 字段；字面量构造需列出
+  这些字段或以 `..Default::default()` 结束。
 
 ## 4.5.0 迁移说明
 

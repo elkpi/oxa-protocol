@@ -14,8 +14,8 @@ import (
 )
 
 func TestVersion(t *testing.T) {
-	if oxa.Version != "4.5.0" {
-		t.Errorf("oxa.Version = %q, want 4.5.0", oxa.Version)
+	if oxa.Version != "4.6.0" {
+		t.Errorf("oxa.Version = %q, want 4.6.0", oxa.Version)
 	}
 }
 
