@@ -342,7 +342,7 @@ pub enum Block {
         tool_use_id: String,
         #[serde(rename = "output")]
         output: CustomToolOutput,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[serde(default, skip_serializing_if = "is_absent_string")]
         status: Option<String>,
         #[serde(rename = "native", default, skip_serializing_if = "Vec::is_empty")]
         native: Vec<NativeAnnotation>,
@@ -422,7 +422,7 @@ pub enum Block {
         content: Vec<Block>,
         #[serde(rename = "is_error", default, skip_serializing_if = "Option::is_none")]
         is_error: Option<bool>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[serde(default, skip_serializing_if = "is_absent_string")]
         status: Option<String>,
         #[serde(rename = "native", default, skip_serializing_if = "Vec::is_empty")]
         native: Vec<NativeAnnotation>,
