@@ -1011,24 +1011,16 @@ def encode_tool_result(block: Block, path: str) -> tuple[dict[str, Any], list[Lo
 
 
 def encode_custom_tool_result(block: CustomToolResultBlock, path: str) -> tuple[dict[str, Any], list[Loss]]:
-    status_losses: list[Loss] = []
-    if block.status == "failed":
-        status_losses.append(
-            loss(
-                f"{path}.status",
-                "status",
-                LOSS_UNMAPPED_FIELD,
-                "Chat Completions tool messages have no status field",
-            )
-        )
+    # Output losses come first; the status loss follows in encounter order
+    # (IR lists output before status), matching the other faces.
     if isinstance(block.output, str):
         return {
             "role": ROLE_TOOL,
             "content": block.output,
             "tool_call_id": block.tool_use_id,
-        }, status_losses
+        }, _custom_status_losses(block, path)
     content_parts: list[dict[str, Any]] = []
-    losses: list[Loss] = list(status_losses)
+    losses: list[Loss] = []
     for index, inner in enumerate(block.output or []):
         if isinstance(inner, TextBlock):
             content_parts.append({"type": CONTENT_PART_TYPE_TEXT, "text": inner.text})
@@ -1057,11 +1049,25 @@ def encode_custom_tool_result(block: CustomToolResultBlock, path: str) -> tuple[
                     "this IR block cannot be rendered in a Chat Completions tool result",
                 )
             )
+    losses.extend(_custom_status_losses(block, path))
     return {
         "role": ROLE_TOOL,
         "content": content_parts,
         "tool_call_id": block.tool_use_id,
     }, losses
+
+
+def _custom_status_losses(block: CustomToolResultBlock, path: str) -> list[Loss]:
+    if block.status != "failed":
+        return []
+    return [
+        loss(
+            f"{path}.status",
+            "status",
+            LOSS_UNMAPPED_FIELD,
+            "Chat Completions tool messages have no status field",
+        )
+    ]
 
 
 def content_system(blocks: list[Block], path: str) -> tuple[list[SystemBlock], list[Loss]]:
