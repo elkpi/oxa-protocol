@@ -1522,7 +1522,7 @@ def _validate_tool_change(change: ToolChange) -> None:
 
 
 def validate_tool_availability(req: Request) -> None:
-    """Validates compaction placement, positional tool-change bounds, and change shapes."""
+    """Validates compaction item fields and placement, positional tool-change bounds, and change shapes."""
     for i, message in enumerate(req.messages):
         for j, block in enumerate(message.content):
             if isinstance(block, CompactionBlock):
