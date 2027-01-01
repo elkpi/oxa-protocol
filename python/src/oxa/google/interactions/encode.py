@@ -28,6 +28,7 @@ from oxa.ir.standard_fields import (
 )
 from oxa.ir.types import (
     AudioBlock,
+    CompactionBlock,
     CompactionItemBlock,
     DocumentBlock,
     ImageBlock,
@@ -492,7 +493,7 @@ def _request_steps(
                         "unsupported-semantic",
                         AUDIO_UNSUPPORTED_DETAIL if input_audio else "Interactions has no representation for this block",
                     ))
-                elif getattr(block, "type", "") == "compaction":
+                elif isinstance(block, CompactionBlock):
                     losses.append(Loss(f"messages[{i}].content[{j}]", "type", "unsupported-semantic", "Anthropic compaction block cannot be represented on the target face"))
                 else:
                     losses.append(Loss(f"messages[{i}].content[{j}]", "type", "unsupported-semantic", "Interactions has no representation for this block"))
@@ -688,7 +689,7 @@ def _content(block: Any, path: str, losses: list[Loss], input_audio: bool = Fals
             AUDIO_UNSUPPORTED_DETAIL if input_audio else "Interactions has no representation for this block",
         ))
         return None
-    if getattr(block, "type", "") == "compaction":
+    if isinstance(block, CompactionBlock):
         losses.append(Loss(path, "type", "unsupported-semantic", "Anthropic compaction block cannot be represented on the target face"))
         return None
     losses.append(Loss(path, "type", "unsupported-semantic", "Interactions has no representation for this block"))
