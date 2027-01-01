@@ -305,6 +305,7 @@ class CodecTest(unittest.TestCase):
             "specVersion": "0.3.0",
             "model": "m",
             "messages": [
+                {"role": "user", "content": [{"type": "text", "text": "run it"}]},
                 {"role": "assistant", "content": [
                     {"type": "custom_tool_use", "id": "ct_1", "name": "exec", "input": "not JSON\r\n\u0000"},
                 ]},
@@ -317,7 +318,7 @@ class CodecTest(unittest.TestCase):
         }
         request = load_request(raw)
         self.assertEqual(dump_request(request), raw)
-        self.assertEqual(request.messages[0].content[0].input, "not JSON\r\n\u0000")
+        self.assertEqual(request.messages[1].content[0].input, "not JSON\r\n\u0000")
         self.assertEqual(dump_delta(load_delta({"type": "custom_tool_input_delta", "text": ""})), {"type": "custom_tool_input_delta", "text": ""})
 
     def test_request_rejects_audio_outside_user_content(self) -> None:

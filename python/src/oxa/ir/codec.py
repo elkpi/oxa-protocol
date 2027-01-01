@@ -1561,12 +1561,12 @@ def _reject_request_audio(blocks: list[Block], path: str) -> None:
 
 
 def _validate_custom_conversation_codec(req: Request) -> None:
-    # Status-carrying histories get INV-3a pairing here; plain/custom-only
-    # fixtures that previously skipped codec pairing keep that behavior.
-    from oxa.ir.tool_result_status import validate_async_tool_pairing
+    # Mirrors Go's ValidateCustomConversation: status-bearing or custom /
+    # apply-patch histories enforce INV-2 (first message) and INV-3a pairing.
+    from oxa.ir.tool_result_status import validate_custom_conversation
 
     try:
-        validate_async_tool_pairing(req)
+        validate_custom_conversation(req)
     except ValueError as exc:
         raise CodecError(str(exc)) from exc
 
