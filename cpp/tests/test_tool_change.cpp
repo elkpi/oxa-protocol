@@ -8,6 +8,7 @@
 #include "oxa/json.hpp"
 #include "test_util.hpp"
 
+#include <string>
 #include <string_view>
 
 int main() {
@@ -80,10 +81,10 @@ int main() {
     const auto checkpoint_base = oxa::systemone::jev::decode_request(std::string_view(
         R"({"model":"m","state":"s","questions":{"q":{"type":"noul","instructions":"q?"}}})"));
     CHECK_MSG(checkpoint_base.ok(), checkpoint_base.status().to_string());
-    auto check_compaction = [&](std::int64_t after, bool expect_ok) {
+    auto check_compaction = [&](std::int64_t after, const std::string& cipher, bool expect_ok) {
         auto req = checkpoint_base->value;
         req.compaction_items.push_back(oxa::ir::CompactionItem{
-            "cipher", std::string{}, std::string{}, after});
+            cipher, std::string{}, std::string{}, after});
         auto check = [&](const auto& result) {
             CHECK(result.ok() == expect_ok);
         };
@@ -94,9 +95,10 @@ int main() {
         check(oxa::google::interactions::encode_request(req));
         check(oxa::systemone::jev::encode_request(req));
     };
-    check_compaction(-1, true);
-    check_compaction(-2, false);
-    check_compaction(1, false);
+    check_compaction(-1, "cipher", true);
+    check_compaction(-2, "cipher", false);
+    check_compaction(1, "cipher", false);
+    check_compaction(-1, "", false);
 
     // Compaction checkpoints in responses use the N-R-22 loss detail on every target.
     oxa::ir::Response cresp;
