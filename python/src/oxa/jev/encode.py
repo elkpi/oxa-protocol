@@ -8,7 +8,7 @@ import json
 from decimal import Decimal
 from typing import Any
 
-from oxa.ir import Loss
+from oxa.ir import COMPACTION_ITEM_LOSS_DETAIL, CompactionItemBlock, Loss
 from oxa.ir.native import CodecError, RESUMPTION_LOSS_DETAIL
 from oxa.ir.standard_fields import (
     phase_omissions,
@@ -317,6 +317,9 @@ def _state_from_ir(
         raise _fail("EncodeRequest requires system text")
     expected = {identifier: q["type"] for identifier, q in questions.items()}
     losses: list[Loss] = []
+    for sys_index, block in enumerate(request.system):
+        for k, annotation in enumerate(getattr(block, "native", ()) or ()):
+            losses.append(_loss_unmapped(f"system[{sys_index}].native[{k}]", annotation.kind, "Jev has no native annotation representation"))
     for index, message in enumerate(request.messages):
         for block_index, block in enumerate(message.content):
             validate_block_standard_fields(
@@ -369,6 +372,14 @@ def _request_losses(request: Any) -> list[Loss]:
         losses.append(_loss_unmapped("metadata", key, "N-JEV-10: no Jev equivalent"))
     if request.native:
         losses.append(jev10("native", "native", "N-JEV-10: no Jev equivalent"))
+    for index, _item in enumerate(request.compaction_items):
+        losses.append(
+            _loss_unsupported(
+                f"compaction_items[{index}]",
+                "type",
+                COMPACTION_ITEM_LOSS_DETAIL,
+            )
+        )
     if request.tool_change_groups:
         losses.append(
             _loss_unsupported(
@@ -390,6 +401,9 @@ def encode_request(
         raise _fail(
             'async tool result "running" has no equivalent on the target face (spec/12 N-AN-24)'
         )
+    from oxa.ir.codec import validate_tool_availability
+
+    validate_tool_availability(request)
     losses: list[Loss] = []
     params = request.params
     response_format = params.response_format if params is not None else None
@@ -602,7 +616,9 @@ def encode_response(
                 _loss_unsupported(
                     f"content[{index}]",
                     "type",
-                    "N-JEV-15: non-text blocks are excluded from answers",
+                    COMPACTION_ITEM_LOSS_DETAIL
+                    if isinstance(block, CompactionItemBlock)
+                    else "N-JEV-15: non-text blocks are excluded from answers",
                 )
             )
     if not texts:
