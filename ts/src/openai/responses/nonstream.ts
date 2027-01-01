@@ -4209,8 +4209,6 @@ function appendCompactionItems(
 ): void {
   for (const item of request.compaction_items ?? []) {
     if (item.after_message !== after) continue;
-    if (item.encrypted_content === "")
-      fail("responses: compaction item encrypted_content is required");
     items.push({
       type: "compaction",
       ...(item.id === undefined || item.id === "" ? {} : { id: item.id }),
