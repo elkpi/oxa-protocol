@@ -82,7 +82,7 @@ This document maps Google Gemini native `POST /v1beta/models/{model}:generateCon
 
 **N-GM-20.** Adjacent messages with the same role merge by concatenating their parts. A user message that contains a `ToolResultBlock` is never merged with the following message. Merging reports no loss.
 
-**N-GM-21.** `SystemBlock`s become `systemInstruction.parts[]`. A developer-tier block reports one `degraded` loss and is written as an ordinary part.
+**N-GM-21.** `SystemBlock`s become `systemInstruction.parts[]`. A developer-tier block reports one `degraded` loss and is written as an ordinary part. Each non-Google native annotation on a retained system block reports an `unmapped-field` loss at `system[i].native.<kind>`, field `<kind>`, detail `Gemini <kind> has no IR equivalent`.
 
 **N-GM-22.** Function tools become `tools[].functionDeclarations[]`. The strict-schema encoder in [23](24-schema-dialect-compatibility.md) chooses `parameters` or `parametersJsonSchema` from the host planned for that schema, overriding the annotation. Default encoding follows this paragraph: `name`, optional `description`, and `input_schema` verbatim in `parameters` unless a `function_parameters` annotation says the source field was `parametersJsonSchema`. A tool-level `response_schema`/`response_json_schema` annotation writes the declaration's `response`/`responseJsonSchema` member from that annotation. Tool `strict` reports one `unmapped-field` loss. A custom tool declaration reports one `unsupported-semantic` loss and is dropped.
 
@@ -93,6 +93,14 @@ This document maps Google Gemini native `POST /v1beta/models/{model}:generateCon
 **N-GM-25.** `Params` maps back per `N-GM-14`. `ReasoningEffort: "max"` becomes `XHIGH` with one `degraded` loss. `Verbosity`, `Metadata`, and any unsupported field report one `unmapped-field` loss. More than five stop sequences is a structural error.
 
 **N-GM-26.** Part mappings invert `N-GM-4`, `N-GM-6`, `N-GM-8`, and `N-GM-9`. A signature is written to the part that carries its block. A `ThinkingBlock` becomes a `thought: true` text part and is always written, even when empty. An empty `TextBlock` with no signature, citations, or native data is written as `{"text":""}` only when it is the message's sole block, and omitted otherwise (no loss). A `RefusalBlock` becomes a text part and reports one `degraded` loss. A custom-tool use or result block reports one `unsupported-semantic` loss and is dropped. A `DocumentBlock` whose media is not a PDF and an `ImageBlock` without inline data or a URL are structural errors. An `ImageBlock` URL without a `media_type` cannot be written as `fileData` because Gemini requires a `mimeType`; it is omitted with one `unsupported-semantic` loss at the block path, field `media_type`. When every part of a response content is omitted, write an empty `parts` array rather than `null`.
+
+For a retained text, thinking, image, document, tool-use, or tool-result
+block, including retained content within a tool result, each non-Google
+native annotation is omitted with one `unmapped-field` loss at
+`<block-path>.native.<kind>`, field `<kind>`, detail `Gemini <kind> has no
+IR equivalent`. An omitted block absorbs its annotations into its block loss;
+a retained audio block follows N-AUD-5. The Google `function_response`
+annotation keeps its existing N-GM-9 replay behavior.
 
 **N-GM-27.** A function-call history step whose first `ToolUseBlock` carries no signature reports one `degraded` loss at the block path; the encoder writes no `thoughtSignature` and never synthesizes a placeholder.
 
@@ -111,6 +119,19 @@ annotation reports one `unsupported-semantic` loss at `native[i]`, field
 `resumption`, with the annotation's omission detail (L38). A response
 `Resumption` reports one `unsupported-semantic` loss at
 `stop_details.resumption`, field `resumption` (L39).
+
+**N-GM-38.** Anthropic compaction blocks, Responses compaction items, and
+non-Google native annotations on a function tool have no Gemini
+representation. A `CompactionBlock` in `messages[i].content[j]` reports one
+`unsupported-semantic` loss at the block path, field `type`, with the
+detail `Anthropic compaction block cannot be represented on the target
+face`; the message's remaining blocks still encode. Each
+`Request.CompactionItems` entry reports one `unsupported-semantic` loss at
+`compaction_items[i]`, field `type`, with the detail `Responses compaction
+item cannot be represented on the target face`. On a function tool, a
+native annotation whose source is not `google` reports one `unmapped-field`
+loss at `tools[i].native.<kind>` (field `<kind>`, detail `Gemini <kind> has
+no IR equivalent`) and is dropped; the tool still encodes.
 
 ## 5. Response decode — Gemini → IR
 
@@ -343,10 +364,13 @@ Paths are relative to the input document unless stated. `D` = decode, `E` = enco
 | L37 | IR positional tool changes (E) | `tool_change_groups[i].parts[j]` / `tool_change_groups[i]` | `type` / `op` / `tools` | `unsupported-semantic` | `positional system text has no equivalent on the target face` / `positional tool availability change cannot be represented on the target face` / `empty positional tool group cannot be represented on the target face` |
 | L38 | Anthropic resumption request option (E; N-AN-25) | `native[i]` | `resumption` | `unsupported-semantic` | `Anthropic resumption token has no equivalent on the target face` |
 | L39 | IR response resumption (E; N-AN-25) | `stop_details.resumption` | `resumption` | `unsupported-semantic` | `Anthropic resumption token has no equivalent on the target face` |
+| L40 | Anthropic compaction block (E; N-GM-38) | `messages[i].content[j]` | `type` | `unsupported-semantic` | `Anthropic compaction block cannot be represented on the target face` |
+| L41 | Responses compaction items (E; N-GM-38) | `compaction_items[i]` | `type` | `unsupported-semantic` | `Responses compaction item cannot be represented on the target face` |
+| L42 | non-Google native annotation on a function tool (E; N-GM-38) | `tools[i].native.<kind>` | `<kind>` | `unmapped-field` | `Gemini <kind> has no IR equivalent` |
 
 L1–L3 name `contents[i].parts[j]` because they apply to request decode and stream input. L25's row says "the part path": `contents[i].parts[j]` for request decode, and `candidates[0].content.parts[j]` for response and stream decode. For response decode the other part losses use that candidate source path too, and nested ordinary tool-result parts append `.functionResponse.parts[k]`.
 
-`function_response`, `function_parameters`, `response_schema`, `response_mime_type`, `response_json_schema`, `thinking_level`, and `text_enum_mime` are fully projected on the Gemini face and silently omitted elsewhere; they report no loss.
+`function_response`, `function_parameters`, `response_schema`, `response_mime_type`, `response_json_schema`, `thinking_level`, and `text_enum_mime` are fully projected on the Gemini face and silently omitted elsewhere; they report no loss, except on a retained Interactions positional-tool part (spec/22 N-IX-23).
 
 ## 9. Native kinds
 

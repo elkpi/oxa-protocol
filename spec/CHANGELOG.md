@@ -33,15 +33,39 @@ precedence between spec, vectors, and schemas is defined in
   parts from `content[]`, removals from `removed_tools[]` (before additions),
   and additions from `added_tools[]`; only function tools are mapped, a
   leading `system_input` is a structural error, and an empty `system_input`
-  produces an empty group. Encoding writes a valid group back as a
-  `system_input` step before the user message at its position, including
-  group `id` and `extra` at the step top level. Invalid positions and
-  unrepresentable parts report the N-CC-17 part-level losses. The Gemini
+  produces an empty group. A `content` audio item always reports the N-IX-4
+  drop detail regardless of the input-audio option, and a dropped
+  non-function `added_tools` entry is one unsupported unit that does not
+  report its own members (N-IX-8). The request encoder rejects structurally
+  invalid group positions with a structural error, and writes a valid group
+  back as a `system_input` step before the user message at its position —
+  or after the last step when `message_index` equals the message count —
+  including group `id` and `extra` at the step top level. A representable
+  part reports its native annotations and non-empty change extensions with
+  `unmapped-field` losses; unrepresentable parts cover their own members.
+  Invalid positions and unrepresentable parts report the N-CC-17 part-level
+  losses. The Gemini
   and Jev encoders now report their positional tool-change losses instead
   of silently dropping `Request.ToolChangeGroups`; the Gemini encoder
   reports the Anthropic `resumption` native omission at
-  `native[i]`/`resumption`. The IR contract stays `0.3.0`; the shared suite
-  is 1184 vectors.
+  `native[i]`/`resumption`. The IR contract stays `0.3.0`.
+
+- Compaction and tool-native omission coverage (spec/18 N-GM-38, spec/22
+  N-IX-24, spec/17 §8, spec/11 N-R-22): the Gemini, Interactions, and Jev
+  encoders report each `Request.CompactionItems` entry at `compaction_items[i]`
+  instead of silently dropping it; the Gemini and Interactions encoders name an
+  Anthropic `CompactionBlock` with the N-CC-17 detail while the remaining
+  blocks still encode; and function tools report their foreign native
+  annotations instead of dropping them (Gemini at `tools[i].native.<kind>` for
+  every implementation, Interactions at `tools[i].native[k]` in all
+  languages). The IR contract stays `0.3.0`; the shared suite is 1207 vectors.
+
+- Review corrections: positional-tool annotations include Google annotations
+  on retained Interactions groups; request metadata and annotations on retained
+  Interactions, Gemini and Jev hosts are reported when omitted. Invalid tool
+  change shapes and positions are rejected by request encoders. Other faces
+  use the N-R-22 compaction-item loss for responses and streams. Interactions
+  retains its documented user-boundary placement rule for `system_input`.
 
 ## 4.5.0 - 2027-01-01
 
