@@ -19,6 +19,7 @@ fn response(stop_reason: StopReason, content: Vec<Block>) -> IrResponse {
         stop_reason,
         stop_sequence: None,
         usage: Usage::default(),
+        resumption: None,
     }
 }
 

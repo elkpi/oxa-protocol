@@ -133,6 +133,7 @@ fn stream_decoder_happy_path() {
                 output_tokens: 5,
                 ..Usage::default()
             },
+            resumption: None,
         },
         Event::MessageDone {},
     ];
@@ -261,6 +262,7 @@ fn stream_decoder_maps_thinking_signature_and_cache_usage() {
                     cache_read_input_tokens: Some(20),
                     ..Usage::default()
                 },
+                resumption: None,
             },
             Event::MessageDone {},
         ]
@@ -379,6 +381,7 @@ fn stream_encoder_forwards_thinking_deltas_and_terminal_cache_usage() {
                 cache_read_input_tokens: Some(20),
                 ..Usage::default()
             },
+            resumption: None,
         })
         .unwrap();
     let usage = terminal[0].usage.as_ref().unwrap();
@@ -483,6 +486,7 @@ fn stream_encoder_happy_path() {
                 output_tokens: 5,
                 ..Usage::default()
             },
+            resumption: None,
         })
         .unwrap();
     assert_eq!(evs.len(), 1);

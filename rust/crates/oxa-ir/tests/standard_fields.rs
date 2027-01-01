@@ -447,6 +447,7 @@ fn event_usage_is_validated_by_the_codec() {
                 }),
                 ..Default::default()
             },
+            resumption: None,
         }],
     };
     let doc = to_json(&stream).expect("encode event stream");

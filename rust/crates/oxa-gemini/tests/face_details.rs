@@ -852,6 +852,7 @@ fn usage_encode_rejects_reasoning_exceeding_output_and_overflow() {
             }),
             ..oxa_ir::Usage::default()
         },
+        resumption: None,
     });
     assert!(err.is_err());
 
