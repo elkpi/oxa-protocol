@@ -8,7 +8,7 @@ from typing import Any
 from oxa._wire import _reject_constant
 from oxa.google.interactions.decode import _audit_unknown, _order_json_losses, _source_document
 from oxa.google.interactions.encode import _usage_losses
-from oxa.ir.native import CodecError
+from oxa.ir.native import CodecError, RESUMPTION_LOSS_DETAIL
 from oxa.ir.standard_fields import (
     phase_omissions,
     thinking_kind_omissions,
@@ -715,8 +715,20 @@ class StreamEncoder:
                 raise InteractionsStreamError("interactions: message_delta with an open block")
             if self._finished:
                 raise InteractionsStreamError("interactions: duplicate message_delta")
+            resumption_losses = (
+                [
+                    Loss(
+                        "stop_details.resumption",
+                        "resumption",
+                        LOSS_UNSUPPORTED_SEMANTIC,
+                        RESUMPTION_LOSS_DETAIL,
+                    )
+                ]
+                if event.resumption is not None
+                else []
+            )
             if self._terminal_facts and event.terminal is not None:
-                return self._terminal_companion(event)
+                return self._terminal_companion(event, resumption_losses)
             if event.stop_reason == STOP_TOOL_USE:
                 if self._calls == 0:
                     raise InteractionsStreamError("interactions: tool_use stream has no function call")
@@ -732,7 +744,7 @@ class StreamEncoder:
             except CodecError as exc:
                 raise InteractionsStreamError(f"interactions: {exc}") from exc
             self._finished = True
-            losses = _usage_losses(event.usage)
+            losses = [*_usage_losses(event.usage), *resumption_losses]
             return [
                 {
                     "event_type": "interaction.completed",
@@ -754,7 +766,7 @@ class StreamEncoder:
         raise InteractionsStreamError("interactions: unsupported IR stream event")
 
     def _terminal_companion(
-        self, event: MessageDelta
+        self, event: MessageDelta, resumption_losses: list[Loss]
     ) -> tuple[list[dict[str, Any]], list[Loss]]:
         comp = event.terminal
         assert comp is not None
@@ -778,7 +790,7 @@ class StreamEncoder:
                 )
             if self._calls == 0:
                 self._finished = True
-                return [], [terminal_not_encodable_loss(comp)]
+                return [], [terminal_not_encodable_loss(comp), *resumption_losses]
             status = "requires_action"
         elif category in ("failed", "cancelled", "incomplete"):
             status = category
@@ -786,9 +798,9 @@ class StreamEncoder:
             status = "incomplete"
         else:  # refusal / unknown
             self._finished = True
-            return [], [terminal_not_encodable_loss(comp)]
+            return [], [terminal_not_encodable_loss(comp), *resumption_losses]
         self._finished = True
-        losses = _usage_losses(event.usage)
+        losses = [*_usage_losses(event.usage), *resumption_losses]
         return [
             {
                 "event_type": "interaction.completed",

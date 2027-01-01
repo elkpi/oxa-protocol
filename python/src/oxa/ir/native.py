@@ -45,6 +45,17 @@ NATIVE_KIND_DISABLE_PARALLEL_TOOL_USE = "disable_parallel_tool_use"
 NATIVE_KIND_PROMPT_CACHE_KEY = "prompt_cache_key"
 NATIVE_KIND_PROMPT_CACHE_OPTIONS = "prompt_cache_options"
 NATIVE_KIND_PROMPT_CACHE_BREAKPOINT = "prompt_cache_breakpoint"
+NATIVE_KIND_RESUMPTION = "resumption"
+RESUMPTION_LOSS_DETAIL = (
+    "Anthropic resumption token has no equivalent on the target face"
+)
+RESUMPTION_DECODE_LOSS_DETAIL = "Anthropic resumption has no IR equivalent"
+RESUMPTION_UNKNOWN_TYPE_LOSS_DETAIL = (
+    "unknown Anthropic resumption type preserved as written"
+)
+INCOMPLETE_CONTENT_LOSS_DETAIL = (
+    "Anthropic incomplete_content is view-only and has no IR equivalent"
+)
 
 DEFER_LOADING_LOSS_DETAIL = (
     "deferred tool loading is a provider-side context-assembly instruction; the tool definition is unchanged and loads up front when the target has no tool search"
@@ -386,6 +397,22 @@ def validate_annotations(
                     raise CodecError(f"anthropic {ann.kind} value must be a JSON object")
                 if "enabled" in parsed_json and not isinstance(parsed_json["enabled"], bool):
                     raise CodecError(f"anthropic {ann.kind} enabled must be a boolean")
+            elif ann.kind == NATIVE_KIND_RESUMPTION:
+                if host != HostType.REQUEST:
+                    raise CodecError(f"{path}: anthropic {ann.kind} is only allowed on Request")
+                if not isinstance(parsed_json, dict):
+                    raise CodecError(f"invalid resumption {parsed_json!r}")
+                for key in parsed_json:
+                    if key not in ("type", "token"):
+                        raise CodecError(f"invalid resumption member {key!r}")
+                kind = parsed_json.get("type")
+                if kind not in ("enabled", "disabled"):
+                    raise CodecError(f"invalid resumption type {kind!r}")
+                if "token" in parsed_json:
+                    if kind == "disabled":
+                        raise CodecError("resumption token is not allowed with disabled")
+                    if not isinstance(parsed_json["token"], str):
+                        raise CodecError(f"invalid resumption token {parsed_json['token']!r}")
         elif ann.source == NATIVE_SOURCE_OPENAI:
             if ann.kind == NATIVE_KIND_MAX_COMPLETION_TOKENS:
                 if host != HostType.REQUEST:
@@ -969,6 +996,15 @@ def _append_omission_loss(
                 reason = ann.omission.reason
             if ann.omission.detail:
                 detail = ann.omission.detail
+        losses.append(Loss(path=path, field=field, reason=reason, detail=detail))
+        return
+
+    if ann.kind == NATIVE_KIND_RESUMPTION:
+        if target == "anthropic":
+            return
+        field = ann.omission.field if ann.omission and ann.omission.field else "resumption"
+        reason = ann.omission.reason if ann.omission and ann.omission.reason else LOSS_UNSUPPORTED_SEMANTIC
+        detail = ann.omission.detail if ann.omission and ann.omission.detail else RESUMPTION_LOSS_DETAIL
         losses.append(Loss(path=path, field=field, reason=reason, detail=detail))
         return
 

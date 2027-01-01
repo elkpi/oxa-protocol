@@ -41,7 +41,7 @@ from oxa.ir import (
     validate_web_citations,
     derived_usage_total,
 )
-from oxa.ir.native import omitted_native_request_losses, openai_breakpoint
+from oxa.ir.native import omitted_native_request_losses, openai_breakpoint, RESUMPTION_LOSS_DETAIL
 from oxa.ir.standard_fields import validate_block_standard_fields, validate_usage
 from oxa.ir import (
     ROLE_ASSISTANT as IR_ROLE_ASSISTANT,
@@ -670,6 +670,15 @@ def _encode_response(
         usage["completion_tokens_details"] = {
             "reasoning_tokens": resp.usage.output_tokens_details.reasoning_tokens
         }
+    if resp.resumption is not None:
+        losses.append(
+            loss(
+                "stop_details.resumption",
+                "resumption",
+                LOSS_UNSUPPORTED_SEMANTIC,
+                RESUMPTION_LOSS_DETAIL,
+            )
+        )
 
     return (
         {

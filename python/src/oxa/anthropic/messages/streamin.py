@@ -30,6 +30,8 @@ from oxa.anthropic.messages.normalize import (
     loss,
 )
 from oxa.ir import (
+    LOSS_UNMAPPED_FIELD,
+    LOSS_UNMAPPED_VALUE,
     LOSS_UNSUPPORTED_SEMANTIC,
     SIGNATURE_ORIGIN_ANTHROPIC,
     STOP_END_TURN,
@@ -46,6 +48,7 @@ from oxa.ir import (
     MessageDone,
     MessageStart,
     RedactedThinkingBlock,
+    Resumption,
     SignatureBinding,
     SignatureCollector,
     SignatureDelta,
@@ -56,6 +59,7 @@ from oxa.ir import (
     ToolUseBlock,
     Usage,
 )
+from oxa.ir.native import RESUMPTION_UNKNOWN_TYPE_LOSS_DETAIL
 from oxa.ir.standard_fields import validate_usage
 from oxa.modelmap import Table
 
@@ -88,6 +92,7 @@ class StreamDecoder:
         "_delta_seen",
         "_stop",
         "_stop_seq",
+        "_resumption",
         "_usage",
         "_stopped",
         "_flushed",
@@ -118,6 +123,7 @@ class StreamDecoder:
         self._delta_seen = False
         self._stop: str | None = None
         self._stop_seq: str | None = None
+        self._resumption: Resumption | None = None
         self._usage = Usage(input_tokens=0, output_tokens=0)
         self._stopped = False
         self._flushed = False
@@ -517,6 +523,42 @@ class StreamDecoder:
                 validate_usage(usage)
             if stop_loss is not None:
                 self._losses.append(stop_loss)
+            stop_details = delta.get("stop_details")
+            if stop_details is not None:
+                if not isinstance(stop_details, dict):
+                    raise ValueError("anthropic: delta.stop_details must be an object")
+                if "resumption" in stop_details:
+                    raw_resumption = stop_details["resumption"]
+                    if not isinstance(raw_resumption, dict):
+                        raise ValueError("anthropic: delta.stop_details.resumption must be an object")
+                    r_type = raw_resumption.get("type")
+                    if not isinstance(r_type, str) or not r_type:
+                        raise ValueError("anthropic: delta.stop_details.resumption.type must be a non-empty string")
+                    if "token" in raw_resumption and raw_resumption["token"] is not None and not isinstance(raw_resumption["token"], str):
+                        raise ValueError("anthropic: delta.stop_details.resumption.token must be a string or null")
+                    if r_type not in ("available", "unavailable", "available_on_other_model"):
+                        self._losses.append(
+                            loss(
+                                "delta.stop_details.resumption.type",
+                                "type",
+                                LOSS_UNMAPPED_VALUE,
+                                RESUMPTION_UNKNOWN_TYPE_LOSS_DETAIL,
+                            )
+                        )
+                    token = raw_resumption.get("token")
+                    self._resumption = Resumption(
+                        type=r_type,
+                        token=token if isinstance(token, str) else None,
+                    )
+                else:
+                    self._losses.append(
+                        loss(
+                            "delta.stop_details",
+                            "stop_details",
+                            LOSS_UNMAPPED_FIELD,
+                            "stop_details is not mapped on the streaming path without a resumption object",
+                        )
+                    )
             self._stop = stop
             self._stop_seq = delta.get("stop_sequence")
             if usage is not None:
@@ -538,6 +580,7 @@ class StreamDecoder:
                     stop_reason=self._stop or STOP_END_TURN,
                     usage=self._usage,
                     stop_sequence=self._stop_seq,
+                    resumption=self._resumption,
                 ),
                 MessageDone(),
             ]

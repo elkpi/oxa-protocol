@@ -760,6 +760,17 @@ class WebCitation:
 
 
 @dataclass(frozen=True, slots=True)
+class Resumption:
+    """Opaque Anthropic Messages resumption token (spec/12 N-AN-25, since 4.6.0).
+
+    Token presence is preserved: an empty-string token is present. None means absent.
+    """
+
+    type: str
+    token: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
 class Response:
     """A completed (aggregated) model response (spec/01 §4.1)."""
 
@@ -769,6 +780,7 @@ class Response:
     stop_reason: str
     usage: Usage
     stop_sequence: str | None = None
+    resumption: Resumption | None = None
 
 
 # ---- Streaming Events & Deltas --------------------------------------------
@@ -876,6 +888,7 @@ class MessageDelta:
     stop_reason: str
     usage: Usage
     stop_sequence: str | None = None
+    resumption: Resumption | None = None
     terminal: Terminal | None = None
     citations: tuple[WebCitation, ...] | None = None
     type: str = field(default=EVENT_TYPE_MESSAGE_DELTA, init=False)

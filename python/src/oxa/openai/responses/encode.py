@@ -55,7 +55,7 @@ from oxa.ir import (
     validate_web_citation,
     validate_web_citations,
 )
-from oxa.ir.native import omitted_native_request_losses
+from oxa.ir.native import omitted_native_request_losses, RESUMPTION_LOSS_DETAIL
 from oxa.ir.codec import validate_citation
 from oxa.ir import (
     ROLE_ASSISTANT as IR_ROLE_ASSISTANT,
@@ -1125,6 +1125,15 @@ def _encode_response(
         out["incomplete_details"] = incomplete_details
     if error is not None:
         out["error"] = error
+    if resp.resumption is not None:
+        losses.append(
+            loss(
+                "stop_details.resumption",
+                "resumption",
+                LOSS_UNSUPPORTED_SEMANTIC,
+                RESUMPTION_LOSS_DETAIL,
+            )
+        )
 
     return out, losses
 

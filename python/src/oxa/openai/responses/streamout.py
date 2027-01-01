@@ -82,7 +82,7 @@ from oxa.openai.responses.constants import (
     STATUS_INCOMPLETE,
 )
 from oxa.openai.responses.standard_fields import encode_usage
-from oxa.ir.native import CodecError
+from oxa.ir.native import CodecError, RESUMPTION_LOSS_DETAIL
 from oxa.ir.standard_fields import validate_block_standard_fields
 from oxa.openai.responses.normalize import (
     encode_apply_patch_operation,
@@ -1054,18 +1054,26 @@ class StreamEncoder:
         return event
 
     def _citation_losses(self, ev: MessageDelta) -> list[Loss]:
-        if not self._citations or not ev.citations:
-            return []
         losses: list[Loss] = []
-        ordinal = self._event_ordinal - 1
-        for k, citation in enumerate(ev.citations):
-            validate_web_citation(citation)
+        if self._citations and ev.citations:
+            ordinal = self._event_ordinal - 1
+            for k, citation in enumerate(ev.citations):
+                validate_web_citation(citation)
+                losses.append(
+                    loss(
+                        f"events[{ordinal}].delta.citations[{k}]",
+                        "citations",
+                        LOSS_UNSUPPORTED_SEMANTIC,
+                        "Responses streaming cannot attach citations after the text block closed",
+                    )
+                )
+        if ev.resumption is not None:
             losses.append(
                 loss(
-                    f"events[{ordinal}].delta.citations[{k}]",
-                    "citations",
+                    "stop_details.resumption",
+                    "resumption",
                     LOSS_UNSUPPORTED_SEMANTIC,
-                    "Responses streaming cannot attach citations after the text block closed",
+                    RESUMPTION_LOSS_DETAIL,
                 )
             )
         return losses
