@@ -1,0 +1,96 @@
+{
+  "name": "cross.nonstream.interactions-to-chatcompletions-system-input-request",
+  "description": "Interactions system_input text and tool changes report Chat Completions part-level losses (N-IX-23, N-CC-17).",
+  "spec_version": "0.3.0",
+  "mode": "nonstream",
+  "conversion": "protocol-to-protocol",
+  "source": {
+    "protocol": "interactions"
+  },
+  "target": {
+    "protocol": "chatcompletions"
+  },
+  "input": {
+    "model": "claude-sonnet-4-6",
+    "generation_config": {
+      "max_output_tokens": 1024
+    },
+    "input": [
+      {
+        "type": "user_input",
+        "content": [
+          {
+            "type": "text",
+            "text": "Hello"
+          }
+        ]
+      },
+      {
+        "type": "system_input",
+        "content": [
+          {
+            "type": "text",
+            "text": "Be concise."
+          }
+        ],
+        "added_tools": [
+          {
+            "type": "function",
+            "name": "calc",
+            "description": "Calculator",
+            "parameters": {
+              "type": "object"
+            }
+          }
+        ]
+      },
+      {
+        "type": "model_output",
+        "content": [
+          {
+            "type": "text",
+            "text": "Ready"
+          }
+        ]
+      }
+    ]
+  },
+  "expected_output": {
+    "model": "claude-sonnet-4-6",
+    "messages": [
+      {
+        "role": "user",
+        "content": "Hello"
+      },
+      {
+        "role": "assistant",
+        "content": "Ready"
+      }
+    ],
+    "max_tokens": 1024
+  },
+  "expected_losses": [
+    {
+      "path": "tool_change_groups[0].parts[0]",
+      "field": "type",
+      "reason": "unsupported-semantic",
+      "detail": "positional system text has no equivalent on the target face"
+    },
+    {
+      "path": "tool_change_groups[0].parts[1]",
+      "field": "op",
+      "reason": "unsupported-semantic",
+      "detail": "positional tool availability change cannot be represented on the target face"
+    }
+  ],
+  "tags": [
+    "cross",
+    "interactions",
+    "chatcompletions",
+    "request",
+    "system_input",
+    "loss",
+    "N-IX-23",
+    "N-CC-17"
+  ]
+}
