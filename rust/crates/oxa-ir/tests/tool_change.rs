@@ -16,6 +16,23 @@ fn invalid_tool_changes_and_positions_are_rejected() {
 }
 
 #[test]
+fn out_of_range_compaction_items_are_rejected() {
+    for after in [-2, 1] {
+        let input = format!(
+            r#"{{"specVersion":"0.3.0","model":"m","messages":[{{"role":"user","content":[{{"type":"text","text":"go"}}]}}],"compaction_items":[{{"encrypted_content":"cipher","after_message":{after}}}]}}"#
+        );
+        assert!(
+            from_json::<Request>(&input).is_err(),
+            "accepted after_message {after}"
+        );
+    }
+    let valid = r#"{"specVersion":"0.3.0","model":"m","messages":[{"role":"user","content":[{"type":"text","text":"go"}}]},"compaction_items":[{"encrypted_content":"cipher","after_message":-1}]}"#;
+    let mut request = from_json::<Request>(valid).unwrap();
+    request.compaction_items[0].after_message = 1;
+    assert!(oxa_ir::validate_tool_availability(&request).is_err());
+}
+
+#[test]
 fn compaction_rejects_null_fields_other_than_content_and_is_request_only() {
     for field in [
         r#""tool_changes":null"#,

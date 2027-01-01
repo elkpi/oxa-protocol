@@ -59,6 +59,13 @@ pub fn validate_tool_availability(request: &Request) -> Result<(), Error> {
             }
         }
     }
+    for (i, item) in request.compaction_items.iter().enumerate() {
+        if item.after_message < -1 || item.after_message >= request.messages.len() as isize {
+            return Err(Error::Custom(format!(
+                "ir: compaction_items[{i}].after_message is out of range"
+            )));
+        }
+    }
     for (i, group) in request.tool_change_groups.iter().enumerate() {
         if group.message_index > request.messages.len()
             || group.content_index < -1
