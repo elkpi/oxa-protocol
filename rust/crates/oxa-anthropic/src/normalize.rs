@@ -5,7 +5,10 @@ use std::collections::BTreeSet;
 
 use serde_json::value::RawValue;
 
-use oxa_ir::{Block, Loss, LossReason, SystemBlock, ToolChoice, ToolChoiceMode};
+use oxa_ir::{
+    Block, Loss, LossReason, SystemBlock, TOOL_RESULT_STATUS_COMPLETED, TOOL_RESULT_STATUS_FAILED,
+    TOOL_RESULT_STATUS_RUNNING, ToolChoice, ToolChoiceMode,
+};
 
 use crate::error::Error;
 use crate::types::{
@@ -1250,7 +1253,9 @@ pub(crate) fn decode_block(
                     )));
                 }
                 match raw_status {
-                    "running" | "completed" | "failed" => status = Some(raw_status.to_string()),
+                    TOOL_RESULT_STATUS_RUNNING
+                    | TOOL_RESULT_STATUS_COMPLETED
+                    | TOOL_RESULT_STATUS_FAILED => status = Some(raw_status.to_string()),
                     _ => losses.push(loss(
                         format!("{path}.status"),
                         "status",
@@ -1259,7 +1264,7 @@ pub(crate) fn decode_block(
                     )),
                 }
             }
-            let is_error = if status.as_deref() == Some("failed") {
+            let is_error = if status.as_deref() == Some(TOOL_RESULT_STATUS_FAILED) {
                 Some(true)
             } else {
                 wire.is_error.then_some(true)

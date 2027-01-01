@@ -10,6 +10,11 @@ use crate::event::{Delta, Event};
 use crate::loss::{Loss, LossReason};
 use crate::request::{Block, Request};
 use crate::response::Response;
+
+/// Anthropic async tool-result lifecycle values (spec/12 N-AN-24).
+pub const TOOL_RESULT_STATUS_RUNNING: &str = "running";
+pub const TOOL_RESULT_STATUS_COMPLETED: &str = "completed";
+pub const TOOL_RESULT_STATUS_FAILED: &str = "failed";
 use crate::schema_dialect::StrictRequestPlan;
 
 /// The replay protocol a signature credential belongs to (spec/01 §3.10).
@@ -342,7 +347,7 @@ pub fn validate_tool_pairs(request: &Request) -> Result<(), Error> {
                 } => results.push(ResultItem {
                     id: tool_use_id.clone(),
                     kind: "function",
-                    running: status.as_deref() == Some("running"),
+                    running: status.as_deref() == Some(TOOL_RESULT_STATUS_RUNNING),
                 }),
                 Block::CustomToolResult {
                     tool_use_id,
@@ -351,7 +356,7 @@ pub fn validate_tool_pairs(request: &Request) -> Result<(), Error> {
                 } => results.push(ResultItem {
                     id: tool_use_id.clone(),
                     kind: "custom",
-                    running: status.as_deref() == Some("running"),
+                    running: status.as_deref() == Some(TOOL_RESULT_STATUS_RUNNING),
                 }),
                 Block::ApplyPatchToolResult { tool_use_id, .. } => results.push(ResultItem {
                     id: tool_use_id.clone(),
@@ -465,12 +470,39 @@ pub fn validate_async_tool_pairing(request: &Request) -> Result<(), Error> {
     Ok(())
 }
 
+/// Mirrors Go's `ValidateCustomConversation`: custom / apply-patch / status
+/// histories enforce INV-2 (first message) and INV-3a pairing.
+pub fn validate_custom_conversation(request: &Request) -> Result<(), Error> {
+    if !has_status_or_custom(request) {
+        return Ok(());
+    }
+    let mut valid_first = request
+        .messages
+        .first()
+        .is_some_and(|m| m.role == crate::request::Role::User);
+    if !valid_first
+        && let Some(first) = request.messages.first()
+        && first.role == crate::request::Role::Assistant
+    {
+        valid_first = first
+            .content
+            .iter()
+            .any(|b| matches!(b, Block::WebSearchCall { .. }));
+    }
+    if !valid_first {
+        return Err(Error::Custom(
+            "ir: first message must be user or assistant web search history (INV-2)".to_string(),
+        ));
+    }
+    validate_tool_pairs(request)
+}
+
 /// Reports whether any tool result carries `status: "running"`.
 pub fn has_running_tool_results(request: &Request) -> bool {
     request.messages.iter().any(|m| {
         m.content.iter().any(|b| match b {
             Block::ToolResult { status, .. } | Block::CustomToolResult { status, .. } => {
-                status.as_deref() == Some("running")
+                status.as_deref() == Some(TOOL_RESULT_STATUS_RUNNING)
             }
             _ => false,
         })

@@ -1299,7 +1299,7 @@ fn encode_request_block(
                         kind: BLOCK_TYPE_TOOL_RESULT.to_string(),
                         tool_use_id: tool_use_id.clone(),
                         content: Some(ContentValue::Text(t.clone())),
-                        status: status.clone(),
+                        status: status.clone().filter(|s| !s.is_empty()),
                         ..BlockWire::default()
                     },
                     Vec::new(),
@@ -1325,7 +1325,7 @@ fn encode_request_block(
                             kind: BLOCK_TYPE_TOOL_RESULT.to_string(),
                             tool_use_id: tool_use_id.clone(),
                             content: Some(ContentValue::Blocks(content_wires)),
-                            status: status.clone(),
+                            status: status.clone().filter(|s| !s.is_empty()),
                             ..BlockWire::default()
                         },
                         losses,

@@ -5,8 +5,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use oxa_ir::{
     ApplyPatchCallStatus, ApplyPatchOperation, ApplyPatchResultStatus, AudioSource, Block,
-    CustomToolOutput, Loss, LossReason, Message as IrMessage, Role, SystemBlock, ToolChoice,
-    ToolChoiceMode, ToolType,
+    CustomToolOutput, Loss, LossReason, Message as IrMessage, Role, SystemBlock,
+    TOOL_RESULT_STATUS_FAILED, ToolChoice, ToolChoiceMode, ToolType,
 };
 
 use crate::error::Error;
@@ -1761,7 +1761,7 @@ pub(crate) fn encode_user_message(
                         OutputValue::Parts(parts)
                     }
                 };
-                if status.as_deref() == Some("failed") {
+                if status.as_deref() == Some(TOOL_RESULT_STATUS_FAILED) {
                     losses.push(loss(
                         format!("{path}.content[{i}].status"),
                         "status",
