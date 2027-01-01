@@ -102,6 +102,13 @@ This document maps Google Gemini native `POST /v1beta/models/{model}:generateCon
 
 **N-GM-30.** `safety_settings`, `top_k`, `thinking_budget`, and `thinking_include_thoughts` native kinds are written back verbatim on the Gemini face. No loss.
 
+**N-GM-35.** The Anthropic resumption option and response token have no
+Gemini representation. An Anthropic `resumption` native annotation reports
+one `unsupported-semantic` loss at `native[i]`, field `resumption`, with
+the annotation's omission detail (L38). A response `Resumption` reports one
+`unsupported-semantic` loss at `stop_details.resumption`, field
+`resumption` (L39).
+
 ## 5. Response decode — Gemini → IR
 
 **N-GM-31.** Parts map per `N-GM-4`, `N-GM-6`, `N-GM-8`, `N-GM-9`, and `N-GM-18`.
@@ -330,6 +337,8 @@ Paths are relative to the input document unless stated. `D` = decode, `E` = enco
 | L34 | citationMetadata source has no web URI (explicit citation decode) | `candidates[0].citationMetadata.citationSources[i]` | `uri` | `unsupported-semantic` | `Gemini citation source has no verifiable web URI` |
 | L35 | citationMetadata source range not verifiable (explicit citation decode) | `candidates[0].citationMetadata.citationSources[i]` | `startIndex` | `unsupported-semantic` | `Gemini citation source has no verifiable text range` |
 | L36 | request carrying a `running` tool result (E; spec/12 N-AN-24) | — | `status` | `structural error` | `async tool results have no Gemini representation; no document is produced` |
+| L38 | Anthropic resumption request option (E; N-AN-25) | `native[i]` | `resumption` | `unsupported-semantic` | `Anthropic resumption token has no equivalent on the target face` |
+| L39 | IR response resumption (E; N-AN-25) | `stop_details.resumption` | `resumption` | `unsupported-semantic` | `Anthropic resumption token has no equivalent on the target face` |
 
 L1–L3 name `contents[i].parts[j]` because they apply to request decode and stream input. L25's row says "the part path": `contents[i].parts[j]` for request decode, and `candidates[0].content.parts[j]` for response and stream decode. For response decode the other part losses use that candidate source path too, and nested ordinary tool-result parts append `.functionResponse.parts[k]`.
 

@@ -2042,6 +2042,10 @@
         },
         "usage": {
           "$ref": "#/$defs/usage"
+        },
+        "resumption": {
+          "$ref": "#/$defs/resumption",
+          "description": "Opaque Anthropic Messages resumption token companion (since 4.6.0)."
         }
       },
       "required": [
@@ -2085,6 +2089,23 @@
         "refusal",
         "other"
       ]
+    },
+    "resumption": {
+      "type": "object",
+      "description": "Opaque Anthropic Messages resumption token companion (since 4.6.0). type is required and non-empty; token is an opaque string and is omitted when absent.",
+      "properties": {
+        "type": {
+          "type": "string",
+          "minLength": 1
+        },
+        "token": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "type"
+      ],
+      "additionalProperties": false
     },
     "usage": {
       "type": "object",
@@ -2285,6 +2306,10 @@
         },
         "usage": {
           "$ref": "#/$defs/usage"
+        },
+        "resumption": {
+          "$ref": "#/$defs/resumption",
+          "description": "Opaque Anthropic Messages resumption token on the final message_delta (since 4.6.0)."
         }
       },
       "required": [

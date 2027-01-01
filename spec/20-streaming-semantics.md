@@ -443,6 +443,22 @@ indexes. AN stop reasons map directly for `end_turn`, `max_tokens`,
 `stop_sequence` is emitted only when its IR stop reason is `stop_sequence`,
 as required by [01, §4.1](01-intermediate-representation.md#41-response).
 
+When `message_delta` carries `delta.stop_details.resumption`, the decoder
+reads the resumption object and attaches it to the `MessageDelta` emitted on
+`message_stop` (spec/01 §4.1, spec/12 N-AN-25). The object follows the same
+structural rules as the non-streaming response: a non-object, a missing or
+non-string `type`, or a non-string `token` is a structural error; an unknown
+`type` is preserved with one `unmapped-value` loss at
+`delta.stop_details.resumption.type`. A `delta.stop_details` object without
+`resumption` keeps the existing one `unmapped-field` loss at
+`delta.stop_details`. The encoder writes a `MessageDelta.Resumption` back to
+`message_delta.delta.stop_details` as `{"type": <wire stop reason>,
+"resumption": {...}}`; a missing resumption emits no `stop_details`. A
+non-Anthropic stream encoder encountering `MessageDelta.Resumption` omits it
+and records one `unsupported-semantic` loss at `stop_details.resumption`,
+field `resumption`, with detail `Anthropic resumption token has no equivalent
+on the target face`.
+
 ## 5a. Google Gemini profile — N-S-12
 
 Gemini streaming is a sequence of parsed `GenerateContentResponse` chunks.

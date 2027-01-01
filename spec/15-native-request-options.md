@@ -54,6 +54,7 @@ Status: normative. 扩展 spec/01、spec/02、spec/10、spec/11、spec/12；IR c
 | `Request` | `stream_options` | `stream_options`（OpenAI 2.4.10 流式配置） |
 | `Request` | `prompt_cache_key` | `prompt_cache_key`（OpenAI 2.5.0） |
 | `Request` | `prompt_cache_options` | `prompt_cache_options`（OpenAI 2.5.0 请求级缓存配置） |
+| `Request` | `resumption` | 顶层 `resumption`（Anthropic beta，4.6.0） |
 | `SystemBlock` | `prompt_cache_breakpoint` | `prompt_cache_breakpoint`（OpenAI 2.5.0 内容断点） |
 | `TextBlock`（仅限 Request） | `prompt_cache_breakpoint` | `prompt_cache_breakpoint`（OpenAI 2.5.0 内容断点） |
 | `ImageBlock`（仅限 Request） | `prompt_cache_breakpoint` | `prompt_cache_breakpoint`（OpenAI 2.5.0 内容断点） |
@@ -218,6 +219,15 @@ Gemini face 的解码结果使用 `source: "google"` 的注解。完整映射见
 - 跨面遗漏：`thinking_budget` 在没有活动预算投影时产生一条 `degraded` 损失（`detail: "thinking budget was projected to a reasoning effort"`）；在已有 `thinkingLevel`/`Params.ReasoningEffort` 时产生一条 `unmapped-field` 损失（`detail: "thinking budget has no field when a thinking level is set"`）。
 - 跨面遗漏：`top_k` 到 Anthropic 为 1:1 零损；到 Chat Completions 与 Responses 产生一条 `unmapped-field` 损失（`detail: "Gemini topK has no target equivalent"`）。
 
+### 3.10 Anthropic Resumption（规范 4.6.0）
+
+- 宿主：仅 `Request`，`source` 必须为 `"anthropic"`，`kind` 为 `"resumption"`。
+- 取值规则：wire 顶层 `resumption` 必须是对象 `{type, token?}` 或 `null`；`null` 视为未设置，不生成注解。`type` 必须为 `"enabled"` 或 `"disabled"`；`token` 仅允许随 `"enabled"` 出现，存在时必须为字符串（空字符串也算存在）或 `null`（`null` 视为未提供）。其他类型或未知成员类型属于结构错误（error）；未知成员按 spec/02 审计且不进入注解值。`{"type":"disabled"}` 同样保留并同面回写。
+- 保留方式：`NativeAnnotation{Source: "anthropic", Kind: "resumption", Value: <规范化紧凑 JSON 文本，键按字典序排序，包含存在的 token（含空字符串）>}`，例如 `{"type":"enabled"}`、`{"token":"...","type":"enabled"}`、`{"token":"","type":"enabled"}`、`{"type":"disabled"}`；`Omission: {field: "resumption", reason: "unsupported-semantic", detail: "Anthropic resumption token has no equivalent on the target face"}`。
+- 解码报损：来源解码器在保存注解的同时记录一条 `unsupported-semantic` 损失，路径 `resumption`，字段 `resumption`，detail `Anthropic resumption has no IR equivalent`。
+- 同面回转：编码回 Anthropic 时按注解恢复 wire `resumption` 对象，0 损失；注解格式非法属于结构错误。
+- 跨面遗漏：编码至不支持该配置的目标面时记录一条 `unsupported-semantic` 损失，路径 `native[i]`，字段 `resumption`，detail 取 omission 的 detail。Jev 面按 N-JEV-10 统一处理：一条 `unmapped-field` 损失，路径 `native`，字段 `native`（`spec/17`）。
+
 ## 4. 跨协议遗漏报损 — N-NAT-4
 
 当 IR 编码至不原生支持上述特性的协议（OpenAI Chat Completions、OpenAI Responses）时，编码器必须通过通用中立 helper 收集遗漏损失。Chat Completions 与 Responses 面均无 cache 断点表示，Anthropic 的 `cache_control` 断点（顶层、system、消息内容块、嵌套 tool_result 内容、tools）跨面编码时必然逐断点产生一条 `unmapped-field` 遗漏，detail 见 §3.2；工具的 `defer_loading` 原生选项跨面编码至 Chat Completions 时必然逐工具产生一条 `degraded` 遗漏（Responses 自 2.4.9 原生支持 `defer_loading`，无损回转），detail 见 §3.4；工具的 `eager_input_streaming: true` 跨面编码至 Chat Completions 或 Responses 时产生一条 `degraded` 遗漏，detail 见 §3.6（`eager_input_streaming: false` 0 损失）；请求的 `store: true` 跨面编码至 Anthropic 时产生一条 `unsupported-semantic` 遗漏，detail 见 §3.7（`store: false` 0 损失）；请求的 `stream_options` 跨面编码至不支持最终 usage chunk 的目标面时产生一条 `degraded` 遗漏，detail 见 §3.7；请求的 `stream` 传输标记在跨面编码时始终为 0 损失：
@@ -271,6 +281,7 @@ Gemini face 的解码结果使用 `source: "google"` 的注解。完整映射见
    - `prompt_cache_key`：仅允许在 `Request` 宿主上，`source` 必须为 `"openai"`，`value` 解析为 JSON 字符串。
    - `prompt_cache_options`：仅允许在 `Request` 宿主上，`source` 必须为 `"openai"`，`value` 解析为 JSON 对象或 null。
    - `prompt_cache_breakpoint`：仅允许在 `TextBlock`、`ImageBlock`、`DocumentBlock`、`SystemBlock` 宿主上，`source` 必须为 `"openai"`，`value` 解析为 JSON 对象。
+   - `resumption`：仅允许在 `Request` 宿主上，`source` 必须为 `"anthropic"`，`value` 解析为只含 `enabled`/`disabled` 与可选字符串 `token` 的 JSON 对象（`disabled` 不得带 `token`）。
 4. **投影绑定冲突**：同一请求同时包含多个 conflicting effort 投影，或投影字段损坏，返回结构错误（error）。通用 effort 与 baseline 正常相异属于编辑，NOT an error。
 5. **Tool 原生选项互斥**：同一 Tool 宿主上不得同时存在 `source: "anthropic"` 的 `defer_loading` 与 `cache_control`；存在冲突时返回结构错误（error）。
 

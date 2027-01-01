@@ -5,6 +5,28 @@ implementations. The spec follows [Semantic Versioning](https://semver.org/);
 precedence between spec, vectors, and schemas is defined in
 [README.md](README.md#source-of-truth-precedence).
 
+## 4.6.0 - 2027-01-01
+
+- Anthropic resumption tokens (spec/01 §4.1/§5.1, spec/12 N-AN-25, spec/15
+  §3.10, spec/20 §5): a request `resumption` option (`enabled` / `disabled`,
+  optional token; an empty-string token is present) is retained as an
+  Anthropic `NativeAnnotation` (`kind: "resumption"`) with its wire shape and
+  records one `unsupported-semantic` decode loss; same-face encode restores it
+  with no loss and other faces report the annotation's omission loss (Jev
+  uses its existing N-JEV-10 `unmapped-field` at `native`/`native`). A
+  response `stop_details.resumption` object maps to the optional
+  `Response.Resumption` / `MessageDelta.Resumption` IR object (`type`
+  required, opaque `token` optional; an empty-string token is present),
+  independently of `stop_reason` and `stop_details.type`; an unknown `type`
+  is preserved with one `unmapped-value` loss; the token never appears in a
+  loss detail. Streaming reads it from
+  `message_delta.delta.stop_details.resumption` and writes it back on the
+  same field. `incomplete_content` is view-only and dropped with one
+  `unmapped-field` loss; the encoder never writes it. Other faces omit
+  `Response.Resumption` and `MessageDelta.Resumption` with one
+  `unsupported-semantic` loss at `stop_details.resumption`, field
+  `resumption`. The IR contract stays `0.3.0`.
+
 ## 4.5.0 - 2027-01-01
 
 - Anthropic async tool results (spec/01 INV-3a, spec/12 N-AN-24, spec/13

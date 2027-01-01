@@ -12,6 +12,14 @@ Anthropic Messages face 支持请求/响应、流式、原生请求配置保真�
 
 ## 决策记录
 
+### Resumption tokens（v4.6.0）
+- 日期：2027-01-01
+- 问题：Anthropic beta Resumable Messages 通过请求 `resumption` 与响应 `stop_details.resumption` 传递续写凭证。oxa 之前只在 refusal 时读 `stop_details`，其他停止原因下 token 被丢掉，无法续写；`incomplete_content` 也被当成未知字段。
+- 选定方案：请求侧沿用 `NativeAnnotation` 先例（`kind: "resumption"`，规范化 JSON 文本，解码记一条 `unsupported-semantic`，同面零损回写，跨面按 omission 报损）；响应侧给 `Response`/`MessageDelta` 增加可选 `Resumption` 对象（`type` 必填、`token` 不透明），不新增 `StopReason`，与 refusal 的 `stop_details` 共用同一对象；流式只从终态 `message_delta.delta.stop_details.resumption` 取该对象；`incomplete_content` 只读，丢弃并记 `unmapped-field`，编码器永不写回。
+- 放弃方案：把 resumption 塞进请求 native 以外的响应 native（规范禁止 Response 携带 native）；把 token 当 `StopReason` 或服务端会话 id；校验 token 格式或写入 loss detail。
+- 规范落点：`spec/01 §4.1/§5.1`、`spec/12 N-AN-25`、`spec/15 §3.10`、`spec/20 §5`、`spec/10/11/18/17/22` loss 目录。
+- 验证与发布：v4.6.0 minor，IR contract 保持 `0.3.0`。
+
 ### Async tool results（v4.5.0）
 - 日期：2027-01-01
 - 问题：Anthropic GA async tools 在 `tool_result` 上携带 `status`（`running`/`completed`/`failed`）。oxa 之前丢掉该字段：`running` 被改写成普通终态结果（假成功），晚到结果落在 INV-3 的孤儿结构错误里。
