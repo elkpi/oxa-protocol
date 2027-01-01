@@ -516,6 +516,7 @@ pub fn decode_request(wire: &Request, config: &Config) -> Result<(IrRequest, Vec
     req.params = Some(params);
     let nat_losses = crate::native::decode_request_native(wire, &mut req)?;
     losses.extend(nat_losses);
+    oxa_ir::validate_async_tool_pairing(&req).map_err(|e| Error::new(format!("anthropic: {e}")))?;
     Ok((req, losses))
 }
 

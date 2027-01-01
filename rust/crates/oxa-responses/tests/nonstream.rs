@@ -68,6 +68,7 @@ fn encodes_tool_results_before_normal_user_content_and_reports_reordering() {
                         phase: None,
                     }],
                     is_error: None,
+                    status: None,
                     native: Vec::new(),
                 },
             ],
@@ -806,6 +807,7 @@ fn official_audio_output_covers_tool_results() {
                         tool_use_id: "f".to_string(),
                         content: vec![text("keep"), inline("audio/wav", "QQ==")],
                         is_error: None,
+                        status: None,
                         native: Vec::new(),
                     },
                     Block::CustomToolResult {
@@ -815,6 +817,7 @@ fn official_audio_output_covers_tool_results() {
                             inline("audio/wav; rate=2", "QQ=="),
                             inline("audio/mp3", "QUJD"),
                         ]),
+                        status: None,
                         native: Vec::new(),
                     },
                 ],

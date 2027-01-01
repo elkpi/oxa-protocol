@@ -729,6 +729,7 @@ fn test_custom_tool_result_array_preserved() {
                             phase: None,
                         },
                     ]),
+                    status: None,
                     native: Vec::new(),
                 }],
             },

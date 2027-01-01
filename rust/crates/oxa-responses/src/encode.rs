@@ -286,6 +286,11 @@ fn plan_strict(
 /// content renders as `instructions`; a sole user text message without system
 /// content renders as the `input` string shorthand (N-R-1 and N-R-2).
 pub fn encode_request(req: &IrRequest, config: &Config) -> Result<(Request, Vec<Loss>), Error> {
+    if oxa_ir::has_running_tool_results(req) {
+        return Err(Error::new(
+            "responses: async tool result \"running\" has no equivalent on the target face (spec/12 N-AN-24)",
+        ));
+    }
     oxa_ir::validate_tool_availability(req).map_err(|e| Error::new(e.to_string()))?;
     for tool in req.tools.iter().flatten() {
         tool.validate_strict().map_err(Error::new)?;

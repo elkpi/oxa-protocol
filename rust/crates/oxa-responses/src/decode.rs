@@ -1170,6 +1170,7 @@ fn decode_response_impl(
                 calls.push(Block::CustomToolResult {
                     tool_use_id: item.call_id.clone(),
                     output: decode_custom_output(output, item_index, &mut losses)?,
+                    status: None,
                     native: Vec::new(),
                 });
             }

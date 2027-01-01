@@ -304,53 +304,61 @@ pub fn encode_strict_request_with_signatures<W, E>(
 
 /// Validates INV-3/4 tool pairing before checked replay (spec/01 §3.10).
 pub fn validate_tool_pairs(request: &Request) -> Result<(), Error> {
-    #[derive(Clone, Debug, PartialEq, Eq)]
+    #[derive(Clone, Debug)]
     struct Call {
         id: String,
         kind: &'static str,
     }
-    let kind_of = |block: &Block| -> Option<(&'static str, String, &'static str)> {
-        match block {
-            Block::ToolUse { id, .. } => Some(("function", id.clone(), "call")),
-            Block::CustomToolUse { id, .. } => Some(("custom", id.clone(), "call")),
-            Block::ApplyPatchToolUse { id, .. } => Some(("apply_patch", id.clone(), "call")),
-            Block::ToolResult { tool_use_id, .. } => {
-                Some(("function", tool_use_id.clone(), "result"))
-            }
-            Block::CustomToolResult { tool_use_id, .. } => {
-                Some(("custom", tool_use_id.clone(), "result"))
-            }
-            Block::ApplyPatchToolResult { tool_use_id, .. } => {
-                Some(("apply_patch", tool_use_id.clone(), "result"))
-            }
-            _ => None,
-        }
-    };
+    #[derive(Clone, Debug)]
+    struct ResultItem {
+        id: String,
+        kind: &'static str,
+        running: bool,
+    }
     let mut pending: Vec<Call> = Vec::new();
+    let mut open: std::collections::HashMap<String, &'static str> =
+        std::collections::HashMap::new();
     for (index, message) in request.messages.iter().enumerate() {
         let mut calls: Vec<Call> = Vec::new();
-        let mut results: Vec<Call> = Vec::new();
+        let mut results: Vec<ResultItem> = Vec::new();
         for block in &message.content {
-            if let Some((kind, id, side)) = kind_of(block) {
-                if side == "call" {
-                    calls.push(Call { id, kind });
-                } else {
-                    results.push(Call { id, kind });
-                }
-            }
-        }
-        if !results.is_empty() || !pending.is_empty() {
-            if message.role != crate::request::Role::User || results.len() != pending.len() {
-                return Err(Error::Custom(format!(
-                    "ir: messages[{index}] tool results do not match preceding calls (INV-3)"
-                )));
-            }
-            for (pair, expected) in results.iter().zip(pending.iter()) {
-                if pair != expected {
-                    return Err(Error::Custom(format!(
-                        "ir: messages[{index}] tool result identity/type/order mismatch (INV-3)"
-                    )));
-                }
+            match block {
+                Block::ToolUse { id, .. } => calls.push(Call {
+                    id: id.clone(),
+                    kind: "function",
+                }),
+                Block::CustomToolUse { id, .. } => calls.push(Call {
+                    id: id.clone(),
+                    kind: "custom",
+                }),
+                Block::ApplyPatchToolUse { id, .. } => calls.push(Call {
+                    id: id.clone(),
+                    kind: "apply_patch",
+                }),
+                Block::ToolResult {
+                    tool_use_id,
+                    status,
+                    ..
+                } => results.push(ResultItem {
+                    id: tool_use_id.clone(),
+                    kind: "function",
+                    running: status.as_deref() == Some("running"),
+                }),
+                Block::CustomToolResult {
+                    tool_use_id,
+                    status,
+                    ..
+                } => results.push(ResultItem {
+                    id: tool_use_id.clone(),
+                    kind: "custom",
+                    running: status.as_deref() == Some("running"),
+                }),
+                Block::ApplyPatchToolResult { tool_use_id, .. } => results.push(ResultItem {
+                    id: tool_use_id.clone(),
+                    kind: "apply_patch",
+                    running: false,
+                }),
+                _ => {}
             }
         }
         if !calls.is_empty() && message.role != crate::request::Role::Assistant {
@@ -366,6 +374,58 @@ pub fn validate_tool_pairs(request: &Request) -> Result<(), Error> {
                 ));
             }
         }
+        if !results.is_empty() || !pending.is_empty() {
+            if message.role != crate::request::Role::User {
+                return Err(Error::Custom(format!(
+                    "ir: messages[{index}] tool results do not match preceding calls (INV-3)"
+                )));
+            }
+            let mut answered = vec![false; pending.len()];
+            let mut answer_order = 0usize;
+            let mut seen_late = std::collections::HashSet::new();
+            for r in &results {
+                let matched = pending.iter().position(|p| p.id == r.id);
+                if let Some(match_idx) = matched {
+                    if answered[match_idx] {
+                        return Err(Error::Custom(format!(
+                            "ir: messages[{index}] duplicate tool result for call {:?} (INV-3)",
+                            r.id
+                        )));
+                    }
+                    if pending[match_idx].kind != r.kind || match_idx < answer_order {
+                        return Err(Error::Custom(format!(
+                            "ir: messages[{index}] tool result identity/type/order mismatch (INV-3)"
+                        )));
+                    }
+                    answered[match_idx] = true;
+                    answer_order = match_idx + 1;
+                    if r.running {
+                        open.insert(r.id.clone(), r.kind);
+                    }
+                    continue;
+                }
+                let Some(&kind) = open.get(&r.id).filter(|_| !seen_late.contains(&r.id)) else {
+                    return Err(Error::Custom(format!(
+                        "ir: messages[{index}] orphan tool result for call {:?} (INV-3)",
+                        r.id
+                    )));
+                };
+                if kind != r.kind {
+                    return Err(Error::Custom(format!(
+                        "ir: messages[{index}] tool result identity/type/order mismatch (INV-3)"
+                    )));
+                }
+                seen_late.insert(r.id.clone());
+                if !r.running {
+                    open.remove(&r.id);
+                }
+            }
+            if answered.iter().any(|a| !a) {
+                return Err(Error::Custom(format!(
+                    "ir: messages[{index}] tool results do not match preceding calls (INV-3)"
+                )));
+            }
+        }
         pending = calls;
     }
     if !pending.is_empty() {
@@ -374,6 +434,47 @@ pub fn validate_tool_pairs(request: &Request) -> Result<(), Error> {
         ));
     }
     Ok(())
+}
+
+pub(crate) fn has_status_or_custom(req: &Request) -> bool {
+    req.messages.iter().any(|m| {
+        m.content.iter().any(|b| match b {
+            Block::CustomToolUse { .. }
+            | Block::CustomToolResult { .. }
+            | Block::ApplyPatchToolUse { .. }
+            | Block::ApplyPatchToolResult { .. } => true,
+            Block::ToolResult { status, .. } => status.as_deref().is_some_and(|s| !s.is_empty()),
+            _ => false,
+        })
+    })
+}
+
+/// Enforces INV-3a pairing when any tool result carries a status.
+pub fn validate_async_tool_pairing(request: &Request) -> Result<(), Error> {
+    let has_status = request.messages.iter().any(|m| {
+        m.content.iter().any(|b| match b {
+            Block::ToolResult { status, .. } | Block::CustomToolResult { status, .. } => {
+                status.as_deref().is_some_and(|s| !s.is_empty())
+            }
+            _ => false,
+        })
+    });
+    if has_status {
+        validate_tool_pairs(request)?;
+    }
+    Ok(())
+}
+
+/// Reports whether any tool result carries `status: "running"`.
+pub fn has_running_tool_results(request: &Request) -> bool {
+    request.messages.iter().any(|m| {
+        m.content.iter().any(|b| match b {
+            Block::ToolResult { status, .. } | Block::CustomToolResult { status, .. } => {
+                status.as_deref() == Some("running")
+            }
+            _ => false,
+        })
+    })
 }
 
 /// The fields the gate needs from one block, so faces that convert through

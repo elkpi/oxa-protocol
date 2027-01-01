@@ -795,6 +795,11 @@ fn encode_request_json_impl(
     signature_gate: Option<&oxa_ir::SignatureGate>,
     config: &Config,
 ) -> Result<(String, Vec<Loss>), Error> {
+    if oxa_ir::has_running_tool_results(request) {
+        return Err(Error::new(
+            "interactions: async tool result \"running\" has no equivalent on the target face (spec/12 N-AN-24)",
+        ));
+    }
     // The wire carries a placeholder where a response format schema would be;
     // a verified source text is spliced back below. The schema value's own
     // depth stays the default encoder's business.

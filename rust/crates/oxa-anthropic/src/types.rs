@@ -608,7 +608,7 @@ where
 /// One content block: text, image, tool_use, or tool_result. `input` is a raw
 /// JSON object captured byte-exactly; decoders and encoders MUST copy it
 /// without parsing or re-serializing it (INV-1).
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Serialize)]
 #[serde(default)]
 pub struct BlockWire {
     #[serde(rename = "type")]
@@ -648,6 +648,10 @@ pub struct BlockWire {
     pub content: Option<ContentValue>,
     #[serde(rename = "is_error", skip_serializing_if = "std::ops::Not::not")]
     pub is_error: bool,
+    #[serde(default, skip_serializing)]
+    pub is_error_set: bool,
+    #[serde(rename = "status", skip_serializing_if = "Option::is_none")]
+    pub status: Option<String>,
     // image
     #[serde(rename = "source", skip_serializing_if = "Option::is_none")]
     pub source: Option<SourceWire>,
@@ -723,6 +727,7 @@ impl PartialEq for BlockWire {
             && self.tool_use_id == other.tool_use_id
             && self.content == other.content
             && self.is_error == other.is_error
+            && self.status == other.status
             && self.source == other.source
             && self.title == other.title
             && self.context == other.context
@@ -732,6 +737,102 @@ impl PartialEq for BlockWire {
             && self.encrypted_content == other.encrypted_content
             && self.tool_changes == other.tool_changes
             && self.extra == other.extra
+    }
+}
+
+impl<'de> Deserialize<'de> for BlockWire {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        #[derive(Deserialize, Default)]
+        #[serde(default)]
+        struct Shadow {
+            #[serde(rename = "type")]
+            kind: String,
+            #[serde(rename = "text")]
+            text: String,
+            #[serde(rename = "thinking")]
+            thinking: Option<String>,
+            #[serde(rename = "signature", deserialize_with = "deserialize_optional_string")]
+            signature: Option<String>,
+            #[serde(rename = "data")]
+            data: Option<String>,
+            #[serde(rename = "cache_control")]
+            cache_control: Option<Value>,
+            #[serde(rename = "id")]
+            id: String,
+            #[serde(rename = "name")]
+            name: String,
+            #[serde(rename = "input")]
+            input: Option<Box<RawValue>>,
+            #[serde(rename = "tool_use_id")]
+            tool_use_id: String,
+            #[serde(rename = "content", deserialize_with = "deserialize_present_content")]
+            content: Option<ContentValue>,
+            #[serde(rename = "is_error")]
+            is_error: Option<Box<RawValue>>,
+            #[serde(rename = "status")]
+            status: Option<String>,
+            #[serde(rename = "source")]
+            source: Option<SourceWire>,
+            #[serde(rename = "title", deserialize_with = "deserialize_optional_string")]
+            title: Option<String>,
+            #[serde(rename = "context", deserialize_with = "deserialize_optional_string")]
+            context: Option<String>,
+            #[serde(rename = "citations", deserialize_with = "deserialize_optional_value")]
+            citations: Option<Value>,
+            #[serde(rename = "tool_name", deserialize_with = "deserialize_optional_string")]
+            tool_name: Option<String>,
+            #[serde(rename = "tool")]
+            tool: Option<Value>,
+            #[serde(rename = "caller", deserialize_with = "deserialize_optional_value")]
+            caller: Option<Value>,
+            #[serde(
+                rename = "encrypted_content",
+                deserialize_with = "deserialize_optional_string"
+            )]
+            encrypted_content: Option<String>,
+            #[serde(
+                rename = "tool_changes",
+                deserialize_with = "deserialize_present_changes"
+            )]
+            tool_changes: Option<Vec<Value>>,
+            #[serde(flatten)]
+            extra: std::collections::BTreeMap<String, Value>,
+        }
+        let raw = Box::<RawValue>::deserialize(deserializer)?;
+        let is_error_set =
+            serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(raw.get())
+                .map(|map| map.contains_key("is_error"))
+                .unwrap_or(false);
+        let s: Shadow = serde_json::from_str(raw.get()).map_err(serde::de::Error::custom)?;
+        Ok(BlockWire {
+            kind: s.kind,
+            text: s.text,
+            thinking: s.thinking,
+            signature: s.signature,
+            data: s.data,
+            cache_control: s.cache_control,
+            id: s.id,
+            name: s.name,
+            input: s.input,
+            tool_use_id: s.tool_use_id,
+            content: s.content,
+            is_error: s.is_error.as_deref().is_some_and(|r| r.get() == "true"),
+            is_error_set,
+            status: s.status,
+            source: s.source,
+            title: s.title,
+            context: s.context,
+            citations: s.citations,
+            tool_name: s.tool_name,
+            tool: s.tool,
+            caller: s.caller,
+            encrypted_content: s.encrypted_content,
+            tool_changes: s.tool_changes,
+            extra: s.extra,
+        })
     }
 }
 

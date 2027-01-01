@@ -191,6 +191,7 @@ fn load_loop() -> LoopFixture {
                 phase: None,
             }],
             is_error: None,
+            status: None,
             native: Vec::new(),
         },
     }
@@ -409,6 +410,7 @@ fn signed_gemini_tool_loop_survives_the_chat_compat_stream() {
                 tool_use_id: tool_use_id.to_string(),
                 content: content.clone(),
                 is_error: *is_error,
+                status: None,
                 native: native.clone(),
             },
             _ => unreachable!(),

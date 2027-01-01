@@ -1242,6 +1242,28 @@ pub(crate) fn decode_block(
                     "anthropic: {path}.tool_use_id is required"
                 )));
             }
+            let mut status: Option<String> = None;
+            if let Some(raw_status) = wire.status.as_deref().filter(|s| !s.is_empty()) {
+                if wire.is_error_set || wire.is_error {
+                    return Err(Error::new(format!(
+                        "anthropic: {path}.status cannot be combined with is_error"
+                    )));
+                }
+                match raw_status {
+                    "running" | "completed" | "failed" => status = Some(raw_status.to_string()),
+                    _ => losses.push(loss(
+                        format!("{path}.status"),
+                        "status",
+                        LossReason::UnmappedValue,
+                        "unknown async status treated as a final result (N-AN-24)",
+                    )),
+                }
+            }
+            let is_error = if status.as_deref() == Some("failed") {
+                Some(true)
+            } else {
+                wire.is_error.then_some(true)
+            };
             if custom_call_ids.contains(&wire.tool_use_id) {
                 let output = match wire.content.as_ref() {
                     Some(ContentValue::Text(t)) => oxa_ir::CustomToolOutput::Text(t.clone()),
@@ -1262,6 +1284,7 @@ pub(crate) fn decode_block(
                 block = Some(Block::CustomToolResult {
                     tool_use_id: wire.tool_use_id.clone(),
                     output,
+                    status,
                     native: Vec::new(),
                 });
             } else {
@@ -1278,7 +1301,8 @@ pub(crate) fn decode_block(
                 block = Some(Block::ToolResult {
                     tool_use_id: wire.tool_use_id.clone(),
                     content,
-                    is_error: wire.is_error.then_some(true),
+                    is_error,
+                    status,
                     native: Vec::new(),
                 });
             }
