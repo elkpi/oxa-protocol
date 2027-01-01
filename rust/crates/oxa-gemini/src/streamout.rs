@@ -24,6 +24,7 @@ enum Kind {
     Text,
     Thinking,
     Tool,
+    Drop,
 }
 
 /// Incrementally renders ordered IR events as Gemini stream chunks.
@@ -206,6 +207,30 @@ impl StreamEncoder {
                             });
                         }
                     }
+                    Block::CompactionItem {
+                        encrypted_content, ..
+                    } => {
+                        if encrypted_content.is_empty() {
+                            return Err(Error::new(
+                                "gemini: compaction item encrypted_content is required",
+                            ));
+                        }
+                        self.kind = Some(Kind::Drop);
+                        self.index = *index;
+                        self.signature.clear();
+                        self.signature_delta_seen = false;
+                        self.fragments.clear();
+                        self.fragment_seen = false;
+                        return Ok((
+                            Vec::new(),
+                            vec![loss(
+                                format!("events[{ordinal}].block"),
+                                "type",
+                                LossReason::UnsupportedSemantic,
+                                oxa_ir::COMPACTION_ITEM_LOSS_DETAIL,
+                            )],
+                        ));
+                    }
                     Block::ToolUse {
                         id,
                         name,
@@ -315,6 +340,7 @@ impl StreamEncoder {
                 }
                 let mut chunks = Vec::new();
                 match kind {
+                    Kind::Drop => {}
                     Kind::Text => {
                         if !self.signature.is_empty() {
                             let part = Part {
