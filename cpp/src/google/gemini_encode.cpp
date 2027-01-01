@@ -742,7 +742,17 @@ StatusOr<Conversion<json::Value>> encode_request_with_plan(const ir::Request& re
     if (!generation.as_object().empty()) {
         out.set("generationConfig", std::move(generation));
     }
-    for (const auto& ann : req.native) {
+    for (std::size_t i = 0; i < req.native.size(); ++i) {
+        const auto& ann = req.native[i];
+        if (ann.source == "anthropic" && ann.kind == ir::NATIVE_KIND_RESUMPTION) {
+            std::string field = (ann.omission.has_value() && !ann.omission->field.empty()) ? ann.omission->field : "resumption";
+            std::string reason = (ann.omission.has_value() && !ann.omission->reason.empty()) ? ann.omission->reason : std::string(ir::LOSS_UNSUPPORTED_SEMANTIC);
+            std::string detail = (ann.omission.has_value() && ann.omission->detail.has_value() && !ann.omission->detail->empty())
+                                     ? *ann.omission->detail
+                                     : std::string(ir::RESUMPTION_LOSS_DETAIL);
+            losses.push_back(make_loss("native[" + std::to_string(i) + "]", field, reason, detail));
+            continue;
+        }
         if (ann.source != "google" || ann.kind != "safety_settings") continue;
         OXA_ASSIGN_OR_RETURN(auto settings, json::parse(ann.value));
         out.set("safetySettings", std::move(settings));
@@ -823,6 +833,11 @@ StatusOr<Conversion<json::Value>> encode_response(const ir::Response& resp, cons
     }
     const ir::Usage& usage = resp.usage;
     OXA_ASSIGN_OR_RETURN(json::Value usage_metadata, encode_usage_metadata(usage, losses));
+    if (resp.resumption.has_value()) {
+        losses.push_back(make_loss("stop_details.resumption", "resumption",
+                                   std::string(ir::LOSS_UNSUPPORTED_SEMANTIC),
+                                   std::string(ir::RESUMPTION_LOSS_DETAIL)));
+    }
     json::Value content = json::Value::object();
     content.set("role", json::Value::string("model"));
     json::Value array = json::Value::array();

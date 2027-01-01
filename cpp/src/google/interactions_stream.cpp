@@ -584,8 +584,14 @@ StatusOr<Conversion<std::vector<json::Value>>> StreamEncoder::apply(const ir::Ev
             companion = &*message->terminal;
             if (companion->category == ir::TERMINAL_REFUSAL) {
                 finished_ = true;
-                return Conversion<std::vector<json::Value>>{
-                    {}, {ir::terminal_not_encodable_loss(*companion)}};
+                std::vector<ir::Loss> refusal_losses{ir::terminal_not_encodable_loss(*companion)};
+                if (message->resumption.has_value()) {
+                    refusal_losses.push_back(make_loss(
+                        "stop_details.resumption", "resumption",
+                        std::string(ir::LOSS_UNSUPPORTED_SEMANTIC),
+                        std::string(ir::RESUMPTION_LOSS_DETAIL)));
+                }
+                return Conversion<std::vector<json::Value>>{{}, std::move(refusal_losses)};
             }
             if (companion->category == ir::TERMINAL_REQUIRES_ACTION) {
                 if (!call_blocks_seen_) {
@@ -594,8 +600,14 @@ StatusOr<Conversion<std::vector<json::Value>>> StreamEncoder::apply(const ir::Ev
                 }
                 if (calls_ == 0) {
                     finished_ = true;
-                    return Conversion<std::vector<json::Value>>{
-                        {}, {ir::terminal_not_encodable_loss(*companion)}};
+                    std::vector<ir::Loss> action_losses{ir::terminal_not_encodable_loss(*companion)};
+                    if (message->resumption.has_value()) {
+                        action_losses.push_back(make_loss(
+                            "stop_details.resumption", "resumption",
+                            std::string(ir::LOSS_UNSUPPORTED_SEMANTIC),
+                            std::string(ir::RESUMPTION_LOSS_DETAIL)));
+                    }
+                    return Conversion<std::vector<json::Value>>{{}, std::move(action_losses)};
                 }
             }
         }
@@ -630,6 +642,11 @@ StatusOr<Conversion<std::vector<json::Value>>> StreamEncoder::apply(const ir::Ev
         events.push_back(std::move(raw));
         auto usage_losses_ = usage_losses(message->usage);
         losses.insert(losses.end(), std::make_move_iterator(usage_losses_.begin()), std::make_move_iterator(usage_losses_.end()));
+        if (message->resumption.has_value()) {
+            losses.push_back(make_loss("stop_details.resumption", "resumption",
+                                       std::string(ir::LOSS_UNSUPPORTED_SEMANTIC),
+                                       std::string(ir::RESUMPTION_LOSS_DETAIL)));
+        }
         finished_ = true;
     } else if (std::holds_alternative<ir::MessageDone>(event)) {
         if (!finished_) return invalid("interactions: message_done before message_delta");

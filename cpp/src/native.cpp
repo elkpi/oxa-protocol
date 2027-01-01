@@ -146,6 +146,31 @@ Status validate_annotations(const std::vector<NativeAnnotation>& annotations,
                         return invalid_argument("anthropic " + ann.kind + " enabled must be a boolean");
                     }
                 }
+            } else if (ann.kind == NATIVE_KIND_RESUMPTION) {
+                if (host != HostType::Request) {
+                    return invalid_argument(std::string(path) + ": anthropic " + ann.kind + " is only allowed on Request");
+                }
+                if (!parsed->is_object()) {
+                    return invalid_argument("invalid resumption " + ann.value);
+                }
+                for (const auto& [key, _] : parsed->as_object()) {
+                    if (key != "type" && key != "token") {
+                        return invalid_argument("invalid resumption member \"" + key + "\"");
+                    }
+                }
+                const auto* kind = parsed->find("type");
+                if (kind == nullptr || !kind->is_string() ||
+                    (kind->as_string() != "enabled" && kind->as_string() != "disabled")) {
+                    return invalid_argument("invalid resumption type " + ann.value);
+                }
+                if (const auto* token = parsed->find("token")) {
+                    if (kind->as_string() == "disabled") {
+                        return invalid_argument("resumption token is not allowed with disabled");
+                    }
+                    if (!token->is_string()) {
+                        return invalid_argument("invalid resumption token " + ann.value);
+                    }
+                }
             }
         } else if (ann.source == NATIVE_SOURCE_OPENAI) {
             if (ann.kind == NATIVE_KIND_MAX_COMPLETION_TOKENS) {
@@ -640,6 +665,19 @@ void append_omission_loss(std::vector<Loss>& losses,
         std::string field = (ann.omission.has_value() && !ann.omission->field.empty()) ? ann.omission->field : "disable_parallel_tool_use";
         std::string reason = ann.omission.has_value() ? ann.omission->reason : std::string(LOSS_UNMAPPED_FIELD);
         std::string detail = (ann.omission.has_value() && ann.omission->detail.has_value()) ? *ann.omission->detail : "";
+        losses.push_back(Loss{std::string(path), std::move(field), std::move(reason), std::move(detail)});
+        return;
+    }
+
+    if (ann.kind == NATIVE_KIND_RESUMPTION) {
+        if (target == "anthropic") {
+            return;
+        }
+        std::string field = (ann.omission.has_value() && !ann.omission->field.empty()) ? ann.omission->field : "resumption";
+        std::string reason = (ann.omission.has_value() && !ann.omission->reason.empty()) ? ann.omission->reason : std::string(LOSS_UNSUPPORTED_SEMANTIC);
+        std::string detail = (ann.omission.has_value() && ann.omission->detail.has_value() && !ann.omission->detail->empty())
+                                 ? *ann.omission->detail
+                                 : std::string(RESUMPTION_LOSS_DETAIL);
         losses.push_back(Loss{std::string(path), std::move(field), std::move(reason), std::move(detail)});
         return;
     }

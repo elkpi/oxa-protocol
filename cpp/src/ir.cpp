@@ -1937,6 +1937,35 @@ json::Value dump_usage(const Usage& u) {
     return out;
 }
 
+json::Value dump_resumption(const Resumption& r) {
+    json::Value out = json::Value::object();
+    out.set("type", json::Value::string(r.type));
+    if (r.token.has_value()) {
+        out.set("token", json::Value::string(*r.token));
+    }
+    return out;
+}
+
+StatusOr<Resumption> load_resumption(const json::Value& v) {
+    if (!v.is_object()) return invalid_argument("resumption must be an object");
+    for (const auto& [key, _] : v.as_object()) {
+        if (key != "type" && key != "token") {
+            return invalid_argument("unknown resumption member: " + key);
+        }
+    }
+    const auto* type = v.find("type");
+    if (type == nullptr || !type->is_string() || type->as_string().empty()) {
+        return invalid_argument("resumption type must be a non-empty string");
+    }
+    Resumption r;
+    r.type = type->as_string();
+    if (const auto* token = v.find("token")) {
+        if (!token->is_string()) return invalid_argument("resumption token must be a string");
+        r.token = token->as_string();
+    }
+    return r;
+}
+
 }  // namespace
 
 json::Value dump_response(const Response& r) {
@@ -1952,6 +1981,9 @@ json::Value dump_response(const Response& r) {
     if (r.stop_reason == STOP_STOP_SEQUENCE && r.stop_sequence.has_value() &&
         !r.stop_sequence->empty()) {
         out.set("stop_sequence", json::Value::string(*r.stop_sequence));
+    }
+    if (r.resumption.has_value()) {
+        out.set("resumption", dump_resumption(*r.resumption));
     }
     return out;
 }
@@ -1977,6 +2009,9 @@ StatusOr<Response> load_response(const json::Value& v) {
         return invalid_argument("stop_sequence only permitted when stop_reason is stop_sequence");
     }
     OXA_ASSIGN_OR_RETURN(r.usage, load_usage(v));
+    if (const auto* resumption = v.find("resumption")) {
+        OXA_ASSIGN_OR_RETURN(r.resumption, load_resumption(*resumption));
+    }
     return r;
 }
 
@@ -2038,6 +2073,9 @@ json::Value dump_event(const Event& e) {
         if (md->stop_reason == STOP_STOP_SEQUENCE && md->stop_sequence.has_value() &&
             !md->stop_sequence->empty()) {
             out.set("stop_sequence", json::Value::string(*md->stop_sequence));
+        }
+        if (md->resumption.has_value()) {
+            out.set("resumption", dump_resumption(*md->resumption));
         }
         return out;
     }
@@ -2110,6 +2148,9 @@ StatusOr<Event> load_event(const json::Value& v) {
         }
         if (md.stop_sequence.has_value() && md.stop_reason != STOP_STOP_SEQUENCE) {
             return invalid_argument("stop_sequence only permitted when stop_reason is stop_sequence");
+        }
+        if (const auto* resumption = v.find("resumption")) {
+            OXA_ASSIGN_OR_RETURN(md.resumption, load_resumption(*resumption));
         }
         return Event(std::move(md));
     }

@@ -150,6 +150,7 @@ private:
     std::string stop_reason_;
     std::string decoded_stop_reason_ = std::string(ir::STOP_END_TURN);
     std::optional<std::string> stop_seq_;
+    std::optional<ir::Resumption> resumption_;
     ir::Usage usage_{0, 0};
     bool stopped_ = false;
     bool flushed_ = false;

@@ -361,7 +361,7 @@ int main() {
         run_pair(cc, resp, 1);
         run_pair(ant, cc, 1);
         run_pair(ant, ant, 1);
-        run_pair(ant, resp, 1);
+        run_pair(ant, resp, 2);
         run_pair(resp, cc, 4);
         run_pair(resp, ant, 4);
         run_pair(resp, resp, 1);
