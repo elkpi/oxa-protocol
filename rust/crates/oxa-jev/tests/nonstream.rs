@@ -61,6 +61,7 @@ fn response_with(text: &str) -> oxa_ir::Response {
             input_tokens_details: None,
             output_tokens_details: None,
         },
+        resumption: None,
     }
 }
 

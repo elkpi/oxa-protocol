@@ -553,11 +553,22 @@ impl StreamEncoder {
             return Err(Error::new("responses: MessageDelta out of grammar order"));
         }
         let Event::MessageDelta {
-            stop_reason, usage, ..
+            stop_reason,
+            usage,
+            resumption,
+            ..
         } = ev
         else {
             return Err(Error::new("responses: expected MessageDelta"));
         };
+        let resumption_loss = resumption.as_ref().map(|_| {
+            loss(
+                "stop_details.resumption",
+                "resumption",
+                LossReason::UnsupportedSemantic,
+                oxa_ir::RESUMPTION_LOSS_DETAIL,
+            )
+        });
         if let Some(terminal) = terminal {
             validate_usage(usage).map_err(|error| Error::new(error.to_string()))?;
             validate_terminal(terminal, *stop_reason)
@@ -579,6 +590,9 @@ impl StreamEncoder {
                 {
                     let mut losses = vec![terminal_not_encodable_loss(terminal)];
                     losses.extend(self.citation_losses(citations)?);
+                    if let Some(l) = resumption_loss.clone() {
+                        losses.push(l);
+                    }
                     self.delta = true;
                     return Ok((Vec::new(), losses));
                 }
@@ -586,6 +600,9 @@ impl StreamEncoder {
                 TerminalCategory::Cancelled | TerminalCategory::BudgetExceeded => {
                     let mut losses = vec![terminal_not_encodable_loss(terminal)];
                     losses.extend(self.citation_losses(citations)?);
+                    if let Some(l) = resumption_loss.clone() {
+                        losses.push(l);
+                    }
                     self.delta = true;
                     return Ok((Vec::new(), losses));
                 }
@@ -593,6 +610,9 @@ impl StreamEncoder {
         }
         let (mut terminal, mut losses) = self.terminal(ev, terminal)?;
         losses.extend(self.citation_losses(citations)?);
+        if let Some(l) = resumption_loss {
+            losses.push(l);
+        }
         let mut out = Vec::new();
         if let Some(active) = &self.active_item {
             match active.kind {

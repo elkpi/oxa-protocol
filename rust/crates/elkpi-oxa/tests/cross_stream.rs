@@ -196,7 +196,7 @@ fn cross_stream_vectors() {
 
     let mut source = Anthropic::new();
     let mut target = Responses::new();
-    assert_cross_stream(manifest_dir, &mut source, &mut target, 1);
+    assert_cross_stream(manifest_dir, &mut source, &mut target, 2);
 
     let mut source = Responses::new();
     let mut target = ChatCompletions::new();
@@ -332,6 +332,7 @@ fn cross_stream_rejects_illegal_decoder_output() {
             stop_reason: oxa_ir::StopReason::ToolUse,
             stop_sequence: None,
             usage: oxa_ir::Usage::default(),
+            resumption: None,
         },
         oxa_ir::Event::MessageDone {},
     ];

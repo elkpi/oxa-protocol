@@ -475,6 +475,7 @@ pub fn decode_response(
             stop_reason: StopReason::EndTurn,
             stop_sequence: None,
             usage,
+            resumption: None,
         },
         losses,
     ))

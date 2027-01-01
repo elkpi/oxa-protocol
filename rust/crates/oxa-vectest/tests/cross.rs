@@ -70,6 +70,7 @@ impl Converter for FakeCrossConverter {
                 output_tokens: 0,
                 ..Usage::default()
             },
+            resumption: None,
         };
         Ok((resp, self.decode_losses.clone()))
     }

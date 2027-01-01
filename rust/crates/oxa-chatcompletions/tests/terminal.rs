@@ -56,6 +56,7 @@ fn delta(stop: StopReason, usage: Usage) -> Event {
         stop_reason: stop,
         stop_sequence: None,
         usage,
+        resumption: None,
     }
 }
 

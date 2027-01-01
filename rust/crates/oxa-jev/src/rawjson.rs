@@ -340,6 +340,7 @@ pub fn decode_response_json(raw: &str, config: &Config) -> Result<(IrResponse, V
             stop_reason: oxa_ir::StopReason::EndTurn,
             stop_sequence: None,
             usage,
+            resumption: None,
         },
         losses,
     ))

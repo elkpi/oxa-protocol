@@ -701,7 +701,10 @@ impl StreamEncoder {
                 Ok((Vec::new(), Vec::new()))
             }
             Event::MessageDelta {
-                stop_reason, usage, ..
+                stop_reason,
+                usage,
+                resumption,
+                ..
             } => {
                 if !self.started || self.active.is_some() {
                     return Err(Error::new(
@@ -747,6 +750,14 @@ impl StreamEncoder {
                 }
                 if let Some(l) = finish_loss {
                     losses.push(l);
+                }
+                if resumption.is_some() {
+                    losses.push(loss(
+                        "stop_details.resumption",
+                        "resumption",
+                        LossReason::UnsupportedSemantic,
+                        oxa_ir::RESUMPTION_LOSS_DETAIL,
+                    ));
                 }
                 if self.ordering_degrade {
                     losses.push(loss(

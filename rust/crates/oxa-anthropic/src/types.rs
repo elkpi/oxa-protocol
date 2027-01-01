@@ -93,6 +93,8 @@ pub struct Request {
     pub output_config: Option<OutputConfigWire>,
     #[serde(rename = "context_management", skip_serializing_if = "Option::is_none")]
     pub context_management: Option<ContextManagementWire>,
+    #[serde(rename = "resumption", skip_serializing_if = "Option::is_none")]
+    pub resumption: Option<Value>,
 }
 
 /// The request-side Anthropic thinking configuration.
@@ -943,6 +945,8 @@ pub struct StopDetailsWire {
     pub category: Option<String>,
     #[serde(rename = "explanation")]
     pub explanation: Option<String>,
+    #[serde(rename = "resumption", skip_serializing_if = "Option::is_none")]
+    pub resumption: Option<Value>,
 }
 
 fn null_or_string<'de, D: Deserializer<'de>>(deserializer: D) -> Result<String, D::Error> {
@@ -972,6 +976,8 @@ pub struct Response {
     pub stop_sequence: String,
     #[serde(rename = "stop_details", skip_serializing_if = "Option::is_none")]
     pub stop_details: Option<StopDetailsWire>,
+    #[serde(rename = "incomplete_content", skip_serializing_if = "Option::is_none")]
+    pub incomplete_content: Option<Value>,
     #[serde(rename = "usage")]
     pub usage: Option<UsageWire>,
 }
@@ -1054,4 +1060,6 @@ pub struct StreamDelta {
     pub stop_reason: Option<String>,
     #[serde(rename = "stop_sequence", skip_serializing_if = "Option::is_none")]
     pub stop_sequence: Option<String>,
+    #[serde(rename = "stop_details", skip_serializing_if = "Option::is_none")]
+    pub stop_details: Option<Value>,
 }

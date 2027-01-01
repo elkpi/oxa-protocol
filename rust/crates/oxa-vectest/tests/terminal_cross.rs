@@ -335,6 +335,7 @@ fn stream_delta(stop: StopReason) -> Event {
         stop_reason: stop,
         stop_sequence: None,
         usage: Usage::default(),
+        resumption: None,
     }
 }
 

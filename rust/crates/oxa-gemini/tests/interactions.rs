@@ -169,6 +169,7 @@ fn stream_message_delta() -> oxa_ir::Event {
         stop_reason: oxa_ir::StopReason::EndTurn,
         stop_sequence: None,
         usage: oxa_ir::Usage::default(),
+        resumption: None,
     }
 }
 fn stream_done() -> oxa_ir::Event {
@@ -299,6 +300,7 @@ fn stream_encoder_accepts_well_formed_ir() {
             stop_reason: oxa_ir::StopReason::ToolUse,
             stop_sequence: None,
             usage: Default::default(),
+            resumption: None,
         },
         stream_done(),
     ] {
@@ -1277,6 +1279,7 @@ fn response_logprobs_reports_loss() {
         stop_reason: oxa_ir::StopReason::EndTurn,
         stop_sequence: None,
         usage: Default::default(),
+        resumption: None,
     };
     let (wire, losses) = interactions::encode_response_json(&response, &Config::default()).unwrap();
     assert!(wire.contains("\"text\":\"x\""), "{wire}");

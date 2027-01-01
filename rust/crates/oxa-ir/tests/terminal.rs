@@ -206,6 +206,7 @@ fn ir_event_json_has_no_terminal_member() {
         stop_reason: StopReason::Other,
         stop_sequence: None,
         usage: Usage::default(),
+        resumption: None,
     })
     .expect("serialize");
     assert!(value.get("terminal").is_none());

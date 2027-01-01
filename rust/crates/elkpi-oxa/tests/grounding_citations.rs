@@ -335,6 +335,7 @@ fn malformed_companion_is_structural_error() {
         stop_reason: oxa_ir::StopReason::ToolUse,
         stop_sequence: None,
         usage: oxa_ir::Usage::default(),
+        resumption: None,
     };
     assert!(
         oxa_responses::encode_response_with_citations(
@@ -386,6 +387,7 @@ fn companions_can_be_applied_together() {
                 stop_reason: oxa_ir::StopReason::EndTurn,
                 stop_sequence: None,
                 usage: oxa_ir::Usage::default(),
+                resumption: None,
             },
             None,
             Some(citations.as_slice()),
@@ -443,6 +445,7 @@ fn streaming_encoder_rejects_invalid_companion_and_retries() {
                     stop_reason: StopReason::EndTurn,
                     stop_sequence: None,
                     usage: Usage::default(),
+                    resumption: None,
                 },
                 Some(&invalid),
             )
@@ -470,6 +473,7 @@ fn streaming_encoder_rejects_invalid_companion_and_retries() {
                 stop_reason: StopReason::EndTurn,
                 stop_sequence: None,
                 usage: Usage::default(),
+                resumption: None,
             },
             Some(&valid),
         )

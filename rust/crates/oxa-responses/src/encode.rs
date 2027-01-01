@@ -1089,6 +1089,14 @@ fn encode_response_internal(
         }
     };
     let usage = crate::standard_fields::encode_usage(&resp.usage)?;
+    if resp.resumption.is_some() {
+        losses.push(loss(
+            "stop_details.resumption",
+            "resumption",
+            LossReason::UnsupportedSemantic,
+            oxa_ir::RESUMPTION_LOSS_DETAIL,
+        ));
+    }
     Ok((
         Response {
             id: resp.id.clone(),

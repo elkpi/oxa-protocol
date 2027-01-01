@@ -528,6 +528,7 @@ fn test_anthropic_custom_tool_multi_fragment_stream() {
             stop_reason: StopReason::ToolUse,
             stop_sequence: None,
             usage: Usage::default(),
+            resumption: None,
         },
         Event::MessageDone {},
     ];

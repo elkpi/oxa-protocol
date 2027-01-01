@@ -112,6 +112,7 @@ fn stream_encoder_rejects_status_call_mismatch() {
         stop_reason: StopReason::EndTurn,
         stop_sequence: None,
         usage: Default::default(),
+        resumption: None,
     };
     assert!(encoder.apply(&end).is_err());
 
@@ -121,6 +122,7 @@ fn stream_encoder_rejects_status_call_mismatch() {
         stop_reason: StopReason::ToolUse,
         stop_sequence: None,
         usage: Default::default(),
+        resumption: None,
     };
     assert!(encoder2.apply(&tool_use).is_err());
 }

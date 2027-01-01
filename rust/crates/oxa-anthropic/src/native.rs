@@ -675,6 +675,64 @@ pub fn decode_request_native(
         });
     }
 
+    // 6. Resumption
+    if let Some(ref raw_resumption) = wire.resumption
+        && !raw_resumption.is_null()
+    {
+        let Some(obj) = raw_resumption.as_object() else {
+            return Err(crate::Error::new(
+                "anthropic: resumption must be an object or null",
+            ));
+        };
+        let kind = obj.get("type").and_then(Value::as_str);
+        if kind != Some("enabled") && kind != Some("disabled") {
+            return Err(crate::Error::new(
+                "anthropic: resumption.type must be enabled or disabled",
+            ));
+        }
+        if kind == Some("disabled") && obj.contains_key("token") {
+            return Err(crate::Error::new(
+                "anthropic: resumption token is not allowed with disabled",
+            ));
+        }
+        let mut token: Option<String> = None;
+        if let Some(raw_token) = obj.get("token")
+            && !raw_token.is_null()
+        {
+            let Some(value) = raw_token.as_str() else {
+                return Err(crate::Error::new(
+                    "anthropic: resumption.token must be a string or null",
+                ));
+            };
+            token = Some(value.to_string());
+        }
+        let mut canonical = serde_json::Map::new();
+        if let Some(ref token_value) = token {
+            canonical.insert("token".into(), Value::String(token_value.clone()));
+        }
+        canonical.insert(
+            "type".into(),
+            Value::String(kind.unwrap_or_default().to_string()),
+        );
+        req.native.push(NativeAnnotation {
+            source: NATIVE_SOURCE_ANTHROPIC.into(),
+            kind: oxa_ir::NATIVE_KIND_RESUMPTION.into(),
+            value: Value::Object(canonical).to_string(),
+            omission: Some(NativeOmission {
+                field: "resumption".into(),
+                reason: LossReason::UnsupportedSemantic,
+                detail: Some(oxa_ir::RESUMPTION_LOSS_DETAIL.into()),
+            }),
+            projection: None,
+        });
+        losses.push(Loss {
+            path: "resumption".into(),
+            field: "resumption".into(),
+            reason: LossReason::UnsupportedSemantic,
+            detail: oxa_ir::RESUMPTION_DECODE_LOSS_DETAIL.into(),
+        });
+    }
+
     Ok(losses)
 }
 
@@ -942,6 +1000,45 @@ pub fn encode_request_native(
                         ));
                     }
                 }
+            }
+            oxa_ir::NATIVE_KIND_RESUMPTION => {
+                let parsed: Value = serde_json::from_str(&n.value).map_err(|_| {
+                    crate::Error::new("anthropic: resumption annotation is invalid")
+                })?;
+                let Some(obj) = parsed.as_object() else {
+                    return Err(crate::Error::new(
+                        "anthropic: resumption annotation is invalid",
+                    ));
+                };
+                let kind = obj.get("type").and_then(Value::as_str);
+                if kind != Some("enabled") && kind != Some("disabled") {
+                    return Err(crate::Error::new(
+                        "anthropic: resumption annotation type is invalid",
+                    ));
+                }
+                if kind == Some("disabled") && obj.contains_key("token") {
+                    return Err(crate::Error::new(
+                        "anthropic: resumption annotation token is not allowed with disabled",
+                    ));
+                }
+                let token = match obj.get("token") {
+                    None => None,
+                    Some(Value::String(s)) => Some(s.clone()),
+                    Some(_) => {
+                        return Err(crate::Error::new(
+                            "anthropic: resumption annotation token must be a string",
+                        ));
+                    }
+                };
+                let mut wire_resumption = serde_json::Map::new();
+                wire_resumption.insert(
+                    "type".into(),
+                    Value::String(kind.unwrap_or_default().to_string()),
+                );
+                if let Some(token_value) = token {
+                    wire_resumption.insert("token".into(), Value::String(token_value));
+                }
+                wire.resumption = Some(Value::Object(wire_resumption));
             }
             _ => {
                 losses.push(Loss {

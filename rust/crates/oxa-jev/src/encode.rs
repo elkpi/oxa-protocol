@@ -537,6 +537,14 @@ pub fn encode_response(
         });
     }
     losses.extend(usage_loss_list(&response.usage));
+    if response.resumption.is_some() {
+        losses.push(Loss {
+            path: "stop_details.resumption".to_owned(),
+            field: "resumption".to_owned(),
+            reason: LossReason::UnsupportedSemantic,
+            detail: oxa_ir::RESUMPTION_LOSS_DETAIL.to_owned(),
+        });
+    }
 
     Ok((
         WireResponse {

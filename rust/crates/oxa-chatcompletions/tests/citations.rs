@@ -39,6 +39,7 @@ fn response() -> IrResponse {
             output_tokens: 1,
             ..Usage::default()
         },
+        resumption: None,
     }
 }
 

@@ -288,6 +288,7 @@ fn encoding_ir_stop_other_is_a_structural_error() {
             output_tokens: 0,
             ..oxa_ir::Usage::default()
         },
+        resumption: None,
     };
     let err = encode_response(&resp, &Config::default()).expect_err("stop other");
     assert!(err.to_string().contains("no Anthropic equivalent"), "{err}");
@@ -601,6 +602,7 @@ fn empty_signature_is_treated_as_unsigned_on_encode() {
         stop_reason: StopReason::EndTurn,
         stop_sequence: None,
         usage: Usage::default(),
+        resumption: None,
     };
     let (wire, losses) = encode_response(&response, &Config::default()).expect("encode response");
     let loss = loss_with(&losses, "content[0]", "signature");
@@ -1001,6 +1003,7 @@ fn ir_response_rejects_document_blocks() {
         stop_reason: StopReason::EndTurn,
         stop_sequence: None,
         usage: Usage::default(),
+        resumption: None,
     };
     let err = oxa_ir::to_json(&response).expect_err("document is request-side only");
     assert!(err.to_string().contains("request-side only"));

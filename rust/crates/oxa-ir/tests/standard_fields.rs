@@ -58,6 +58,7 @@ fn thinking_block_kind_round_trips_through_the_ir_codec() {
         stop_reason: StopReason::EndTurn,
         stop_sequence: None,
         usage: Usage::default(),
+        resumption: None,
     };
     let resp_doc = to_json(&resp).expect("encode response");
     assert!(resp_doc.contains(r#""kind":"reasoning_text""#));
@@ -80,6 +81,7 @@ fn thinking_block_accepts_summary_and_absent_kinds() {
             stop_reason: StopReason::EndTurn,
             stop_sequence: None,
             usage: Usage::default(),
+            resumption: None,
         };
         let doc = to_json(&resp).expect("encode");
         let got: Response = from_json(&doc).expect("decode");
@@ -141,6 +143,7 @@ fn message_phase_round_trips_on_text_and_refusal() {
         stop_reason: StopReason::EndTurn,
         stop_sequence: None,
         usage: Usage::default(),
+        resumption: None,
     };
     let resp_doc = to_json(&resp).expect("encode response");
     assert!(resp_doc.contains(r#""phase":"final_answer""#));
@@ -204,6 +207,7 @@ fn invalid_thinking_kind_and_message_phase_are_rejected() {
         stop_reason: StopReason::EndTurn,
         stop_sequence: None,
         usage: Usage::default(),
+        resumption: None,
     };
     assert!(to_json(&bad_phase_resp).is_err());
 }
@@ -233,6 +237,7 @@ fn cache_write_usage_details_round_trip() {
                 reasoning_tokens: 20,
             }),
         },
+        resumption: None,
     };
     let doc = to_json(&resp).expect("encode cache-write usage");
     assert!(doc.contains(r#""cached_tokens":50"#));
@@ -263,6 +268,7 @@ fn cache_write_usage_details_round_trip() {
             }),
             ..Default::default()
         },
+        resumption: None,
     };
     let doc = to_json(&plain).expect("encode plain usage");
     assert!(!doc.contains("cache_write"));
@@ -313,6 +319,7 @@ fn input_tokens_details_shape_validation_rejects_invalid_forms() {
             }),
             ..Default::default()
         },
+        resumption: None,
     };
     assert!(to_json(&resp_with_bad_details).is_err());
 
@@ -411,6 +418,7 @@ fn usage_validation_covers_all_non_negative_counts() {
             stop_reason: StopReason::EndTurn,
             stop_sequence: None,
             usage,
+            resumption: None,
         };
         assert!(to_json(&resp).is_err(), "{name} accepted by to_json");
     }

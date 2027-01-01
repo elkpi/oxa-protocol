@@ -21,6 +21,7 @@ fn delta(stop: StopReason, usage: Usage, terminal: Option<&Terminal>) -> Event {
         stop_reason: stop,
         stop_sequence: None,
         usage,
+        resumption: None,
     }
 }
 

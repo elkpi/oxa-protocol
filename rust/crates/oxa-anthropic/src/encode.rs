@@ -2033,7 +2033,32 @@ pub fn encode_response(resp: &IrResponse, config: &Config) -> Result<(Response, 
                     Some(refusal.clone())
                 }
             }),
+            resumption: None,
         });
+    }
+    if let Some(ref resumption) = resp.resumption {
+        if resumption.kind.is_empty() {
+            return Err(Error::new("anthropic: resumption type cannot be empty"));
+        }
+        let mut wire_resumption = serde_json::Map::new();
+        wire_resumption.insert(
+            "type".into(),
+            serde_json::Value::String(resumption.kind.clone()),
+        );
+        if let Some(ref token) = resumption.token {
+            wire_resumption.insert("token".into(), serde_json::Value::String(token.clone()));
+        }
+        let wire_resumption = serde_json::Value::Object(wire_resumption);
+        if let Some(ref mut details) = out.stop_details {
+            details.resumption = Some(wire_resumption);
+        } else {
+            out.stop_details = Some(crate::types::StopDetailsWire {
+                kind: reason.to_string(),
+                category: None,
+                explanation: None,
+                resumption: Some(wire_resumption),
+            });
+        }
     }
     Ok((out, losses))
 }

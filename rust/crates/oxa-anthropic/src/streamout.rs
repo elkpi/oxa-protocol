@@ -792,6 +792,7 @@ impl StreamEncoder {
                 stop_reason,
                 stop_sequence,
                 usage,
+                resumption,
             } => {
                 if !self.started || self.block_open || self.delta_seen {
                     return Err(Error::new("anthropic: MessageDelta out of grammar order"));
@@ -826,12 +827,38 @@ impl StreamEncoder {
                     ));
                 }
                 self.delta_seen = true;
+                let stop_details = if let Some(resumption) = resumption {
+                    if resumption.kind.is_empty() {
+                        return Err(Error::new("anthropic: resumption type cannot be empty"));
+                    }
+                    let mut wire_resumption = serde_json::Map::new();
+                    wire_resumption.insert(
+                        "type".into(),
+                        serde_json::Value::String(resumption.kind.clone()),
+                    );
+                    if let Some(ref token) = resumption.token {
+                        wire_resumption
+                            .insert("token".into(), serde_json::Value::String(token.clone()));
+                    }
+                    let mut details = serde_json::Map::new();
+                    details.insert("type".into(), serde_json::Value::String(reason.to_string()));
+                    details.insert("category".into(), serde_json::Value::Null);
+                    details.insert("explanation".into(), serde_json::Value::Null);
+                    details.insert(
+                        "resumption".into(),
+                        serde_json::Value::Object(wire_resumption),
+                    );
+                    Some(serde_json::Value::Object(details))
+                } else {
+                    None
+                };
                 Ok((
                     vec![StreamEvent {
                         kind: EVENT_TYPE_MESSAGE_DELTA.to_string(),
                         delta: Some(StreamDelta {
                             stop_reason: Some(reason.to_string()),
                             stop_sequence: seq,
+                            stop_details,
                             ..Default::default()
                         }),
                         usage: Some(UsageWire {

@@ -24,6 +24,7 @@ struct RawRequest<'a> {
     cache_control: Option<Value>,
     output_config: Option<OutputConfigWire>,
     context_management: Option<ContextManagementWire>,
+    resumption: Option<Value>,
 }
 
 #[derive(Deserialize)]
@@ -101,6 +102,7 @@ pub fn decode_request_json(raw: &str, config: &Config) -> Result<(IrRequest, Vec
         cache_control: source.cache_control,
         output_config: source.output_config,
         context_management: source.context_management,
+        resumption: source.resumption,
     };
     let (mut value, losses) = decode_request(&wire, config)?;
     // Anthropic decoding emits one IR tool per wire tool, in the same order.
