@@ -329,7 +329,7 @@ Paths are relative to the input document unless stated. `D` = decode, `E` = enco
 | L33 | grounding chunk index out of range (explicit citation decode) | `candidates[0].groundingMetadata.groundingSupports[i].groundingChunkIndices[k]` | `groundingChunkIndices` | `unsupported-semantic` | `Gemini grounding chunk index is out of range` |
 | L34 | citationMetadata source has no web URI (explicit citation decode) | `candidates[0].citationMetadata.citationSources[i]` | `uri` | `unsupported-semantic` | `Gemini citation source has no verifiable web URI` |
 | L35 | citationMetadata source range not verifiable (explicit citation decode) | `candidates[0].citationMetadata.citationSources[i]` | `startIndex` | `unsupported-semantic` | `Gemini citation source has no verifiable text range` |
-| L36 | request carrying `status: "running"` tool result (spec/12 N-AN-24) | IR → request | — | structural error | async tool results have no Gemini representation; no document is produced |
+| L36 | request carrying a `running` tool result (E; spec/12 N-AN-24) | — | `status` | `structural error` | `async tool results have no Gemini representation; no document is produced` |
 
 L1–L3 name `contents[i].parts[j]` because they apply to request decode and stream input. L25's row says "the part path": `contents[i].parts[j]` for request decode, and `candidates[0].content.parts[j]` for response and stream decode. For response decode the other part losses use that candidate source path too, and nested ordinary tool-result parts append `.functionResponse.parts[k]`.
 

@@ -568,17 +568,21 @@ thinking text and apply spec/02 §4.3 once in place of the unsigned warning.
   the tool definition selects this in; the `wait` tool declaration
   (`{"type": "wait_20261101", "name": "wait"}`) needs no additional
   mapping beyond spec/16's named native declaration.
-  - **Decode.** A block with `status` present and `is_error: true` is a
-    structural error (`status` never combines with `is_error: true`; a
-    `false` `is_error` beside `status` reads as unstated). `status:
-    "failed"` sets `IsError: true`; `running` and `completed` set
-    `IsError: false`; an absent `status` leaves `IsError` as decoded from
-    `is_error`. An unknown `status` value records one `unmapped-value`
-    loss at `messages[i].content[j].status` and is treated as a final
-    (closed) result with no IR `status`. An explicit `null` `status`
-    counts as absent (the same rule as other string host fields); any
-    other non-string `status` is a structural error. The same rules apply
-    to a `tool_result` answered as a custom tool: the
+  - **Decode.** A block carrying both `status` and an `is_error` member
+    is a structural error whatever the boolean value (the API rejects
+    the pairing; `is_error: false` counts). The raw entry detects a
+    `false` member by key presence; the typed entry cannot observe it and
+    rejects only `is_error: true`. `status: "failed"` sets `IsError:
+    true`; `running` and `completed` set `IsError: false`; an absent
+    `status` leaves `IsError` as decoded from `is_error`. An unknown
+    `status` value records one `unmapped-value` loss at
+    `messages[i].content[j].status` and is treated as a final (closed)
+    result with no IR `status`. An explicit `null` `status` counts as
+    absent (the same rule as other string host fields); any other
+    non-string `status` is a structural error. oxa does not validate the
+    API's content constraint on a `failed` result (text, non-empty),
+    exactly as it does not for `is_error: true`. The same rules apply to
+    a `tool_result` answered as a custom tool: the
     `CustomToolResultBlock` carries `status` verbatim (`failed` marks a
     failed result; the type has no `is_error`).
   - **Encode.** A block with `Status` renders `status` verbatim and omits
@@ -592,9 +596,11 @@ thinking text and apply spec/02 §4.3 once in place of the unsigned warning.
     structural error on every non-Anthropic target and produces no
     document. `completed` converts as the default (no status) with no
     loss. `failed` sets `IsError` and follows the target's existing
-    `is_error` rules; a `failed` `CustomToolResultBlock` on a target
-    without an error representation reports one `unmapped-field` loss at
-    the block, field `status`, and still renders the result body.
+    `is_error` rules. A `failed` `CustomToolResultBlock` on a target that
+    renders custom results (Chat Completions, Responses) reports one
+    `unmapped-field` loss at the block, field `status`, and still renders
+    the result body; a target that omits custom results entirely (Gemini,
+    Jev) keeps only its existing whole-block loss.
 
 ## 8. Loss Catalog
 

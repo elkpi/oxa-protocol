@@ -16,14 +16,18 @@ precedence between spec, vectors, and schemas is defined in
   `IsError: true`, the other values imply `IsError: false`, and the wire
   spelling round-trips (`status: "failed"` renders as `status`, an
   `is_error: true` block without `status` renders as `is_error`). A block
-  stating `status` alongside `is_error: true` is a structural error; an
+  stating `status` alongside an `is_error` member of either value is a
+  structural error (the raw entry detects `false` by key presence); an
   unknown status value records one `unmapped-value` loss and decodes as a
-  final result. The `wait` tool declaration keeps its spec/16 named native
-  mapping. Cross-face: a request carrying any `running` result is a
+  final result. IR JSON rejects a contradictory `status`/`is_error` pair
+  in both directions. The `wait` tool declaration keeps its spec/16 named
+  native mapping. Cross-face: a request carrying any `running` result is a
   structural error on every non-Anthropic target and produces no document;
   `completed` converts as the default with no loss; `failed` follows each
-  target's existing `is_error` rules. The IR contract stays `0.3.0`; the
-  shared suite is 1148 vectors.
+  target's existing `is_error` rules, and a `failed` custom result reports
+  one `unmapped-field` loss on `status` where the target renders custom
+  results. The IR contract stays `0.3.0`; the shared suite is 1151
+  vectors.
 
 ## 4.4.1 - 2026-12-26
 
