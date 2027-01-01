@@ -2693,14 +2693,6 @@ StatusOr<Conversion<json::Value>> encode_request(const ir::Request& req,
     for (std::size_t mi = 0; mi < req.messages.size(); ++mi) for (std::size_t bi = 0; bi < req.messages[mi].content.size(); ++bi) {
         if (std::holds_alternative<ir::CompactionBlock>(req.messages[mi].content[bi])) losses.push_back(make_resp_loss("messages[" + std::to_string(mi) + "].content[" + std::to_string(bi) + "]", "type", ir::LOSS_UNSUPPORTED_SEMANTIC, "Anthropic compaction block cannot be represented on the target face"));
     }
-    for (const auto& checkpoint : req.compaction_items) {
-        if (checkpoint.encrypted_content.empty()) {
-            return invalid_argument("responses: compaction item encrypted_content is required");
-        }
-        if (checkpoint.after_message < -1 || checkpoint.after_message >= static_cast<std::int64_t>(req.messages.size())) {
-            return invalid_argument("responses: compaction_items after_message is out of range");
-        }
-    }
     std::vector<json::Value> items = std::move(leading_system_items);
     auto append_compaction = [&](std::int64_t after) {
         for (const auto& checkpoint : req.compaction_items) {
