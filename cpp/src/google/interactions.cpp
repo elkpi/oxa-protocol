@@ -50,7 +50,7 @@ bool server_step(std::string_view kind) {
 }
 
 bool step_kind(std::string_view kind) {
-    return server_step(kind) || kind == "user_input" || kind == "model_output" || kind == "thought" || kind == "function_call" || kind == "function_result";
+    return server_step(kind) || kind == "user_input" || kind == "model_output" || kind == "thought" || kind == "function_call" || kind == "function_result" || kind == "system_input";
 }
 
 bool content_kind(std::string_view kind) {
@@ -239,7 +239,106 @@ void append_blocks(std::vector<ir::Message>& messages, const std::string& role, 
     messages.push_back(std::move(message));
 }
 
-Status apply_step(const json::Value& step, const std::string& path, std::vector<ir::Message>& messages, std::vector<ir::Loss>& losses, bool& projected, bool input_audio = false, std::string_view prev_kind = "") {
+StatusOr<ir::ToolChangeGroup> decode_system_input(
+    const json::Value& step, const std::string& path, std::size_t message_index,
+    std::vector<ir::Loss>& losses, bool input_audio) {
+    ir::ToolChangeGroup group;
+    group.message_index = message_index;
+    group.content_index = -1;
+    if (const json::Value* content = step.get("content")) {
+        if (!content->is_array()) return invalid("interactions: " + path + ".content must be an array");
+        for (std::size_t i = 0; i < content->as_array().size(); ++i) {
+            const std::string item_path = path + ".content[" + std::to_string(i) + "]";
+            auto block = content_block(content->as_array()[i], item_path, losses, false, input_audio, false);
+            if (!block.ok()) return block.status();
+            if (!block->has_value()) continue;
+            if (const auto* text = std::get_if<ir::TextBlock>(&**block)) {
+                ir::ToolChangePart part;
+                part.type = "text";
+                part.text = text->text;
+                group.parts.push_back(std::move(part));
+            } else {
+                losses.push_back(make_loss(item_path, "type", "unsupported-semantic", "Interactions system_input content has no supported IR representation"));
+            }
+        }
+    }
+    if (const json::Value* removed = step.get("removed_tools")) {
+        if (!removed->is_array()) return invalid("interactions: " + path + ".removed_tools must be an array");
+        for (std::size_t i = 0; i < removed->as_array().size(); ++i) {
+            const std::string item_path = path + ".removed_tools[" + std::to_string(i) + "]";
+            const json::Value& entry = removed->as_array()[i];
+            if (!entry.is_object()) return invalid("interactions: " + item_path + " must be an object");
+            const json::Value* type = entry.get("type");
+            if (type == nullptr || !type->is_string() || type->as_string() != "function") {
+                return invalid("interactions: " + item_path + " requires type function");
+            }
+            const json::Value* name = entry.get("name");
+            if (name == nullptr || !name->is_string() || name->as_string().empty()) {
+                return invalid("interactions: " + item_path + " requires a non-empty name");
+            }
+            audit_unknown(entry, {"type", "name"}, item_path, losses);
+            ir::ToolChangePart part;
+            part.type = "tool_change";
+            ir::ToolChange change;
+            change.op = "remove";
+            ir::ToolChangeRef ref;
+            ref.type = "tool_reference";
+            ref.name = name->as_string();
+            change.ref = std::move(ref);
+            part.change = std::move(change);
+            group.parts.push_back(std::move(part));
+        }
+    }
+    if (const json::Value* added = step.get("added_tools")) {
+        if (!added->is_array()) return invalid("interactions: " + path + ".added_tools must be an array");
+        for (std::size_t i = 0; i < added->as_array().size(); ++i) {
+            const std::string item_path = path + ".added_tools[" + std::to_string(i) + "]";
+            const json::Value& entry = added->as_array()[i];
+            if (!entry.is_object()) return invalid("interactions: " + item_path + " must be an object");
+            const json::Value* type = entry.get("type");
+            if (type == nullptr || !type->is_string() || type->as_string() != "function") {
+                losses.push_back(make_loss(item_path, "type", "unsupported-semantic", "Interactions tool has no supported IR representation"));
+                continue;
+            }
+            const json::Value* name = entry.get("name");
+            if (name == nullptr || !name->is_string() || name->as_string().empty()) {
+                return invalid("interactions: " + item_path + " function requires a name");
+            }
+            const json::Value* parameters = entry.get("parameters");
+            if (parameters == nullptr || !object_like(*parameters)) {
+                return invalid("interactions: " + item_path + " parameters must be an object");
+            }
+            ir::Tool tool;
+            tool.name = name->as_string();
+            if (const json::Value* description = entry.get("description")) {
+                if (!description->is_string()) return invalid("interactions: " + item_path + " description must be a string");
+                tool.description = description->as_string();
+                tool.has_description = true;
+            }
+            if (parameters->is_raw()) {
+                auto parsed = json::parse_lossless(parameters->as_raw_text());
+                if (!parsed.ok()) return parsed.status();
+                tool.input_schema = std::move(*parsed);
+            } else {
+                tool.input_schema = *parameters;
+            }
+            audit_unknown(entry, {"type", "name", "description", "parameters"}, item_path, losses);
+            ir::ToolChangePart part;
+            part.type = "tool_change";
+            ir::ToolChange change;
+            change.op = "add";
+            change.tool = std::move(tool);
+            part.change = std::move(change);
+            group.parts.push_back(std::move(part));
+        }
+    }
+    audit_unknown(step, {"type", "content", "added_tools", "removed_tools"}, path, losses);
+    return group;
+}
+
+Status apply_step(const json::Value& step, const std::string& path, std::vector<ir::Message>& messages,
+                  std::vector<ir::ToolChangeGroup>& groups, std::vector<ir::Loss>& losses,
+                  bool& projected, bool input_audio = false, std::string_view prev_kind = "") {
     projected = false;
     if (!step.is_object() || step.get("type") == nullptr || !step.get("type")->is_string()) return invalid("interactions: " + path + " step type is required");
     const std::string& kind = step.get("type")->as_string();
@@ -297,6 +396,12 @@ Status apply_step(const json::Value& step, const std::string& path, std::vector<
         projected = true;
         return Status();
     }
+    if (kind == "system_input") {
+        auto group = decode_system_input(step, path, messages.size(), losses, input_audio);
+        if (!group.ok()) return group.status();
+        groups.push_back(std::move(*group));
+        return Status();
+    }
     losses.push_back(make_loss(path, "type", "unsupported-semantic", server_step(kind) ? "Interactions server tool step has no IR equivalent" : "Interactions step has no supported IR representation"));
     return Status();
 }
@@ -326,7 +431,9 @@ Status validate_pairs(const std::vector<ir::Message>& messages) {
     }
     return Status();
 }
-StatusOr<std::vector<ir::Message>> decode_input(const json::Value& input, std::vector<ir::Loss>& losses, bool input_audio = false) {
+StatusOr<std::vector<ir::Message>> decode_input(const json::Value& input, std::vector<ir::Loss>& losses,
+                                                 std::vector<ir::ToolChangeGroup>& groups,
+                                                 bool input_audio = false) {
     if (input.is_string()) {
         ir::Message message;
         message.role = "user";
@@ -335,9 +442,12 @@ StatusOr<std::vector<ir::Message>> decode_input(const json::Value& input, std::v
     }
     if (input.is_object()) {
         if (step_like(input)) {
+            if (input.get("type") != nullptr && input.get("type")->is_string() && input.get("type")->as_string() == "system_input") {
+                return invalid("interactions: input cannot begin with a system_input step");
+            }
             std::vector<ir::Message> messages;
             bool projected = false;
-            if (Status status = apply_step(input, "input", messages, losses, projected, input_audio); !status.ok()) return status;
+            if (Status status = apply_step(input, "input", messages, groups, losses, projected, input_audio); !status.ok()) return status;
             if (messages.empty()) return invalid("interactions: input has no representable content");
             return messages;
         }
@@ -355,8 +465,11 @@ StatusOr<std::vector<ir::Message>> decode_input(const json::Value& input, std::v
         std::string prev_kind;
         for (std::size_t i = 0; i < input.as_array().size(); ++i) {
             const json::Value& item = input.as_array()[i];
+            if (i == 0 && item.get("type") != nullptr && item.get("type")->is_string() && item.get("type")->as_string() == "system_input") {
+                return invalid("interactions: input[0] cannot be a system_input step");
+            }
             bool projected = false;
-            if (Status status = apply_step(item, "input[" + std::to_string(i) + "]", messages, losses, projected, input_audio, prev_kind); !status.ok()) return status;
+            if (Status status = apply_step(item, "input[" + std::to_string(i) + "]", messages, groups, losses, projected, input_audio, prev_kind); !status.ok()) return status;
             const json::Value* type = item.get("type");
             // Only a step that projected IR content advances the joining
             // history; dropped steps stay transparent to the same-side run.
@@ -392,7 +505,8 @@ StatusOr<Conversion<ir::Request>> decode_request(const json::Value& wire, const 
     if (model == nullptr || !model->is_string() || model->as_string().empty()) return invalid("interactions: request model is required");
     if (input == nullptr) return invalid("interactions: input is required");
     std::vector<ir::Loss> losses;
-    auto messages = decode_input(*input, losses, opts.input_audio);
+    std::vector<ir::ToolChangeGroup> groups;
+    auto messages = decode_input(*input, losses, groups, opts.input_audio);
     if (!messages.ok()) return messages.status();
     // INV-2: the projection must start with a user message. Interactions has
     // no web-search history exception, so an assistant-first projection is invalid.
@@ -401,6 +515,7 @@ StatusOr<Conversion<ir::Request>> decode_request(const json::Value& wire, const 
     ir::Request request;
     request.model = opts.model_map.map(model->as_string());
     request.messages = std::move(*messages);
+    request.tool_change_groups = std::move(groups);
     if (const json::Value* system = wire.get("system_instruction")) {
         if (!system->is_string()) return invalid("interactions: system_instruction must be a string");
         request.system.push_back(ir::TextBlock{system->as_string()});
@@ -662,6 +777,94 @@ StatusOr<ir::TerminalConversion<ir::Response>> decode_response_with_terminal(
         std::move(conversion.losses)};
 }
 
+static StatusOr<std::vector<std::vector<json::Value>>> tool_change_steps(
+    const std::vector<ir::Message>& messages,
+    const std::vector<ir::ToolChangeGroup>& groups,
+    std::vector<ir::Loss>& losses) {
+    std::vector<std::vector<json::Value>> by_index(messages.size());
+    for (std::size_t i = 0; i < groups.size(); ++i) {
+        const ir::ToolChangeGroup& group = groups[i];
+        const std::string group_path = "tool_change_groups[" + std::to_string(i) + "]";
+        const bool valid = group.content_index == -1 && group.message_index > 0 &&
+                           group.message_index < messages.size() &&
+                           messages[group.message_index].role == "user";
+        if (!valid) {
+            if (group.parts.empty()) {
+                losses.push_back(make_loss(group_path, "tools", "unsupported-semantic", "empty positional tool group cannot be represented on the target face"));
+                continue;
+            }
+            for (std::size_t j = 0; j < group.parts.size(); ++j) {
+                const bool is_text = group.parts[j].type == "text";
+                losses.push_back(make_loss(
+                    group_path + ".parts[" + std::to_string(j) + "]",
+                    is_text ? "type" : "op",
+                    "unsupported-semantic",
+                    is_text ? "positional system text has no equivalent on the target face"
+                            : "positional tool availability change cannot be represented on the target face"));
+            }
+            continue;
+        }
+        if (group.parts.empty()) {
+            losses.push_back(make_loss(group_path, "tools", "unsupported-semantic", "empty positional tool group cannot be represented on the target face"));
+            continue;
+        }
+        json::Value content = json::Value::array();
+        json::Value removed_tools = json::Value::array();
+        json::Value added_tools = json::Value::array();
+        for (std::size_t j = 0; j < group.parts.size(); ++j) {
+            const ir::ToolChangePart& part = group.parts[j];
+            const std::string part_path = group_path + ".parts[" + std::to_string(j) + "]";
+            if (part.type == "text") {
+                content.push_back(text_item(part.text));
+                continue;
+            }
+            if (part.type != "tool_change" || !part.change.has_value()) {
+                return invalid("interactions: " + part_path + " is invalid");
+            }
+            const ir::ToolChange& change = *part.change;
+            if (change.op == "add") {
+                if (change.tool.has_value() && (change.tool->type.empty() || change.tool->type == "function")) {
+                    const ir::Tool& tool = *change.tool;
+                    if (tool.name.empty()) return invalid("interactions: " + part_path + ".change.tool requires a name");
+                    if (!object_like(tool.input_schema)) return invalid("interactions: " + part_path + ".change.tool parameters must be an object");
+                    if (tool.strict.has_value()) {
+                        losses.push_back(make_loss(part_path + ".change.tool.strict", "strict", "unmapped-field", "Interactions has no strict field"));
+                    }
+                    json::Value item = json::Value::object();
+                    item.set("type", json::Value::string("function"));
+                    item.set("name", json::Value::string(tool.name));
+                    if (tool.has_description) item.set("description", json::Value::string(tool.description));
+                    item.set("parameters", json::detail::preserve_schema_numbers(tool.input_schema));
+                    added_tools.push_back(std::move(item));
+                } else {
+                    losses.push_back(make_loss(part_path, "op", "unsupported-semantic", "positional tool availability change cannot be represented on the target face"));
+                }
+            } else if (change.op == "remove") {
+                if (change.ref.has_value() && change.ref->type == "tool_reference") {
+                    if (change.ref->name.empty()) return invalid("interactions: " + part_path + ".change.ref requires a name");
+                    json::Value item = json::Value::object();
+                    item.set("type", json::Value::string("function"));
+                    item.set("name", json::Value::string(change.ref->name));
+                    removed_tools.push_back(std::move(item));
+                } else {
+                    losses.push_back(make_loss(part_path, "op", "unsupported-semantic", "positional tool availability change cannot be represented on the target face"));
+                }
+            } else {
+                return invalid("interactions: " + part_path + ".change op is invalid");
+            }
+        }
+        if (content.as_array().empty() && removed_tools.as_array().empty() && added_tools.as_array().empty()) continue;
+        json::Value step = group.extra;
+        step.set("type", json::Value::string("system_input"));
+        if (!content.as_array().empty()) step.set("content", std::move(content));
+        if (!removed_tools.as_array().empty()) step.set("removed_tools", std::move(removed_tools));
+        if (!added_tools.as_array().empty()) step.set("added_tools", std::move(added_tools));
+        if (group.id.has_value() && !group.id->empty()) step.set("id", json::Value::string(*group.id));
+        by_index[group.message_index].push_back(std::move(step));
+    }
+    return by_index;
+}
+
 static StatusOr<Conversion<json::Value>> encode_request_with_gate(
     const ir::Request& request, const Options& opts, const ir::SignatureGate* prepared_gate) {
     if (ir::has_running_tool_results(request)) {
@@ -672,8 +875,13 @@ static StatusOr<Conversion<json::Value>> encode_request_with_gate(
                                                 "interactions", opts.signatures, prepared_gate));
     json::Value input = json::Value::array();
     std::vector<ir::Loss> losses;
+    OXA_ASSIGN_OR_RETURN(auto group_steps,
+                         tool_change_steps(request.messages, request.tool_change_groups, losses));
     for (std::size_t i = 0; i < request.messages.size(); ++i) {
         const ir::Message& message = request.messages[i];
+        if (message.role == "user") {
+            for (auto& step : group_steps[i]) input.push_back(std::move(step));
+        }
         json::Value content = json::Value::array();
         auto flush = [&]() { if (!content.as_array().empty()) { json::Value step = json::Value::object(); step.set("type", json::Value::string("user_input")); step.set("content", content); input.push_back(std::move(step)); content = json::Value::array(); } };
         for (std::size_t j = 0; j < message.content.size(); ++j) {

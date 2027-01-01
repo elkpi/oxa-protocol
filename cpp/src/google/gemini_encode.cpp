@@ -647,6 +647,23 @@ StatusOr<Conversion<json::Value>> encode_request_with_plan(const ir::Request& re
         return invalid_argument("gemini: async tool result \"running\" has no equivalent on the target face (spec/12 N-AN-24)");
     }
     std::vector<ir::Loss> losses;
+    for (std::size_t index = 0; index < req.tool_change_groups.size(); ++index) {
+        const ir::ToolChangeGroup& group = req.tool_change_groups[index];
+        const std::string group_path = "tool_change_groups[" + std::to_string(index) + "]";
+        if (group.parts.empty()) {
+            losses.push_back(make_loss(group_path, "tools", std::string(ir::LOSS_UNSUPPORTED_SEMANTIC),
+                                       "empty positional tool group cannot be represented on the target face"));
+        }
+        for (std::size_t part_index = 0; part_index < group.parts.size(); ++part_index) {
+            const bool is_text = group.parts[part_index].type == "text";
+            losses.push_back(make_loss(
+                group_path + ".parts[" + std::to_string(part_index) + "]",
+                is_text ? "type" : "op",
+                std::string(ir::LOSS_UNSUPPORTED_SEMANTIC),
+                is_text ? "positional system text has no equivalent on the target face"
+                        : "positional tool availability change cannot be represented on the target face"));
+        }
+    }
     OXA_ASSIGN_OR_RETURN(auto signature_gate,
                          ir::signature_gate_for(req, ir::SIGNATURE_ORIGIN_GENERATE_CONTENT,
                                                 "gemini", opts.signatures, prepared_gate));

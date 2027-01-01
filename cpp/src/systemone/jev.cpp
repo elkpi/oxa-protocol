@@ -877,11 +877,11 @@ std::vector<ir::Loss> request_losses(const ir::Request& request) {
     if (!request.native.empty()) {
         losses.push_back(no_equivalent("native", "native"));
     }
-    for (std::size_t index = 0; index < request.tool_change_groups.size(); ++index) {
+    if (!request.tool_change_groups.empty()) {
         losses.push_back(make_loss(
-            "tool_change_groups[" + std::to_string(index) + "]", "tool_change_groups",
+            "tool_change_groups", "tool_change_groups",
             ir::LOSS_UNSUPPORTED_SEMANTIC,
-            "N-JEV-10: positional tool availability changes have no Jev equivalent"));
+            "N-JEV-10: positional availability has no Jev equivalent"));
     }
     return losses;
 }
