@@ -668,7 +668,7 @@ export function decodeRequest(document: JsonValue): Request {
   return request;
 }
 
-/** Validates compaction placement, positional tool-change boundaries, and change targets. */
+/** Validates compaction item fields and placement, positional tool-change boundaries, and change targets. */
 export function validateToolChangeAvailability(request: Request): void {
   request.messages.forEach((message, i) =>
     message.content.forEach((block, j) => {
