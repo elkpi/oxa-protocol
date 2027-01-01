@@ -49,6 +49,7 @@ from oxa.ir.standard_fields import (
     validate_block_standard_fields,
     validate_usage,
 )
+from oxa.ir.native import RESUMPTION_LOSS_DETAIL
 from oxa.modelmap import Table
 from oxa.openai.chatcompletions.constants import (
     OBJECT_CHAT_COMPLETION_CHUNK,
@@ -425,6 +426,15 @@ class StreamEncoder:
             finish, finish_loss = encode_finish_reason(stop_reason)
             if finish_loss is not None:
                 losses.append(finish_loss)
+            if ev.resumption is not None:
+                losses.append(
+                    loss(
+                        "stop_details.resumption",
+                        "resumption",
+                        LOSS_UNSUPPORTED_SEMANTIC,
+                        RESUMPTION_LOSS_DETAIL,
+                    )
+                )
 
             validate_usage(ev.usage)
             usage: dict[str, Any] = {

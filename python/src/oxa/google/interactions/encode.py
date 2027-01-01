@@ -8,6 +8,7 @@ from typing import Any
 
 from oxa.ir.loss import Loss
 from oxa.ir import (
+    LOSS_UNSUPPORTED_SEMANTIC,
     checked_request_gate,
     resolve_signature,
     SIGNATURE_ORIGIN_INTERACTIONS,
@@ -47,7 +48,7 @@ from oxa.ir.terminal import (
 )
 from oxa.modelmap import Table
 
-from oxa.ir.native import audio_native_omission_losses
+from oxa.ir.native import RESUMPTION_LOSS_DETAIL, audio_native_omission_losses
 from oxa._raw_schema import _same_value
 from oxa._wire import _reject_constant, dump_json
 from oxa.google.interactions.decode import (
@@ -315,6 +316,15 @@ def _encode_response_with_status(
         raise InteractionsError("interactions: tool_use response has no retained function call")
     if resp.stop_reason == "end_turn" and calls > 0:
         raise InteractionsError("interactions: end_turn response contains a function call")
+    if resp.resumption is not None:
+        losses.append(
+            Loss(
+                "stop_details.resumption",
+                "resumption",
+                LOSS_UNSUPPORTED_SEMANTIC,
+                RESUMPTION_LOSS_DETAIL,
+            )
+        )
     status = status_override if status_override is not None else _status(resp.stop_reason)
     return {"id": resp.id, "model": table.map(resp.model) if table else resp.model, "status": status, "steps": steps, "usage": {"total_input_tokens": resp.usage.input_tokens, "total_output_tokens": resp.usage.output_tokens}}, losses
 

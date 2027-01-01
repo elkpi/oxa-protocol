@@ -46,7 +46,13 @@ from oxa.ir import (
     validate_audio_source_value,
     request_signature_ref,
 )
-from oxa.ir.native import CodecError, audio_native_omission_losses, validate_native_request
+from oxa.ir.native import (
+    CodecError,
+    NATIVE_KIND_RESUMPTION,
+    RESUMPTION_LOSS_DETAIL,
+    audio_native_omission_losses,
+    validate_native_request,
+)
 from oxa.ir import checked_request_gate, resolve_signature
 from oxa.ir.standard_fields import (
     cache_write_usage_omissions,
@@ -649,7 +655,17 @@ def _encode_params(
                 "Gemini has no metadata field",
             )
         )
-    for ann in req.native:
+    for index, ann in enumerate(req.native):
+        if ann.source == "anthropic" and ann.kind == NATIVE_KIND_RESUMPTION:
+            losses.append(
+                _loss(
+                    f"native[{index}]",
+                    ann.omission.field if ann.omission and ann.omission.field else "resumption",
+                    ann.omission.reason if ann.omission and ann.omission.reason else LOSS_UNSUPPORTED_SEMANTIC,
+                    ann.omission.detail if ann.omission and ann.omission.detail else RESUMPTION_LOSS_DETAIL,
+                )
+            )
+            continue
         if ann.source != "google":
             continue
         if ann.kind == "top_k":
@@ -966,6 +982,15 @@ def encode_response(resp: Response, table: Table | None = None) -> tuple[dict[st
         _fail(f"unsupported stop reason {resp.stop_reason!r}")
     usage_metadata, usage_losses = _encode_usage(resp.usage)
     losses.extend(usage_losses)
+    if resp.resumption is not None:
+        losses.append(
+            _loss(
+                "stop_details.resumption",
+                "resumption",
+                LOSS_UNSUPPORTED_SEMANTIC,
+                RESUMPTION_LOSS_DETAIL,
+            )
+        )
     return (
         {
             "responseId": resp.id,

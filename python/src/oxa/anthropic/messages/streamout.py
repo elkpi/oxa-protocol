@@ -655,6 +655,20 @@ class StreamEncoder:
             delta_dict: dict[str, Any] = {"stop_reason": reason}
             if seq is not None:
                 delta_dict["stop_sequence"] = seq
+            if ev.resumption is not None:
+                if not isinstance(ev.resumption.type, str) or not ev.resumption.type:
+                    raise ValueError("anthropic: resumption type cannot be empty")
+                if ev.resumption.token is not None and not isinstance(ev.resumption.token, str):
+                    raise ValueError("anthropic: resumption token must be a string")
+                wire_resumption: dict[str, Any] = {"type": ev.resumption.type}
+                if ev.resumption.token is not None:
+                    wire_resumption["token"] = ev.resumption.token
+                delta_dict["stop_details"] = {
+                    "type": reason,
+                    "category": None,
+                    "explanation": None,
+                    "resumption": wire_resumption,
+                }
             usage = {
                 "input_tokens": ev.usage.input_tokens,
                 "output_tokens": ev.usage.output_tokens,

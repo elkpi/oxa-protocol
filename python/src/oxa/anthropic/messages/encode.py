@@ -1329,6 +1329,21 @@ def encode_response(
             "category": (refusal_block.category if (refusal_block and refusal_block.category) else None),
             "explanation": (refusal_block.refusal if (refusal_block and refusal_block.refusal) else None),
         }
+    if resp.resumption is not None:
+        if not isinstance(resp.resumption.type, str) or not resp.resumption.type:
+            raise ValueError("anthropic: resumption type cannot be empty")
+        if resp.resumption.token is not None and not isinstance(resp.resumption.token, str):
+            raise ValueError("anthropic: resumption token must be a string")
+        wire_resumption: dict[str, Any] = {"type": resp.resumption.type}
+        if resp.resumption.token is not None:
+            wire_resumption["token"] = resp.resumption.token
+        if "stop_details" not in out:
+            out["stop_details"] = {
+                "type": reason,
+                "category": None,
+                "explanation": None,
+            }
+        out["stop_details"]["resumption"] = wire_resumption
 
     return out, losses
 

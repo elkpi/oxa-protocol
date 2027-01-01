@@ -48,6 +48,7 @@ from oxa.ir import (
     Params,
     ReasoningEffort,
     RefusalBlock,
+    Resumption,
     ResponseFormatJsonSchema,
     Request,
     Response,
@@ -58,6 +59,10 @@ from oxa.ir import (
     response_signature_bindings,
 )
 from oxa.ir.standard_fields import validate_usage
+from oxa.ir.native import (
+    INCOMPLETE_CONTENT_LOSS_DETAIL,
+    RESUMPTION_UNKNOWN_TYPE_LOSS_DETAIL,
+)
 from oxa.ir.native import (
     NATIVE_KIND_CACHE_CONTROL,
     NATIVE_KIND_DEFER_LOADING,
@@ -468,11 +473,35 @@ def decode_response(
     if stop_loss is not None:
         losses.append(stop_loss)
 
-    if stop_reason == STOP_REFUSAL:
-        stop_details = wire.get("stop_details")
-        if stop_details is not None:
-            if not isinstance(stop_details, dict):
-                raise ValueError("anthropic: stop_details must be an object")
+    resumption: Resumption | None = None
+    stop_details = wire.get("stop_details")
+    if stop_details is not None:
+        if not isinstance(stop_details, dict):
+            raise ValueError("anthropic: stop_details must be an object")
+        if "resumption" in stop_details:
+            raw_resumption = stop_details["resumption"]
+            if not isinstance(raw_resumption, dict):
+                raise ValueError("anthropic: stop_details.resumption must be an object")
+            r_type = raw_resumption.get("type")
+            if not isinstance(r_type, str) or not r_type:
+                raise ValueError("anthropic: stop_details.resumption.type must be a non-empty string")
+            if "token" in raw_resumption and raw_resumption["token"] is not None and not isinstance(raw_resumption["token"], str):
+                raise ValueError("anthropic: stop_details.resumption.token must be a string or null")
+            if r_type not in ("available", "unavailable", "available_on_other_model"):
+                losses.append(
+                    loss(
+                        "stop_details.resumption.type",
+                        "type",
+                        LOSS_UNMAPPED_VALUE,
+                        RESUMPTION_UNKNOWN_TYPE_LOSS_DETAIL,
+                    )
+                )
+            token = raw_resumption.get("token")
+            resumption = Resumption(
+                type=r_type,
+                token=token if isinstance(token, str) else None,
+            )
+        if stop_reason == STOP_REFUSAL:
             sd_type = stop_details.get("type")
             if not isinstance(sd_type, str):
                 raise ValueError("anthropic: stop_details.type must be a string")
@@ -488,6 +517,16 @@ def decode_response(
                         refusal=explanation if isinstance(explanation, str) else "",
                         category=category if isinstance(category, str) else None,
                     ))
+
+    if "incomplete_content" in wire:
+        losses.append(
+            Loss(
+                path="incomplete_content",
+                field="incomplete_content",
+                reason=LOSS_UNMAPPED_FIELD,
+                detail=INCOMPLETE_CONTENT_LOSS_DETAIL,
+            )
+        )
 
     model = str(wire.get("model", ""))
     if table is not None:
@@ -520,6 +559,7 @@ def decode_response(
             stop_reason=stop_reason,
             usage=usage,
             stop_sequence=stop_seq if stop_seq else None,
+            resumption=resumption,
         ),
         losses,
     )

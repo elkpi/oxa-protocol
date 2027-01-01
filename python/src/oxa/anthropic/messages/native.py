@@ -26,12 +26,15 @@ from oxa.ir.native import (
     NATIVE_KIND_THINKING_MODE,
     NATIVE_KIND_TOP_K,
     NATIVE_KIND_DISABLE_PARALLEL_TOOL_USE,
+    NATIVE_KIND_RESUMPTION,
     NATIVE_SOURCE_ANTHROPIC,
     CACHE_CONTROL_LOSS_DETAIL,
     DEFER_LOADING_LOSS_DETAIL,
     STREAM_OPTIONS_LOSS_DETAIL,
     PROMPT_CACHE_KEY_LOSS_DETAIL,
     PROMPT_CACHE_OPTIONS_LOSS_DETAIL,
+    RESUMPTION_DECODE_LOSS_DETAIL,
+    RESUMPTION_LOSS_DETAIL,
     NativeAnnotation,
     NativeOmission,
     NativeProjection,
@@ -422,6 +425,46 @@ def decode_request_native(wire: dict[str, Any], req: Request) -> tuple[Request, 
             )
         )
 
+    # 7. Resumption
+    if "resumption" in wire and wire["resumption"] is not None:
+        raw_resumption = wire["resumption"]
+        if not isinstance(raw_resumption, dict):
+            raise ValueError("anthropic: resumption must be an object or null")
+        kind = raw_resumption.get("type")
+        if kind not in ("enabled", "disabled"):
+            raise ValueError("anthropic: resumption.type must be enabled or disabled")
+        has_token = "token" in raw_resumption
+        if kind == "disabled" and has_token:
+            raise ValueError("anthropic: resumption token is not allowed with disabled")
+        token: str | None = None
+        if has_token and raw_resumption["token"] is not None:
+            if not isinstance(raw_resumption["token"], str):
+                raise ValueError("anthropic: resumption.token must be a string or null")
+            token = raw_resumption["token"]
+        canonical = {"type": kind}
+        if token is not None:
+            canonical["token"] = token
+        req_native.append(
+            NativeAnnotation(
+                source=NATIVE_SOURCE_ANTHROPIC,
+                kind=NATIVE_KIND_RESUMPTION,
+                value=json.dumps(canonical, separators=(",", ":"), sort_keys=True),
+                omission=NativeOmission(
+                    field="resumption",
+                    reason=LOSS_UNSUPPORTED_SEMANTIC,
+                    detail=RESUMPTION_LOSS_DETAIL,
+                ),
+            )
+        )
+        losses.append(
+            Loss(
+                path="resumption",
+                field="resumption",
+                reason=LOSS_UNSUPPORTED_SEMANTIC,
+                detail=RESUMPTION_DECODE_LOSS_DETAIL,
+            )
+        )
+
     req = dataclasses.replace(req, native=tuple(req_native))
     return req, losses
 
@@ -618,6 +661,24 @@ def encode_request_native(req: Request, wire: dict[str, Any]) -> list[Loss]:
             except Exception as e:
                 if "cannot specify disable_parallel_tool_use" in str(e):
                     raise
+        elif n.kind == NATIVE_KIND_RESUMPTION:
+            try:
+                parsed = json.loads(n.value)
+            except Exception as exc:
+                raise ValueError("anthropic: resumption annotation is invalid") from exc
+            if not isinstance(parsed, dict):
+                raise ValueError("anthropic: resumption annotation is invalid")
+            kind = parsed.get("type")
+            if kind not in ("enabled", "disabled"):
+                raise ValueError("anthropic: resumption annotation type is invalid")
+            if kind == "disabled" and "token" in parsed:
+                raise ValueError("anthropic: resumption annotation token is not allowed with disabled")
+            token = parsed.get("token")
+            if token is not None and not isinstance(token, str):
+                raise ValueError("anthropic: resumption annotation token must be a string")
+            wire["resumption"] = {"type": kind}
+            if isinstance(token, str):
+                wire["resumption"]["token"] = token
         else:
             losses.append(
                 Loss(

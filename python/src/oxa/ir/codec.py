@@ -99,6 +99,7 @@ from oxa.ir.types import (
     Params,
     Request,
     Response,
+    Resumption,
     ResponseFormat,
     ResponseFormatJsonObject,
     ResponseFormatJsonSchema,
@@ -1411,6 +1412,32 @@ def load_delta(data: dict[str, Any]) -> Delta:
     raise CodecError(f"unknown delta discriminant: {kind}")
 
 
+def dump_resumption(resumption: Resumption) -> dict[str, Any]:
+    if not isinstance(resumption.type, str) or not resumption.type:
+        raise CodecError("ir: resumption type cannot be empty")
+    if resumption.token is not None and not isinstance(resumption.token, str):
+        raise CodecError("ir: resumption token must be a string")
+    out: dict[str, Any] = {"type": resumption.type}
+    if resumption.token is not None:
+        out["token"] = resumption.token
+    return out
+
+
+def load_resumption(data: Any) -> Resumption:
+    if not isinstance(data, dict):
+        raise CodecError("ir: resumption must be an object")
+    for key in data:
+        if key not in ("type", "token"):
+            raise CodecError(f"ir: unknown resumption member {key!r}")
+    kind = data.get("type")
+    if not isinstance(kind, str) or not kind:
+        raise CodecError("ir: resumption type must be a non-empty string")
+    token = data.get("token")
+    if "token" in data and not isinstance(token, str):
+        raise CodecError("ir: resumption token must be a string")
+    return Resumption(type=kind, token=token)
+
+
 def dump_event(event: Event) -> dict[str, Any]:
     if isinstance(event, MessageStart):
         return {
@@ -1446,6 +1473,8 @@ def dump_event(event: Event) -> dict[str, Any]:
                 out["stop_sequence"] = event.stop_sequence
         elif event.stop_sequence is not None:
             raise CodecError("stop_sequence is only permitted when stop_reason is stop_sequence")
+        if event.resumption is not None:
+            out["resumption"] = dump_resumption(event.resumption)
         return out
     if isinstance(event, MessageDone):
         return {"type": EVENT_TYPE_MESSAGE_DONE}
@@ -1469,6 +1498,7 @@ def load_event(data: dict[str, Any]) -> Event:
             stop_reason=data["stop_reason"],
             usage=usage,
             stop_sequence=data.get("stop_sequence"),
+            resumption=load_resumption(data["resumption"]) if "resumption" in data else None,
         )
     if kind == EVENT_TYPE_MESSAGE_DONE:
         return MessageDone()
@@ -2014,6 +2044,8 @@ def dump_response(resp: Response) -> dict[str, Any]:
             out["stop_sequence"] = resp.stop_sequence
     elif resp.stop_sequence is not None:
         raise CodecError("stop_sequence is only permitted when stop_reason is stop_sequence")
+    if resp.resumption is not None:
+        out["resumption"] = dump_resumption(resp.resumption)
     return out
 
 
@@ -2039,6 +2071,7 @@ def load_response(data: dict[str, Any] | str) -> Response:
         stop_reason=raw["stop_reason"],
         usage=usage,
         stop_sequence=raw.get("stop_sequence"),
+        resumption=load_resumption(raw["resumption"]) if "resumption" in raw else None,
     )
 
 

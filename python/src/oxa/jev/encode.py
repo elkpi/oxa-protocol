@@ -9,7 +9,7 @@ from decimal import Decimal
 from typing import Any
 
 from oxa.ir import Loss
-from oxa.ir.native import CodecError
+from oxa.ir.native import CodecError, RESUMPTION_LOSS_DETAIL
 from oxa.ir.standard_fields import (
     phase_omissions,
     validate_block_standard_fields,
@@ -667,6 +667,14 @@ def encode_response(
                     "N-JEV-17: usage granularity has no Jev equivalent",
                 )
             )
+    if getattr(resp, "resumption", None) is not None:
+        losses.append(
+            _loss_unsupported(
+                "stop_details.resumption",
+                "resumption",
+                RESUMPTION_LOSS_DETAIL,
+            )
+        )
 
     mapped = table.map(resp.model) if table is not None else resp.model
     wire = {

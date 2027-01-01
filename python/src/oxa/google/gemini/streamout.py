@@ -32,6 +32,7 @@ from oxa.ir import (
     validate_terminal,
     validate_usage,
 )
+from oxa.ir.native import RESUMPTION_LOSS_DETAIL
 from oxa.ir.standard_fields import (
     phase_omissions,
     thinking_kind_omissions,
@@ -214,6 +215,15 @@ class StreamEncoder:
             reason = _finish_reason(ev.stop_reason, losses)
             usage_metadata, usage_losses = _encode_usage(ev.usage)
             losses.extend(usage_losses)
+            if ev.resumption is not None:
+                losses.append(
+                    Loss(
+                        "stop_details.resumption",
+                        "resumption",
+                        LOSS_UNSUPPORTED_SEMANTIC,
+                        RESUMPTION_LOSS_DETAIL,
+                    )
+                )
             self._finished = True
             return (
                 [
