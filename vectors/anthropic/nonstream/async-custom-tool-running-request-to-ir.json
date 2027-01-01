@@ -1,0 +1,115 @@
+{
+  "name": "anthropic.nonstream.async-custom-tool-running-request-to-ir",
+  "description": "A running result for a custom-declared tool carries status on CustomToolResultBlock (spec/13, N-AN-24).",
+  "spec_version": "0.3.0",
+  "mode": "nonstream",
+  "conversion": "to-ir",
+  "source": {
+    "protocol": "anthropic"
+  },
+  "input": {
+    "model": "claude-sonnet-4-5",
+    "max_tokens": 1024,
+    "messages": [
+      {
+        "role": "user",
+        "content": "run code"
+      },
+      {
+        "role": "assistant",
+        "content": [
+          {
+            "type": "tool_use",
+            "id": "toolu_custom",
+            "name": "code_exec",
+            "input": {
+              "input": "sleep 600"
+            }
+          }
+        ]
+      },
+      {
+        "role": "user",
+        "content": [
+          {
+            "type": "tool_result",
+            "tool_use_id": "toolu_custom",
+            "content": "sleeping",
+            "status": "running"
+          }
+        ]
+      }
+    ],
+    "tools": [
+      {
+        "name": "code_exec",
+        "description": "Executes text verbatim.",
+        "input_schema": {
+          "type": "object",
+          "properties": {
+            "input": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "input"
+          ]
+        }
+      }
+    ]
+  },
+  "expected_ir": {
+    "specVersion": "0.3.0",
+    "model": "claude-sonnet-4-5",
+    "tools": [
+      {
+        "type": "custom",
+        "name": "code_exec",
+        "description": "Executes text verbatim."
+      }
+    ],
+    "messages": [
+      {
+        "role": "user",
+        "content": [
+          {
+            "type": "text",
+            "text": "run code"
+          }
+        ]
+      },
+      {
+        "role": "assistant",
+        "content": [
+          {
+            "type": "custom_tool_use",
+            "id": "toolu_custom",
+            "name": "code_exec",
+            "input": "sleep 600"
+          }
+        ]
+      },
+      {
+        "role": "user",
+        "content": [
+          {
+            "type": "custom_tool_result",
+            "tool_use_id": "toolu_custom",
+            "output": "sleeping",
+            "status": "running"
+          }
+        ]
+      }
+    ],
+    "params": {
+      "max_tokens": 1024
+    }
+  },
+  "expected_losses": [],
+  "tags": [
+    "request",
+    "tools",
+    "n-an-24",
+    "async-tool-result"
+  ]
+}

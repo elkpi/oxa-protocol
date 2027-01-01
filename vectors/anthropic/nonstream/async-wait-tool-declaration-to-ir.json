@@ -1,0 +1,60 @@
+{
+  "name": "anthropic.nonstream.async-wait-tool-declaration-to-ir",
+  "description": "The wait tool declaration maps as a named Anthropic native tool declaration (spec/16, N-AN-24).",
+  "spec_version": "0.3.0",
+  "mode": "nonstream",
+  "conversion": "to-ir",
+  "source": {
+    "protocol": "anthropic"
+  },
+  "input": {
+    "model": "claude-sonnet-4-5",
+    "max_tokens": 1024,
+    "messages": [
+      {
+        "role": "user",
+        "content": "hi"
+      }
+    ],
+    "tools": [
+      {
+        "type": "wait_20261101",
+        "name": "wait",
+        "max_wait_seconds": 600
+      }
+    ]
+  },
+  "expected_ir": {
+    "specVersion": "0.3.0",
+    "model": "claude-sonnet-4-5",
+    "tools": [
+      {
+        "type": "native",
+        "name": "wait",
+        "source": "anthropic",
+        "definition": "{\n        \"type\": \"wait_20261101\",\n        \"name\": \"wait\",\n        \"max_wait_seconds\": 600\n      }"
+      }
+    ],
+    "messages": [
+      {
+        "role": "user",
+        "content": [
+          {
+            "type": "text",
+            "text": "hi"
+          }
+        ]
+      }
+    ],
+    "params": {
+      "max_tokens": 1024
+    }
+  },
+  "expected_losses": [],
+  "tags": [
+    "request",
+    "tools",
+    "n-an-24",
+    "async-tool-result"
+  ]
+}
