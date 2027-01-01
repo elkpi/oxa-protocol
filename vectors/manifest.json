@@ -438,6 +438,18 @@
       "sha256": "79b8f72874d466a5d1fc10bc0f297dd72ac317779f654009bd2812c5764979b5"
     },
     {
+      "name": "anthropic.nonstream.incomplete-content-response-to-ir",
+      "file": "anthropic/nonstream/incomplete-content-response-to-ir.json",
+      "tags": [
+        "anthropic",
+        "response",
+        "incomplete_content",
+        "loss",
+        "N-AN-25"
+      ],
+      "sha256": "b4c18f5192c683db7d493d80c8a447ca22a40614c4572807841ec45ed03478c2"
+    },
+    {
       "name": "anthropic.nonstream.loss-document-content-image-source-to-ir",
       "file": "anthropic/nonstream/loss-document-content-image-source-to-ir.json",
       "tags": [
@@ -1394,6 +1406,135 @@
       "sha256": "b29a813301def8c4bd63f040314eaf25d305a9668f101a36c03245af4b2282d8"
     },
     {
+      "name": "anthropic.nonstream.resumption-disabled-request-to-ir",
+      "file": "anthropic/nonstream/resumption-disabled-request-to-ir.json",
+      "tags": [
+        "anthropic",
+        "request",
+        "resumption",
+        "native",
+        "N-AN-25"
+      ],
+      "sha256": "73280dd9a9de3a8ef9e9667754c6738a02139033b20090f28313dfb1cb799194"
+    },
+    {
+      "name": "anthropic.nonstream.resumption-empty-token-request-from-ir",
+      "file": "anthropic/nonstream/resumption-empty-token-request-from-ir.json",
+      "tags": [
+        "anthropic",
+        "request",
+        "resumption",
+        "native",
+        "N-AN-25"
+      ],
+      "sha256": "b0b6296c53cbd06e10a5cfbcd6bf87392996819c79bc7cef21bcece518e1cabc"
+    },
+    {
+      "name": "anthropic.nonstream.resumption-empty-token-request-to-ir",
+      "file": "anthropic/nonstream/resumption-empty-token-request-to-ir.json",
+      "tags": [
+        "anthropic",
+        "request",
+        "resumption",
+        "native",
+        "N-AN-25"
+      ],
+      "sha256": "49e4fc3371ca474c24b14d47d1fdf62e6e232ebb332cfa707e0ed9040b8effab"
+    },
+    {
+      "name": "anthropic.nonstream.resumption-empty-token-response-to-ir",
+      "file": "anthropic/nonstream/resumption-empty-token-response-to-ir.json",
+      "tags": [
+        "anthropic",
+        "response",
+        "resumption",
+        "N-AN-25"
+      ],
+      "sha256": "2da0c6d5a9210cab0a30f473eee059750fcae63e27b86c848047512f90ecf56e"
+    },
+    {
+      "name": "anthropic.nonstream.resumption-refusal-response-from-ir",
+      "file": "anthropic/nonstream/resumption-refusal-response-from-ir.json",
+      "tags": [
+        "anthropic",
+        "response",
+        "resumption",
+        "refusal",
+        "N-AN-25"
+      ],
+      "sha256": "b50e7f7fed11cf238799a844c0c88703627d4a0cc57bb9d6934b145779ec6015"
+    },
+    {
+      "name": "anthropic.nonstream.resumption-refusal-response-to-ir",
+      "file": "anthropic/nonstream/resumption-refusal-response-to-ir.json",
+      "tags": [
+        "anthropic",
+        "response",
+        "resumption",
+        "refusal",
+        "N-AN-25"
+      ],
+      "sha256": "254f0950e55b9f795811fa33d05e88ca3b4d2d1a9a92cbb0c45869e29505b6ae"
+    },
+    {
+      "name": "anthropic.nonstream.resumption-request-from-ir",
+      "file": "anthropic/nonstream/resumption-request-from-ir.json",
+      "tags": [
+        "anthropic",
+        "request",
+        "resumption",
+        "native",
+        "N-AN-25"
+      ],
+      "sha256": "076d98b420dcea1c14c22be71efeac2878bfb2241a565727b2dde35a918288cc"
+    },
+    {
+      "name": "anthropic.nonstream.resumption-request-to-ir",
+      "file": "anthropic/nonstream/resumption-request-to-ir.json",
+      "tags": [
+        "anthropic",
+        "request",
+        "resumption",
+        "native",
+        "N-AN-25"
+      ],
+      "sha256": "21ef68420243b484b0042b62b4c9da2be1d7ff4bc2d911888721cedfd133e4ce"
+    },
+    {
+      "name": "anthropic.nonstream.resumption-response-from-ir",
+      "file": "anthropic/nonstream/resumption-response-from-ir.json",
+      "tags": [
+        "anthropic",
+        "response",
+        "resumption",
+        "N-AN-25"
+      ],
+      "sha256": "65df42e13cb31edd5e387defd3abbf9e37901a35be55d51bc998e5ab3d0c7a2f"
+    },
+    {
+      "name": "anthropic.nonstream.resumption-response-to-ir",
+      "file": "anthropic/nonstream/resumption-response-to-ir.json",
+      "tags": [
+        "anthropic",
+        "response",
+        "resumption",
+        "N-AN-25"
+      ],
+      "sha256": "0d7bfafabab102eed73a898b7cb73f7ae726e66838386334a554e1536e2c3f56"
+    },
+    {
+      "name": "anthropic.nonstream.resumption-unknown-type-response-to-ir",
+      "file": "anthropic/nonstream/resumption-unknown-type-response-to-ir.json",
+      "tags": [
+        "anthropic",
+        "response",
+        "resumption",
+        "loss",
+        "N-AN-25"
+      ],
+      "sha256": "b171474b64c545afdd402f87a8d8e877eb1cc00a4b976a3d8d11919492e26185"
+    },
+    {
       "name": "anthropic.nonstream.server-tool-use-history-request-from-ir",
       "file": "anthropic/nonstream/server-tool-use-history-request-from-ir.json",
       "tags": [
@@ -2103,6 +2244,48 @@
         "n-s-11"
       ],
       "sha256": "5e979b075dac254b6d5910bac8c960fa66c8efa8ea7eaa1de99eabe0c21487a4"
+    },
+    {
+      "name": "anthropic.stream.resumption-from-ir",
+      "file": "anthropic/stream/resumption-from-ir.json",
+      "tags": [
+        "stream",
+        "resumption",
+        "N-AN-25"
+      ],
+      "sha256": "affd6d2a33240b587d2fd51ef5d94fb62edf1a55c49fec9910c55a068e88a173"
+    },
+    {
+      "name": "anthropic.stream.resumption-to-ir",
+      "file": "anthropic/stream/resumption-to-ir.json",
+      "tags": [
+        "stream",
+        "resumption",
+        "N-AN-25"
+      ],
+      "sha256": "a6a40958be93d63482c3e2ca3895e2e51cd8ea757cea0b7e7f4d4dbdee0140a2"
+    },
+    {
+      "name": "anthropic.stream.resumption-unknown-type-to-ir",
+      "file": "anthropic/stream/resumption-unknown-type-to-ir.json",
+      "tags": [
+        "stream",
+        "resumption",
+        "loss",
+        "N-AN-25"
+      ],
+      "sha256": "1c8141594e9cadf8dabbd7d53cb54303420e9f2a8ee8d7dd0c2abc0adc29998b"
+    },
+    {
+      "name": "anthropic.stream.stop-details-without-resumption-to-ir",
+      "file": "anthropic/stream/stop-details-without-resumption-to-ir.json",
+      "tags": [
+        "stream",
+        "resumption",
+        "loss",
+        "N-AN-25"
+      ],
+      "sha256": "1a6123b140c210daa17817d8ebca0993a88d38c14da429f9cac5755b63754082"
     },
     {
       "name": "anthropic.stream.unknown-event-field-to-ir",
@@ -4020,6 +4203,34 @@
       "sha256": "a97b004e316b5611afc8b7403f5696d4212db8f2b62740a5058dd7814282d826"
     },
     {
+      "name": "cross.nonstream.anthropic-to-chatcompletions-resumption-request",
+      "file": "cross/nonstream/anthropic-to-chatcompletions-resumption-request.json",
+      "tags": [
+        "cross",
+        "anthropic",
+        "chatcompletions",
+        "request",
+        "resumption",
+        "loss",
+        "N-AN-25"
+      ],
+      "sha256": "d72dc213a19ebeba5c2452a117bd2321622539689d34d171183fc73ed1796803"
+    },
+    {
+      "name": "cross.nonstream.anthropic-to-chatcompletions-resumption-response",
+      "file": "cross/nonstream/anthropic-to-chatcompletions-resumption-response.json",
+      "tags": [
+        "cross",
+        "anthropic",
+        "chatcompletions",
+        "response",
+        "resumption",
+        "loss",
+        "N-AN-25"
+      ],
+      "sha256": "8ad6410aaa37e17047fac587c040958a1ebf4351ae339a42354d2d891178dfa9"
+    },
+    {
       "name": "cross.nonstream.anthropic-to-chatcompletions-strict-schema-named-request",
       "file": "cross/nonstream/anthropic-to-chatcompletions-strict-schema-named-request.json",
       "tags": [
@@ -4164,6 +4375,36 @@
       "sha256": "71d2afe66153de35b04042166c96edb0f1c835eeb755f41972ae81f2cd94029d"
     },
     {
+      "name": "cross.nonstream.anthropic-to-gemini-resumption-request",
+      "file": "cross/nonstream/anthropic-to-gemini-resumption-request.json",
+      "tags": [
+        "cross",
+        "anthropic",
+        "gemini",
+        "request",
+        "resumption",
+        "loss",
+        "N-AN-25",
+        "N-GM-35"
+      ],
+      "sha256": "78d69627b601d34185fd9eb4a0b68e451e838fd4414de1bb1142d25d4570ee01"
+    },
+    {
+      "name": "cross.nonstream.anthropic-to-gemini-resumption-response",
+      "file": "cross/nonstream/anthropic-to-gemini-resumption-response.json",
+      "tags": [
+        "cross",
+        "anthropic",
+        "gemini",
+        "response",
+        "resumption",
+        "loss",
+        "N-AN-25",
+        "N-GM-35"
+      ],
+      "sha256": "dc6314958d3086579e87a73bbd9f8560c95290c8f6c8cd8727452acefdf9b6bf"
+    },
+    {
       "name": "cross.nonstream.anthropic-to-gemini-strict-schema-request",
       "file": "cross/nonstream/anthropic-to-gemini-strict-schema-request.json",
       "tags": [
@@ -4210,6 +4451,34 @@
         "n-gm-27"
       ],
       "sha256": "c2919caffd41a7af5709c9aa76c421a8b81e5e916569892fee5757121be34326"
+    },
+    {
+      "name": "cross.nonstream.anthropic-to-interactions-resumption-request",
+      "file": "cross/nonstream/anthropic-to-interactions-resumption-request.json",
+      "tags": [
+        "cross",
+        "anthropic",
+        "interactions",
+        "request",
+        "resumption",
+        "loss",
+        "N-AN-25"
+      ],
+      "sha256": "776a07cda673166587e83e1b336f3b6fd70238783599527d44746007b129d397"
+    },
+    {
+      "name": "cross.nonstream.anthropic-to-interactions-resumption-response",
+      "file": "cross/nonstream/anthropic-to-interactions-resumption-response.json",
+      "tags": [
+        "cross",
+        "anthropic",
+        "interactions",
+        "response",
+        "resumption",
+        "loss",
+        "N-AN-25"
+      ],
+      "sha256": "4a99b5c60e69037f09d7f923657138e65b8e60b5959ac65ade8a9d8eeb737421"
     },
     {
       "name": "cross.nonstream.anthropic-to-interactions-text-request",
@@ -4432,6 +4701,34 @@
         "usage"
       ],
       "sha256": "fd6c3e4131ad83b11eab0dfb53702477fef60e24469650f01acb6bd97f4fa1cd"
+    },
+    {
+      "name": "cross.nonstream.anthropic-to-responses-resumption-request",
+      "file": "cross/nonstream/anthropic-to-responses-resumption-request.json",
+      "tags": [
+        "cross",
+        "anthropic",
+        "responses",
+        "request",
+        "resumption",
+        "loss",
+        "N-AN-25"
+      ],
+      "sha256": "2914ee4db3b8438de7940b008a02e421e5929f332ef8fee07975e434546b6d2c"
+    },
+    {
+      "name": "cross.nonstream.anthropic-to-responses-resumption-response",
+      "file": "cross/nonstream/anthropic-to-responses-resumption-response.json",
+      "tags": [
+        "cross",
+        "anthropic",
+        "responses",
+        "response",
+        "resumption",
+        "loss",
+        "N-AN-25"
+      ],
+      "sha256": "4d9609d6ef94f950052a325d9ed21c9ac120cde37f5071bce9cc53beaf4cc5c5"
     },
     {
       "name": "cross.nonstream.anthropic-to-responses-strict-schema-named-request",
@@ -7165,6 +7462,20 @@
         "control-plane"
       ],
       "sha256": "67cc198bd2426df942f32d9066d10b26c2c3feb5b83a31c3b4a883cfdb826fe3"
+    },
+    {
+      "name": "cross.stream.anthropic-to-responses-resumption",
+      "file": "cross/stream/anthropic-to-responses-resumption.json",
+      "tags": [
+        "cross",
+        "stream",
+        "anthropic",
+        "responses",
+        "resumption",
+        "loss",
+        "N-AN-25"
+      ],
+      "sha256": "d7e296e880127ace2e43479acdb4948177b8448d3c64fcf1cce93dad99467523"
     },
     {
       "name": "cross.stream.chatcompletions-to-anthropic-tool-arguments",

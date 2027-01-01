@@ -1,0 +1,124 @@
+{
+  "name": "anthropic.stream.resumption-from-ir",
+  "description": "IR MessageDelta.Resumption writes back to message_delta delta.stop_details with the wire stop reason as its type (N-AN-25).",
+  "spec_version": "0.3.0",
+  "mode": "stream",
+  "conversion": "from-ir",
+  "source": {
+    "protocol": "anthropic"
+  },
+  "target": {
+    "protocol": "anthropic"
+  },
+  "input": {
+    "specVersion": "0.3.0",
+    "events": [
+      {
+        "type": "message_start",
+        "id": "msg_stream_res",
+        "model": "claude-sonnet-4-6"
+      },
+      {
+        "type": "content_block_start",
+        "index": 0,
+        "block": {
+          "type": "text",
+          "text": ""
+        }
+      },
+      {
+        "type": "content_block_delta",
+        "index": 0,
+        "delta": {
+          "type": "text_delta",
+          "text": "Continued."
+        }
+      },
+      {
+        "type": "content_block_stop",
+        "index": 0
+      },
+      {
+        "type": "message_delta",
+        "stop_reason": "end_turn",
+        "usage": {
+          "input_tokens": 10,
+          "output_tokens": 4
+        },
+        "resumption": {
+          "type": "available",
+          "token": "tok_stream"
+        }
+      },
+      {
+        "type": "message_done"
+      }
+    ]
+  },
+  "expected_output": {
+    "events": [
+      {
+        "type": "message_start",
+        "message": {
+          "id": "msg_stream_res",
+          "type": "message",
+          "role": "assistant",
+          "model": "claude-sonnet-4-6",
+          "content": [],
+          "stop_reason": null,
+          "usage": {
+            "input_tokens": 0,
+            "output_tokens": 0
+          }
+        }
+      },
+      {
+        "type": "content_block_start",
+        "index": 0,
+        "content_block": {
+          "type": "text"
+        }
+      },
+      {
+        "type": "content_block_delta",
+        "index": 0,
+        "delta": {
+          "type": "text_delta",
+          "text": "Continued."
+        }
+      },
+      {
+        "type": "content_block_stop",
+        "index": 0
+      },
+      {
+        "type": "message_delta",
+        "delta": {
+          "stop_reason": "end_turn",
+          "stop_details": {
+            "type": "end_turn",
+            "category": null,
+            "explanation": null,
+            "resumption": {
+              "type": "available",
+              "token": "tok_stream"
+            }
+          }
+        },
+        "usage": {
+          "input_tokens": 10,
+          "output_tokens": 4
+        }
+      },
+      {
+        "type": "message_stop"
+      }
+    ]
+  },
+  "expected_losses": [],
+  "tags": [
+    "stream",
+    "resumption",
+    "N-AN-25"
+  ]
+}
