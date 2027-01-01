@@ -29,6 +29,7 @@ from oxa.ir import (
     response_signature_ref,
     signature_fingerprint,
 )
+from oxa.ir.native import NativeAnnotation
 
 RESPONSE_WIRE = {
     "id": "r",
@@ -274,6 +275,70 @@ class InteractionsSignatureEncodeTest(unittest.TestCase):
             'signature origin "generate_content" is not accepted by target "interactions"',
         )
         self.assertEqual(len(out["input"]), 1)
+
+    def test_rejected_signature_only_thought_omits_native_annotation_loss(self) -> None:
+        annotation = NativeAnnotation(
+            source="anthropic",
+            kind="cache_control",
+            value='{"type":"ephemeral"}',
+        )
+        request = _request(
+            [
+                ThinkingBlock(
+                    thinking="",
+                    signature="IX_SIG",
+                    native=(annotation,),
+                )
+            ]
+        )
+        out, losses = encode_request(
+            request, expected_signature_origin=SIGNATURE_ORIGIN_GENERATE_CONTENT
+        )
+        self.assertIsNotNone(out)
+        assert out is not None
+        self.assertEqual(len(out["input"]), 1)
+        self.assertEqual(
+            [(loss.path, loss.detail) for loss in losses],
+            [
+                (
+                    "messages[1].content[0].signature",
+                    'signature origin "generate_content" is not accepted by target "interactions"',
+                )
+            ],
+        )
+
+    def test_retained_thought_reports_native_annotation_loss_after_signature_loss(self) -> None:
+        request = _request(
+            [
+                ThinkingBlock(
+                    thinking="Check",
+                    signature="IX_SIG",
+                    native=(
+                        NativeAnnotation(
+                            source="anthropic",
+                            kind="cache_control",
+                            value='{"type":"ephemeral"}',
+                        ),
+                    ),
+                )
+            ]
+        )
+        _, losses = encode_request(
+            request, expected_signature_origin=SIGNATURE_ORIGIN_GENERATE_CONTENT
+        )
+        self.assertEqual(
+            [(loss.path, loss.detail) for loss in losses],
+            [
+                (
+                    "messages[1].content[0].signature",
+                    'signature origin "generate_content" is not accepted by target "interactions"',
+                ),
+                (
+                    "messages[1].content[0].native[0]",
+                    "Interactions has no native annotation representation",
+                ),
+            ],
+        )
 
     def test_empty_bindings_and_stale_binding(self) -> None:
         out, losses = encode_request(_request(), signature_bindings=[])
