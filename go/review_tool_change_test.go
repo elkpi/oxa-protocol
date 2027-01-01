@@ -56,7 +56,7 @@ func TestRequestEncodersRejectInvalidToolChanges(t *testing.T) {
 	}
 }
 
-func TestRequestEncodersRejectOutOfRangeCompactionItems(t *testing.T) {
+func TestRequestEncodersRejectInvalidCompactionItems(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
 		encode func(*ir.Request) error
@@ -69,14 +69,27 @@ func TestRequestEncodersRejectOutOfRangeCompactionItems(t *testing.T) {
 		{"jev", func(req *ir.Request) error { _, _, err := jev.EncodeRequest(req); return err }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			for _, after := range []int{-2, 1} {
-				req, _, err := jev.DecodeRequestJSON([]byte(`{"model":"m","state":"s","questions":{"q":{"type":"noul","instructions":"q?"}}}`))
-				if err != nil {
-					t.Fatal(err)
-				}
-				req.CompactionItems = []ir.CompactionItem{{EncryptedContent: "cipher", AfterMessage: after}}
-				if err := tc.encode(req); err == nil {
-					t.Fatalf("%s accepted compaction item after_message=%d with %d messages", tc.name, after, len(req.Messages))
+			base, _, err := jev.DecodeRequestJSON([]byte(`{"model":"m","state":"s","questions":{"q":{"type":"noul","instructions":"q?"}}}`))
+			if err != nil {
+				t.Fatal(err)
+			}
+			valid := *base
+			valid.CompactionItems = []ir.CompactionItem{{EncryptedContent: "cipher", AfterMessage: -1}}
+			if err := tc.encode(&valid); err != nil {
+				t.Fatalf("%s rejects valid compaction item: %v", tc.name, err)
+			}
+			for _, invalid := range []struct {
+				label string
+				item  ir.CompactionItem
+			}{
+				{"after_message=-2", ir.CompactionItem{EncryptedContent: "cipher", AfterMessage: -2}},
+				{"after_message=len(messages)", ir.CompactionItem{EncryptedContent: "cipher", AfterMessage: len(base.Messages)}},
+				{"empty encrypted_content", ir.CompactionItem{EncryptedContent: "", AfterMessage: -1}},
+			} {
+				req := *base
+				req.CompactionItems = []ir.CompactionItem{invalid.item}
+				if err := tc.encode(&req); err == nil {
+					t.Fatalf("%s accepted invalid compaction item %s", tc.name, invalid.label)
 				}
 			}
 		})
