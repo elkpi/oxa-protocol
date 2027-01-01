@@ -30,6 +30,21 @@ import {
 } from "../src/json/index.js";
 import { runNonstreamVectors } from "./nonstream-vector-runner.js";
 
+test("rejects an explicit null stop_details.resumption", () => {
+  assert.throws(() =>
+    decodeResponse({
+      id: "msg_r",
+      type: "message",
+      role: "assistant",
+      model: "claude",
+      content: [],
+      stop_reason: "end_turn",
+      stop_details: { type: "end_turn", resumption: null },
+      usage: { input_tokens: integer(1n), output_tokens: integer(2n) },
+    } as never),
+  );
+});
+
 test("reports losses from positional tool definitions", () => {
   const raw = `{"model":"m","max_tokens":32,"messages":[{"role":"user","content":"go"},{"role":"system","content":[{"type":"tool_addition","tool":{"type":"tool_definition","definition":{"name":"f","input_schema":{"type":"object"},"cache_control":{"type":"bad"}}}}]}]}`;
   const decoded = decodeRequestJSON(raw);
