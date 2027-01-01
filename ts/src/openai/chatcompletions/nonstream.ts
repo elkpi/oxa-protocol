@@ -918,14 +918,6 @@ export function encodeRequest(
       losses.push(loss(`messages[${index}]`, "ordering", "degraded"));
     for (const result of results) {
       if (result.block.type === "custom_tool_result") {
-        if (result.block.status === "failed")
-          losses.push(
-            loss(
-              `messages[${index}].content[${result.index}].status`,
-              "status",
-              "unmapped-field",
-            ),
-          );
         messages.push(
           encodeCustomToolResult(
             result.block,
@@ -933,6 +925,15 @@ export function encodeRequest(
             losses,
           ),
         );
+        if (result.block.status === "failed")
+          losses.push(
+            loss(
+              `messages[${index}].content[${result.index}].status`,
+              "status",
+              "unmapped-field",
+              "Chat Completions tool messages have no status field",
+            ),
+          );
       } else {
         messages.push(
           encodeToolResult(
@@ -2411,8 +2412,13 @@ function decodeVerbosity(
   return {};
 }
 
-function loss(path: string, field: string, reason: LossReason): Loss {
-  return { path, field, reason };
+function loss(
+  path: string,
+  field: string,
+  reason: LossReason,
+  detail?: string,
+): Loss {
+  return { path, field, reason, ...(detail === undefined ? {} : { detail }) };
 }
 function optionalArray(
   value: JsonValue | undefined,
