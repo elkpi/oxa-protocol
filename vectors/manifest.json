@@ -4375,6 +4375,20 @@
       "sha256": "71d2afe66153de35b04042166c96edb0f1c835eeb755f41972ae81f2cd94029d"
     },
     {
+      "name": "cross.nonstream.anthropic-to-gemini-mid-conversation-system-request",
+      "file": "cross/nonstream/anthropic-to-gemini-mid-conversation-system-request.json",
+      "tags": [
+        "cross",
+        "anthropic",
+        "gemini",
+        "request",
+        "tool_change_groups",
+        "loss",
+        "N-GM-35"
+      ],
+      "sha256": "9360a208cbff28baef9ed866b26e6bd047829414717a420d1717b961586ec13c"
+    },
+    {
       "name": "cross.nonstream.anthropic-to-gemini-resumption-request",
       "file": "cross/nonstream/anthropic-to-gemini-resumption-request.json",
       "tags": [
@@ -4451,6 +4465,21 @@
         "n-gm-27"
       ],
       "sha256": "c2919caffd41a7af5709c9aa76c421a8b81e5e916569892fee5757121be34326"
+    },
+    {
+      "name": "cross.nonstream.anthropic-to-interactions-mid-conversation-system-request",
+      "file": "cross/nonstream/anthropic-to-interactions-mid-conversation-system-request.json",
+      "tags": [
+        "cross",
+        "anthropic",
+        "interactions",
+        "request",
+        "tool_change_groups",
+        "loss",
+        "N-IX-23",
+        "N-CC-17"
+      ],
+      "sha256": "7bc76d974cb84f1829e3f1b000297b9ef611856e3276e64365dc524d314c6f2d"
     },
     {
       "name": "cross.nonstream.anthropic-to-interactions-resumption-request",
@@ -5836,6 +5865,19 @@
       "sha256": "bf4338a0db5905b76c1aff885ed440be07f7ffac364788e16ab31236d5afc48b"
     },
     {
+      "name": "cross.nonstream.interactions-to-anthropic-system-input-request",
+      "file": "cross/nonstream/interactions-to-anthropic-system-input-request.json",
+      "tags": [
+        "cross",
+        "interactions",
+        "anthropic",
+        "request",
+        "system_input",
+        "N-IX-23"
+      ],
+      "sha256": "ec3ce784c87d3ea9b92675c135180efe3d3b832b6c65dcaacad99a667cc663e4"
+    },
+    {
       "name": "cross.nonstream.interactions-to-anthropic-text-request",
       "file": "cross/nonstream/interactions-to-anthropic-text-request.json",
       "tags": [
@@ -5935,6 +5977,21 @@
         "n-aud-5"
       ],
       "sha256": "79bcc6048f62f0a0b969d98b991c977f5e5d1290a970471e1e9fd74c708cfc80"
+    },
+    {
+      "name": "cross.nonstream.interactions-to-chatcompletions-system-input-request",
+      "file": "cross/nonstream/interactions-to-chatcompletions-system-input-request.json",
+      "tags": [
+        "cross",
+        "interactions",
+        "chatcompletions",
+        "request",
+        "system_input",
+        "loss",
+        "N-IX-23",
+        "N-CC-17"
+      ],
+      "sha256": "a867f3958248e467687d21d9441497e915bde38dfa62c28376a07b8cbe8544e7"
     },
     {
       "name": "cross.nonstream.interactions-to-chatcompletions-text",
@@ -9199,6 +9256,42 @@
       "sha256": "2cc8fedcbe6d170bc6032e2c027d10e28a0df69a73744b6eae73601a7025ce45"
     },
     {
+      "name": "interactions.nonstream.system-input-empty-to-ir",
+      "file": "interactions/nonstream/system-input-empty-to-ir.json",
+      "tags": [
+        "interactions",
+        "request",
+        "system_input",
+        "tool_change_groups",
+        "N-IX-23"
+      ],
+      "sha256": "20d58f6da03e689f661e04d367c84ec65d87e067cd00a40ca41f3150f8088fd4"
+    },
+    {
+      "name": "interactions.nonstream.system-input-request-from-ir",
+      "file": "interactions/nonstream/system-input-request-from-ir.json",
+      "tags": [
+        "interactions",
+        "request",
+        "system_input",
+        "tool_change_groups",
+        "N-IX-23"
+      ],
+      "sha256": "3364939e8029d90304edaa79a3c73152bec425eae11242ea6476f5cc62b6d8b5"
+    },
+    {
+      "name": "interactions.nonstream.system-input-request-to-ir",
+      "file": "interactions/nonstream/system-input-request-to-ir.json",
+      "tags": [
+        "interactions",
+        "request",
+        "system_input",
+        "tool_change_groups",
+        "N-IX-23"
+      ],
+      "sha256": "879cd896bf68caaf0e51ea11c27c5003908a182ba190206dcbf58f6f816f5b64"
+    },
+    {
       "name": "interactions.nonstream.text-between-results-from-ir",
       "file": "interactions/nonstream/text-between-results-from-ir.json",
       "tags": [
@@ -9705,6 +9798,18 @@
         "signature"
       ],
       "sha256": "65c15060ae758fadbd557b1ec22da3c010703a83efd50c4c3c874f16dfac7696"
+    },
+    {
+      "name": "jev.nonstream.tool-change-loss-request-from-ir",
+      "file": "jev/nonstream/tool-change-loss-request-from-ir.json",
+      "tags": [
+        "jev",
+        "request",
+        "tool_change_groups",
+        "loss",
+        "N-JEV-10"
+      ],
+      "sha256": "82ca3dc04c16d7e2b6eca0657f52b8c826eba5f5d62a11ef3d748ef0dacd92c8"
     },
     {
       "name": "jev.nonstream.typed-objects-concat-response-from-ir",

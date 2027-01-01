@@ -1,0 +1,134 @@
+{
+  "name": "interactions.nonstream.system-input-request-from-ir",
+  "description": "An IR ToolChangeGroup at a valid user boundary encodes to an Interactions system_input step (N-IX-23).",
+  "spec_version": "0.3.0",
+  "mode": "nonstream",
+  "conversion": "from-ir",
+  "source": {
+    "protocol": "interactions"
+  },
+  "target": {
+    "protocol": "interactions"
+  },
+  "input": {
+    "specVersion": "0.3.0",
+    "model": "gemini-3.5-flash",
+    "params": {
+      "max_tokens": 1024
+    },
+    "messages": [
+      {
+        "role": "user",
+        "content": [
+          {
+            "type": "text",
+            "text": "Hello"
+          }
+        ]
+      },
+      {
+        "role": "user",
+        "content": [
+          {
+            "type": "text",
+            "text": "Follow-up"
+          }
+        ]
+      }
+    ],
+    "tool_change_groups": [
+      {
+        "message_index": 1,
+        "content_index": -1,
+        "parts": [
+          {
+            "type": "text",
+            "text": "Be concise."
+          },
+          {
+            "type": "tool_change",
+            "change": {
+              "op": "remove",
+              "ref": {
+                "type": "tool_reference",
+                "name": "old_tool"
+              }
+            }
+          },
+          {
+            "type": "tool_change",
+            "change": {
+              "op": "add",
+              "tool": {
+                "name": "new_tool",
+                "description": "New tool",
+                "input_schema": {
+                  "type": "object"
+                }
+              }
+            }
+          }
+        ]
+      }
+    ]
+  },
+  "expected_output": {
+    "model": "gemini-3.5-flash",
+    "generation_config": {
+      "max_output_tokens": 1024
+    },
+    "input": [
+      {
+        "type": "user_input",
+        "content": [
+          {
+            "type": "text",
+            "text": "Hello"
+          }
+        ]
+      },
+      {
+        "type": "system_input",
+        "content": [
+          {
+            "type": "text",
+            "text": "Be concise."
+          }
+        ],
+        "removed_tools": [
+          {
+            "type": "function",
+            "name": "old_tool"
+          }
+        ],
+        "added_tools": [
+          {
+            "type": "function",
+            "name": "new_tool",
+            "description": "New tool",
+            "parameters": {
+              "type": "object"
+            }
+          }
+        ]
+      },
+      {
+        "type": "user_input",
+        "content": [
+          {
+            "type": "text",
+            "text": "Follow-up"
+          }
+        ]
+      }
+    ]
+  },
+  "expected_losses": [],
+  "tags": [
+    "interactions",
+    "request",
+    "system_input",
+    "tool_change_groups",
+    "N-IX-23"
+  ]
+}
