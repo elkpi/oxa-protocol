@@ -1177,6 +1177,14 @@ fn encode_response_json_with_status(
         ));
     }
     losses.extend(usage_losses(&response.usage));
+    if response.resumption.is_some() {
+        losses.push(loss(
+            "stop_details.resumption",
+            "resumption",
+            LossReason::UnsupportedSemantic,
+            oxa_ir::RESUMPTION_LOSS_DETAIL,
+        ));
+    }
     let out = json!({"id":value["id"],"model": config.map_model(response.model.as_str()),"status":status,"steps":steps,"usage":{"total_input_tokens":value["usage"]["input_tokens"],"total_output_tokens":value["usage"]["output_tokens"]}});
     Ok((
         serialize_steps_with_raw_arguments(out, "steps", &raw_arguments)?,

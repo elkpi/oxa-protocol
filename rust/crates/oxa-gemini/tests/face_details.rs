@@ -664,6 +664,7 @@ fn encoder_rejects_terminal_event_with_open_block() {
             stop_reason: oxa_ir::StopReason::EndTurn,
             stop_sequence: None,
             usage: oxa_ir::Usage::default(),
+            resumption: None,
         })
         .expect_err("open block must reject the terminal");
     assert!(err.to_string().contains("open block"));
@@ -872,6 +873,7 @@ fn usage_encode_rejects_reasoning_exceeding_output_and_overflow() {
             output_tokens: 1,
             ..oxa_ir::Usage::default()
         },
+        resumption: None,
     };
     assert!(oxa_gemini::encode_response(&response, &config()).is_err());
 }

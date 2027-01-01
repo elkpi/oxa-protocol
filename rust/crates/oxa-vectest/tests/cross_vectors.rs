@@ -352,8 +352,8 @@ fn nonstream_cross_vectors() {
         host: std::cell::Cell::new(false),
     };
 
-    assert_cross(&anthropic, &chatcompletions, 29);
-    assert_cross(&anthropic, &responses, 27);
+    assert_cross(&anthropic, &chatcompletions, 31);
+    assert_cross(&anthropic, &responses, 29);
     assert_cross(&anthropic, &anthropic, 14);
     assert_cross(&chatcompletions, &anthropic, 17);
     assert_cross(&chatcompletions, &responses, 14);
@@ -375,7 +375,7 @@ fn nonstream_cross_vectors() {
     assert_cross(&gemini, &responses, 7);
     assert_cross(&responses, &gemini, 7);
     assert_cross(&gemini, &anthropic, 6);
-    assert_cross(&anthropic, &gemini, 4);
+    assert_cross(&anthropic, &gemini, 6);
     assert_cross(&gemini, &jev, 1);
     assert_cross(&jev, &gemini, 1);
     assert_cross(&gemini, &gemini, 4);
@@ -387,7 +387,7 @@ fn nonstream_cross_vectors() {
     assert_cross(&interactions, &chatcompletions, 9);
     assert_cross(&chatcompletions, &interactions, 5);
     assert_cross(&interactions, &anthropic, 7);
-    assert_cross(&anthropic, &interactions, 5);
+    assert_cross(&anthropic, &interactions, 7);
     assert_cross(&interactions, &responses, 7);
     assert_cross(&responses, &interactions, 8);
     assert_cross(&interactions, &gemini, 8);

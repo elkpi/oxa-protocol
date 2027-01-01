@@ -258,6 +258,7 @@ fn signed_gemini_tool_loop_survives_the_chat_compat_stream() {
         stop_reason,
         stop_sequence: None,
         usage,
+        resumption: None,
     });
     events.push(Event::MessageDone {});
     let mut chunk_json = Vec::new();

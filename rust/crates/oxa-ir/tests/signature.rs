@@ -189,6 +189,7 @@ fn response_bindings_follow_final_positions() {
         stop_reason: oxa_ir::StopReason::EndTurn,
         stop_sequence: None,
         usage: oxa_ir::Usage::default(),
+        resumption: None,
     };
     let bindings = response_signature_bindings(&response, SignatureOrigin::Anthropic);
     assert_eq!(bindings.len(), 1);

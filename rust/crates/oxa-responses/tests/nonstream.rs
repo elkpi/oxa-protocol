@@ -391,6 +391,7 @@ fn encodes_reasoning_summary_and_usage_details() {
             }),
             ..Usage::default()
         },
+        resumption: None,
     };
     let (wire, losses) = encode_response(&response, &Config::default()).expect("encode response");
 
@@ -438,6 +439,7 @@ fn empty_signature_records_no_signature_loss() {
         stop_reason: StopReason::EndTurn,
         stop_sequence: None,
         usage: Usage::default(),
+        resumption: None,
     };
     let (wire, losses) = encode_response(&response, &Config::default()).expect("encode response");
     assert!(
@@ -467,6 +469,7 @@ fn encodes_refusal_with_the_required_empty_error_message() {
             output_tokens: 6,
             ..Usage::default()
         },
+        resumption: None,
     };
 
     let (wire, losses) = encode_response(&response, &Config::default()).expect("encode response");

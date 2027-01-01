@@ -704,6 +704,48 @@ fn check_metadata(val: &Value) -> Result<(), Error> {
     Ok(())
 }
 
+fn check_resumption(document: &Value) -> Result<(), Error> {
+    let check = |value: &Value| -> Result<(), Error> {
+        let Some(obj) = value.as_object() else {
+            return Err(Error::Custom("ir: resumption must be an object".into()));
+        };
+        for key in obj.keys() {
+            if key != "type" && key != "token" {
+                return Err(Error::Custom(format!(
+                    "ir: unknown resumption member {key:?}"
+                )));
+            }
+        }
+        match obj.get("type") {
+            Some(Value::String(kind)) if !kind.is_empty() => {}
+            _ => {
+                return Err(Error::Custom(
+                    "ir: resumption type must be a non-empty string".into(),
+                ));
+            }
+        }
+        if let Some(token) = obj.get("token")
+            && !token.is_string()
+        {
+            return Err(Error::Custom(
+                "ir: resumption token must be a string".into(),
+            ));
+        }
+        Ok(())
+    };
+    if let Some(resumption) = document.get("resumption") {
+        check(resumption)?;
+    }
+    if let Some(events) = document.get("events").and_then(Value::as_array) {
+        for event in events {
+            if let Some(resumption) = event.get("resumption") {
+                check(resumption)?;
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Validates every usage object in the document through the shared IR usage
 /// invariants (spec/01 §4.2): non-negative counts, `input_tokens_details`
 /// implies `cached_tokens`, `output_tokens_details` implies `reasoning_tokens`.
@@ -741,6 +783,7 @@ pub fn to_json<T: Serialize>(value: &T) -> Result<String, Error> {
     check_no_document(&document)?;
     check_block_shapes(&document)?;
     check_usage(&document)?;
+    check_resumption(&document)?;
     if document.get("messages").is_some() {
         let request: crate::Request = serde_json::from_str(&serde_json::to_string(&document)?)?;
         crate::validate_tool_availability(&request)?;
@@ -771,6 +814,7 @@ pub fn from_json<T: DeserializeOwned>(json: &str) -> Result<T, Error> {
     check_no_document(&document)?;
     check_block_shapes(&document)?;
     check_usage(&document)?;
+    check_resumption(&document)?;
     if document.get("messages").is_some() {
         let request: crate::Request = serde_json::from_str(&serde_json::to_string(&document)?)?;
         crate::validate_tool_availability(&request)?;

@@ -28,6 +28,14 @@ pub const NATIVE_KIND_DISABLE_PARALLEL_TOOL_USE: &str = "disable_parallel_tool_u
 pub const NATIVE_KIND_PROMPT_CACHE_KEY: &str = "prompt_cache_key";
 pub const NATIVE_KIND_PROMPT_CACHE_OPTIONS: &str = "prompt_cache_options";
 pub const NATIVE_KIND_PROMPT_CACHE_BREAKPOINT: &str = "prompt_cache_breakpoint";
+pub const NATIVE_KIND_RESUMPTION: &str = "resumption";
+pub const RESUMPTION_LOSS_DETAIL: &str =
+    "Anthropic resumption token has no equivalent on the target face";
+pub const RESUMPTION_DECODE_LOSS_DETAIL: &str = "Anthropic resumption has no IR equivalent";
+pub const RESUMPTION_UNKNOWN_TYPE_LOSS_DETAIL: &str =
+    "unknown Anthropic resumption type preserved as written";
+pub const INCOMPLETE_CONTENT_LOSS_DETAIL: &str =
+    "Anthropic incomplete_content is view-only and has no IR equivalent";
 pub const NATIVE_SOURCE_ANTHROPIC: &str = "anthropic";
 pub const NATIVE_SOURCE_OPENAI: &str = "openai";
 
@@ -470,6 +478,42 @@ fn validate_annotations(
                             "anthropic {} enabled must be a boolean",
                             ann.kind
                         )));
+                    }
+                }
+                NATIVE_KIND_RESUMPTION => {
+                    if host != HostType::Request {
+                        return Err(Error::Custom(format!(
+                            "{path}: anthropic {} is only allowed on Request",
+                            ann.kind
+                        )));
+                    }
+                    let Some(obj) = parsed_json.as_object() else {
+                        return Err(Error::Custom(format!("invalid resumption {parsed_json:?}")));
+                    };
+                    for key in obj.keys() {
+                        if key != "type" && key != "token" {
+                            return Err(Error::Custom(format!(
+                                "invalid resumption member \"{key}\""
+                            )));
+                        }
+                    }
+                    let kind = obj.get("type").and_then(serde_json::Value::as_str);
+                    if kind != Some("enabled") && kind != Some("disabled") {
+                        return Err(Error::Custom(format!(
+                            "invalid resumption type {parsed_json:?}"
+                        )));
+                    }
+                    if let Some(token) = obj.get("token") {
+                        if kind == Some("disabled") {
+                            return Err(Error::Custom(
+                                "resumption token is not allowed with disabled".into(),
+                            ));
+                        }
+                        if !token.is_string() {
+                            return Err(Error::Custom(format!(
+                                "invalid resumption token {parsed_json:?}"
+                            )));
+                        }
                     }
                 }
                 NATIVE_KIND_DEFER_LOADING => {
@@ -1392,6 +1436,35 @@ fn append_omission_loss(
                     "disable_parallel_tool_use".to_string(),
                     LossReason::UnmappedField,
                     String::new(),
+                )
+            };
+            losses.push(Loss {
+                path: path.into(),
+                field,
+                reason,
+                detail,
+            });
+        }
+        NATIVE_KIND_RESUMPTION => {
+            if target == "anthropic" {
+                return;
+            }
+            let (field, reason, detail) = if let Some(ref om) = ann.omission {
+                let f = if om.field.is_empty() {
+                    "resumption".to_string()
+                } else {
+                    om.field.clone()
+                };
+                let d = match om.detail.as_deref() {
+                    Some(s) if !s.is_empty() => s.to_string(),
+                    _ => RESUMPTION_LOSS_DETAIL.to_string(),
+                };
+                (f, om.reason, d)
+            } else {
+                (
+                    "resumption".to_string(),
+                    LossReason::UnsupportedSemantic,
+                    RESUMPTION_LOSS_DETAIL.to_string(),
                 )
             };
             losses.push(Loss {

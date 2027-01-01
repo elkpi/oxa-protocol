@@ -93,6 +93,7 @@ fn ir_response(stop: StopReason, content: Vec<oxa_ir::Block>) -> oxa_ir::Respons
         stop_reason: stop,
         stop_sequence: None,
         usage: oxa_ir::Usage::default(),
+        resumption: None,
     }
 }
 
@@ -223,6 +224,7 @@ fn stream_delta(stop: StopReason, usage: oxa_ir::Usage) -> oxa_ir::Event {
         stop_reason: stop,
         stop_sequence: None,
         usage,
+        resumption: None,
     }
 }
 

@@ -39,6 +39,7 @@ pub struct StreamDecoder {
     delta_seen: bool,
     stop: Option<StopReason>,
     stop_seq: Option<String>,
+    resumption: Option<oxa_ir::Resumption>,
     usage: Usage,
     stopped: bool,
     flushed: bool,
@@ -85,6 +86,7 @@ impl StreamDecoder {
             delta_seen: false,
             stop: None,
             stop_seq: None,
+            resumption: None,
             usage: Usage::default(),
             stopped: false,
             flushed: false,
@@ -559,6 +561,60 @@ impl StreamDecoder {
                 if let Some(l) = stop_loss {
                     self.losses.push(l);
                 }
+                if let Some(ref stop_details) = delta.stop_details {
+                    let Some(obj) = stop_details.as_object() else {
+                        return Err(Error::new(
+                            "anthropic: delta.stop_details must be an object",
+                        ));
+                    };
+                    if let Some(raw_resumption) = obj.get("resumption") {
+                        let Some(robj) = raw_resumption.as_object() else {
+                            return Err(Error::new(
+                                "anthropic: delta.stop_details.resumption must be an object",
+                            ));
+                        };
+                        let Some(kind) = robj
+                            .get("type")
+                            .and_then(serde_json::Value::as_str)
+                            .filter(|value| !value.is_empty())
+                        else {
+                            return Err(Error::new(
+                                "anthropic: delta.stop_details.resumption.type must be a non-empty string",
+                            ));
+                        };
+                        let token = match robj.get("token") {
+                            None | Some(serde_json::Value::Null) => None,
+                            Some(serde_json::Value::String(value)) => Some(value.clone()),
+                            Some(_) => {
+                                return Err(Error::new(
+                                    "anthropic: delta.stop_details.resumption.token must be a string or null",
+                                ));
+                            }
+                        };
+                        if kind != "available"
+                            && kind != "unavailable"
+                            && kind != "available_on_other_model"
+                        {
+                            self.losses.push(loss(
+                                "delta.stop_details.resumption.type",
+                                "type",
+                                LossReason::UnmappedValue,
+                                oxa_ir::RESUMPTION_UNKNOWN_TYPE_LOSS_DETAIL,
+                            ));
+                        }
+                        self.resumption = Some(oxa_ir::Resumption {
+                            kind: kind.to_string(),
+                            token,
+                        });
+                    } else {
+                        self.losses.push(loss(
+                            "delta.stop_details",
+                            "stop_details",
+                            LossReason::UnmappedField,
+                            "stop_details is not mapped on the streaming path without a resumption object",
+                        ));
+                    }
+                }
                 self.stop = Some(stop);
                 self.stop_seq = delta.stop_sequence.clone();
                 if let Some(usage) = usage {
@@ -593,6 +649,7 @@ impl StreamDecoder {
                         stop_reason: stop,
                         stop_sequence,
                         usage: self.usage,
+                        resumption: self.resumption.clone(),
                     },
                     Event::MessageDone {},
                 ])

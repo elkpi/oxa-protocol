@@ -379,6 +379,7 @@ impl StreamEncoder {
                 stop_reason,
                 stop_sequence,
                 usage,
+                resumption,
             } => {
                 if self.kind.is_some() {
                     return Err(Error::new("gemini: message_delta with an open block"));
@@ -402,6 +403,14 @@ impl StreamEncoder {
                 )?;
                 let (usage_metadata, usage_losses) = crate::usage::encode_usage_metadata(usage)?;
                 local_losses.extend(usage_losses);
+                if resumption.is_some() {
+                    local_losses.push(loss(
+                        "stop_details.resumption".to_string(),
+                        "resumption",
+                        LossReason::UnsupportedSemantic,
+                        oxa_ir::RESUMPTION_LOSS_DETAIL,
+                    ));
+                }
                 let mut chunk = self.base();
                 chunk.candidates = vec![Candidate {
                     index: 0,

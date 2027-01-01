@@ -33,6 +33,7 @@ fn test_apply_patch_stream_degradation() {
                 input_tokens_details: None,
                 output_tokens_details: None,
             },
+            resumption: None,
         },
         Event::MessageDone {},
     ];

@@ -564,6 +564,54 @@ pub fn decode_response(wire: &Response, config: &Config) -> Result<(IrResponse, 
     if let Some(stop_loss) = stop_loss {
         losses.push(stop_loss);
     }
+    let mut resumption: Option<oxa_ir::Resumption> = None;
+    if let Some(ref details) = wire.stop_details
+        && let Some(ref raw_resumption) = details.resumption
+    {
+        let Some(obj) = raw_resumption.as_object() else {
+            return Err(Error::new(
+                "anthropic: stop_details.resumption must be an object",
+            ));
+        };
+        let Some(kind) = obj
+            .get("type")
+            .and_then(serde_json::Value::as_str)
+            .filter(|value| !value.is_empty())
+        else {
+            return Err(Error::new(
+                "anthropic: stop_details.resumption.type must be a non-empty string",
+            ));
+        };
+        let token = match obj.get("token") {
+            None | Some(serde_json::Value::Null) => None,
+            Some(serde_json::Value::String(value)) => Some(value.clone()),
+            Some(_) => {
+                return Err(Error::new(
+                    "anthropic: stop_details.resumption.token must be a string or null",
+                ));
+            }
+        };
+        if kind != "available" && kind != "unavailable" && kind != "available_on_other_model" {
+            losses.push(Loss {
+                path: "stop_details.resumption.type".into(),
+                field: "type".into(),
+                reason: LossReason::UnmappedValue,
+                detail: oxa_ir::RESUMPTION_UNKNOWN_TYPE_LOSS_DETAIL.into(),
+            });
+        }
+        resumption = Some(oxa_ir::Resumption {
+            kind: kind.to_string(),
+            token,
+        });
+    }
+    if wire.incomplete_content.is_some() {
+        losses.push(Loss {
+            path: "incomplete_content".into(),
+            field: "incomplete_content".into(),
+            reason: LossReason::UnmappedField,
+            detail: oxa_ir::INCOMPLETE_CONTENT_LOSS_DETAIL.into(),
+        });
+    }
     if stop == StopReason::Refusal
         && let Some(ref details) = wire.stop_details
         && details.kind == "refusal"
@@ -599,6 +647,8 @@ pub fn decode_response(wire: &Response, config: &Config) -> Result<(IrResponse, 
         stop_reason: stop,
         stop_sequence: non_empty(wire.stop_sequence.clone()),
         usage,
+        resumption,
+        resumption: None,
     };
     Ok((resp, losses))
 }

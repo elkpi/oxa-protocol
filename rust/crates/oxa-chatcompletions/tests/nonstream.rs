@@ -259,6 +259,7 @@ fn encodes_reasoning_content_and_reports_signature_losses() {
             output_tokens: 2,
             ..Usage::default()
         },
+        resumption: None,
     };
     let (wire, response_losses) =
         encode_response(&response, &Config::default()).expect("encode response");
@@ -290,6 +291,7 @@ fn empty_signature_records_no_signature_loss() {
             output_tokens: 2,
             ..Usage::default()
         },
+        resumption: None,
     };
     let (wire, losses) = encode_response(&response, &Config::default()).expect("encode response");
     assert!(
@@ -374,6 +376,7 @@ fn encodes_multiple_thinking_blocks_in_encounter_order() {
             output_tokens: 2,
             ..Usage::default()
         },
+        resumption: None,
     };
     let (wire, losses) = encode_response(&response, &Config::default()).expect("encode");
 
@@ -419,6 +422,7 @@ fn rejects_negative_usage_details_on_decode_and_encode() {
             }),
             ..Usage::default()
         },
+        resumption: None,
     };
     assert!(encode_response(&response, &Config::default()).is_err());
 }
@@ -481,6 +485,7 @@ fn rejects_negative_nonstream_usage_details() {
             stop_reason: StopReason::EndTurn,
             stop_sequence: None,
             usage,
+            resumption: None,
         };
         assert!(encode_response(&response, &Config::default()).is_err());
     }
@@ -570,6 +575,7 @@ fn encoding_an_ir_stop_other_is_a_structural_error() {
             output_tokens: 0,
             ..oxa_ir::Usage::default()
         },
+        resumption: None,
     };
     let err = encode_response(&resp, &Config::default()).expect_err("stop other");
     assert!(
@@ -591,6 +597,7 @@ fn encoding_a_stop_sequence_reports_the_value_loss() {
             output_tokens: 2,
             ..oxa_ir::Usage::default()
         },
+        resumption: None,
     };
     let (wire, losses) = encode_response(&resp, &Config::default()).expect("encode");
     assert_eq!(wire.choices[0].finish_reason, "stop");

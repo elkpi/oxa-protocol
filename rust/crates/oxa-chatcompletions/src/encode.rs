@@ -849,6 +849,14 @@ fn encode_response_internal(
     }
     let (prompt_details, detail_losses) = encode_prompt_tokens_details(&resp.usage);
     losses.extend(detail_losses);
+    if resp.resumption.is_some() {
+        losses.push(loss(
+            "stop_details.resumption",
+            "resumption",
+            LossReason::UnsupportedSemantic,
+            oxa_ir::RESUMPTION_LOSS_DETAIL,
+        ));
+    }
     Ok((
         Response {
             id: resp.id.clone(),

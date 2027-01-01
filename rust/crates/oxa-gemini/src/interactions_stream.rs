@@ -640,6 +640,7 @@ impl StreamDecoder {
             stop_reason,
             stop_sequence: None,
             usage,
+            resumption: None,
         });
         events.push(Event::MessageDone {});
         Ok(events)
@@ -1019,7 +1020,10 @@ impl StreamEncoder {
                 Ok((events, Vec::new()))
             }
             Event::MessageDelta {
-                stop_reason, usage, ..
+                stop_reason,
+                usage,
+                resumption,
+                ..
             } => {
                 if !self.open.is_empty() {
                     return Err(Error::new("interactions: message_delta with an open block"));
@@ -1028,6 +1032,14 @@ impl StreamEncoder {
                     return Err(Error::new("interactions: duplicate message_delta"));
                 }
                 validate_usage(usage).map_err(|error| Error::new(error.to_string()))?;
+                let resumption_loss = resumption.as_ref().map(|_| {
+                    loss(
+                        "stop_details.resumption",
+                        "resumption",
+                        LossReason::UnsupportedSemantic,
+                        oxa_ir::RESUMPTION_LOSS_DETAIL,
+                    )
+                });
                 if let Some(terminal) = terminal {
                     validate_terminal(terminal, *stop_reason)
                         .map_err(|error| Error::new(error.to_string()))?;
@@ -1041,10 +1053,11 @@ impl StreamEncoder {
                             }
                             if self.calls == 0 {
                                 self.finished = true;
-                                return Ok((
-                                    Vec::new(),
-                                    vec![terminal_not_encodable_loss(terminal)],
-                                ));
+                                let mut losses = vec![terminal_not_encodable_loss(terminal)];
+                                if let Some(l) = resumption_loss.clone() {
+                                    losses.push(l);
+                                }
+                                return Ok((Vec::new(), losses));
                             }
                         }
                         TerminalCategory::Failed
@@ -1057,14 +1070,19 @@ impl StreamEncoder {
                                 terminal.category.as_str()
                             };
                             self.finished = true;
-                            return Ok((
-                                vec![self.completed_event(status, usage)],
-                                usage_losses(usage),
-                            ));
+                            let mut losses = usage_losses(usage);
+                            if let Some(l) = resumption_loss.clone() {
+                                losses.push(l);
+                            }
+                            return Ok((vec![self.completed_event(status, usage)], losses));
                         }
                         TerminalCategory::Refusal => {
                             self.finished = true;
-                            return Ok((Vec::new(), vec![terminal_not_encodable_loss(terminal)]));
+                            let mut losses = vec![terminal_not_encodable_loss(terminal)];
+                            if let Some(l) = resumption_loss.clone() {
+                                losses.push(l);
+                            }
+                            return Ok((Vec::new(), losses));
                         }
                     }
                 }
@@ -1094,7 +1112,10 @@ impl StreamEncoder {
                 oxa_ir::validate_usage(usage)
                     .map_err(|error| Error::new(format!("interactions: {error}")))?;
                 self.finished = true;
-                let losses = usage_losses(usage);
+                let mut losses = usage_losses(usage);
+                if let Some(l) = resumption_loss {
+                    losses.push(l);
+                }
                 Ok((vec![self.completed_event(status, usage)], losses))
             }
             Event::MessageDone {} => {

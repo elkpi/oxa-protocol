@@ -1177,6 +1177,7 @@ fn derived_total_overflow_is_structural() {
         stop_reason: StopReason::EndTurn,
         stop_sequence: None,
         usage,
+        resumption: None,
     };
     assert!(encode_response(&response, &Config::default()).is_err());
 
@@ -1227,6 +1228,7 @@ fn derived_total_overflow_is_structural() {
                 stop_reason: StopReason::EndTurn,
                 stop_sequence: None,
                 usage,
+                resumption: None,
             })
             .is_err()
     );

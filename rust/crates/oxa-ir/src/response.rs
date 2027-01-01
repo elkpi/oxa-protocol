@@ -4,6 +4,17 @@ use serde::{Deserialize, Serialize};
 
 use crate::request::Block;
 
+/// Opaque Anthropic Messages resumption token (spec/12 N-AN-25, since 4.6.0).
+/// Token presence is preserved: `Some(String::new())` is present.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Resumption {
+    #[serde(rename = "type")]
+    pub kind: String,
+    #[serde(rename = "token", default, skip_serializing_if = "Option::is_none")]
+    pub token: Option<String>,
+}
+
 /// A model response, face-neutral (spec/01 §4.1). `content` MAY be empty
 /// (an event stream with zero blocks aggregates to this); it is always
 /// serialized, even as `[]`.
@@ -25,6 +36,12 @@ pub struct Response {
     pub stop_sequence: Option<String>,
     #[serde(rename = "usage")]
     pub usage: Usage,
+    #[serde(
+        rename = "resumption",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub resumption: Option<Resumption>,
 }
 
 /// Terminal reason (spec/01 §4.1). `other` is the escape hatch for

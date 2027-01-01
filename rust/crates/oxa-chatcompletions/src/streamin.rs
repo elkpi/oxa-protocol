@@ -704,6 +704,7 @@ impl StreamDecoder {
             stop_reason: stop,
             stop_sequence: None,
             usage,
+            resumption: None,
         });
         events.push(Event::MessageDone {});
         self.observe(&events);

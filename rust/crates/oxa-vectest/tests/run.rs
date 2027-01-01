@@ -140,6 +140,7 @@ fn bare_response(model: &str) -> Response {
             output_tokens: 0,
             ..Usage::default()
         },
+        resumption: None,
     }
 }
 

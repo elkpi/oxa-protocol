@@ -3,7 +3,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::request::{Block, TextCitation};
-use crate::response::{StopReason, Usage};
+use crate::response::{Resumption, StopReason, Usage};
 
 /// One streaming event (spec/01 §5.1). Sealed; exactly six variants in v1,
 /// discriminated on the JSON `type` property. The event sequence obeys the
@@ -49,6 +49,12 @@ pub enum Event {
         stop_sequence: Option<String>,
         #[serde(rename = "usage")]
         usage: Usage,
+        #[serde(
+            rename = "resumption",
+            default,
+            skip_serializing_if = "Option::is_none"
+        )]
+        resumption: Option<Resumption>,
     },
     #[serde(rename = "message_done")]
     MessageDone {},

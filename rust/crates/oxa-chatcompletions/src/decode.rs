@@ -827,6 +827,7 @@ pub fn decode_response(wire: &Response, config: &Config) -> Result<(IrResponse, 
         stop_reason: stop,
         stop_sequence: None,
         usage: decode_usage(wire.usage.as_ref())?,
+        resumption: None,
     };
     Ok((resp, losses))
 }

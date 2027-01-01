@@ -1093,6 +1093,27 @@ fn encode_request_with_plan(
     out.generation_config = generation;
 
     for (i, ann) in request.native.iter().enumerate() {
+        if ann.source == "anthropic" && ann.kind == oxa_ir::NATIVE_KIND_RESUMPTION {
+            let field = ann
+                .omission
+                .as_ref()
+                .map(|om| om.field.as_str())
+                .filter(|field| !field.is_empty())
+                .unwrap_or("resumption");
+            let reason = ann
+                .omission
+                .as_ref()
+                .map(|om| om.reason)
+                .unwrap_or(LossReason::UnsupportedSemantic);
+            let detail = ann
+                .omission
+                .as_ref()
+                .and_then(|om| om.detail.as_deref())
+                .filter(|detail| !detail.is_empty())
+                .unwrap_or(oxa_ir::RESUMPTION_LOSS_DETAIL);
+            losses.push(loss(&format!("native[{i}]"), field, reason, detail));
+            continue;
+        }
         if ann.source != "google" {
             losses.push(loss(
                 &format!("native[{i}]"),
@@ -1457,6 +1478,14 @@ pub fn encode_response(
     };
     let (usage, usage_losses) = crate::usage::encode_usage_metadata(&response.usage)?;
     losses.extend(usage_losses);
+    if response.resumption.is_some() {
+        losses.push(loss(
+            "stop_details.resumption",
+            "resumption",
+            LossReason::UnsupportedSemantic,
+            oxa_ir::RESUMPTION_LOSS_DETAIL,
+        ));
+    }
     Ok((
         WireResponse {
             response_id: response.id.clone(),

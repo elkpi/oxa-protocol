@@ -65,6 +65,7 @@ fn delta(stop: StopReason, usage: Usage) -> Event {
         stop_reason: stop,
         stop_sequence: None,
         usage,
+        resumption: None,
     }
 }
 
@@ -299,6 +300,7 @@ fn terminal_rejection_does_not_shift_later_loss_ordinals() {
                 stop_reason: StopReason::StopSequence,
                 stop_sequence: Some("END".to_string()),
                 usage: Usage::default(),
+                resumption: None,
             })
             .unwrap();
         losses[0].path.clone()

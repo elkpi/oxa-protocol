@@ -377,6 +377,7 @@ impl StreamDecoder {
                 stop_reason: StopReason::Refusal,
                 stop_sequence: None,
                 usage: self.usage,
+                resumption: None,
             });
             events.push(Event::MessageDone {});
             self.done = true;
@@ -467,6 +468,7 @@ impl StreamDecoder {
                 stop_reason: stop,
                 stop_sequence: None,
                 usage: self.usage,
+                resumption: None,
             });
             events.push(Event::MessageDone {});
             self.done = true;
