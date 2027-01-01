@@ -453,6 +453,12 @@ def encode_request(
             host_schema_validation,
             official_audio_output=official_audio_output,
         )
+    from oxa.ir.tool_result_status import has_running_tool_results
+
+    if has_running_tool_results(req):
+        raise ValueError(
+            'responses: async tool result "running" has no equivalent on the target face (spec/12 N-AN-24)'
+        )
     from oxa.ir.codec import validate_tool_availability
     validate_tool_availability(req)
     for message_index, message in enumerate(req.messages):

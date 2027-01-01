@@ -235,9 +235,10 @@ def validate_tool_pairs(request: Request) -> None:
         return None
 
     pending: list[tuple[str, str]] = []
+    open_calls: dict[str, str] = {}
     for index, message in enumerate(request.messages):
         calls: list[tuple[str, str]] = []
-        results: list[tuple[str, str]] = []
+        results: list[tuple[str, str, bool]] = []
         for block in message.content:
             entry = kind_of(block)
             if entry is None:
@@ -246,17 +247,10 @@ def validate_tool_pairs(request: Request) -> None:
             if side == "call":
                 calls.append((kind, call_id))
             else:
-                results.append((kind, call_id))
-        if results or pending:
-            if message.role != "user" or len(results) != len(pending):
-                raise ValueError(
-                    f"ir: messages[{index}] tool results do not match preceding calls (INV-3)"
+                running = isinstance(block, (ToolResultBlock, CustomToolResultBlock)) and (
+                    block.status == "running"
                 )
-            for result, expected in zip(results, pending, strict=False):
-                if result != expected:
-                    raise ValueError(
-                        f"ir: messages[{index}] tool result identity/type/order mismatch (INV-3)"
-                    )
+                results.append((kind, call_id, running))
         if calls and message.role != "assistant":
             raise ValueError("ir: tool calls require assistant role (INV-3)")
         seen: set[str] = set()
@@ -264,6 +258,46 @@ def validate_tool_pairs(request: Request) -> None:
             if not call_id or call_id in seen:
                 raise ValueError("ir: duplicate or empty call id (INV-3)")
             seen.add(call_id)
+        if results or pending:
+            if message.role != "user":
+                raise ValueError(
+                    f"ir: messages[{index}] tool results do not match preceding calls (INV-3)"
+                )
+            answered = [False] * len(pending)
+            answer_order = 0
+            seen_late: set[str] = set()
+            for rkind, rid, running in results:
+                match = next((pi for pi, p in enumerate(pending) if p[1] == rid), -1)
+                if match >= 0:
+                    if answered[match]:
+                        raise ValueError(
+                            f'ir: messages[{index}] duplicate tool result for call "{rid}" (INV-3)'
+                        )
+                    if pending[match][0] != rkind or match < answer_order:
+                        raise ValueError(
+                            f"ir: messages[{index}] tool result identity/type/order mismatch (INV-3)"
+                        )
+                    answered[match] = True
+                    answer_order = match + 1
+                    if running:
+                        open_calls[rid] = rkind
+                    continue
+                okind = open_calls.get(rid)
+                if okind is None or rid in seen_late:
+                    raise ValueError(
+                        f'ir: messages[{index}] orphan tool result for call "{rid}" (INV-3)'
+                    )
+                if okind != rkind:
+                    raise ValueError(
+                        f"ir: messages[{index}] tool result identity/type/order mismatch (INV-3)"
+                    )
+                seen_late.add(rid)
+                if not running:
+                    del open_calls[rid]
+            if not all(answered):
+                raise ValueError(
+                    f"ir: messages[{index}] tool results do not match preceding calls (INV-3)"
+                )
         pending = calls
     if pending:
         raise ValueError("ir: tool calls require following results (INV-3)")

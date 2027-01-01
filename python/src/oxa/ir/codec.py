@@ -391,6 +391,33 @@ def load_web_search_block(data: dict[str, Any]) -> WebSearchCallBlock:
     return WebSearchCallBlock(id=identifier, status=status, action=dict(action), extra=dict(extra))
 
 
+def _check_tool_result_status(status: str, is_error: bool) -> None:
+    from oxa.ir.tool_result_status import validate_tool_result_status
+
+    try:
+        validate_tool_result_status(status, is_error)
+    except ValueError as exc:
+        raise CodecError(str(exc)) from exc
+
+
+def _check_custom_tool_result_status(status: str) -> None:
+    from oxa.ir.tool_result_status import validate_custom_tool_result_status
+
+    try:
+        validate_custom_tool_result_status(status)
+    except ValueError as exc:
+        raise CodecError(str(exc)) from exc
+
+
+def _load_tool_result_status(data: dict[str, Any]) -> str:
+    value = data.get("status")
+    if value is None:
+        return ""
+    if not isinstance(value, str):
+        raise CodecError("ir: tool result status must be a string")
+    return value
+
+
 def dump_block(block: Block) -> dict[str, Any]:
     validate_block_standard_fields(block, "block")
     if getattr(block, "native", ()):
@@ -465,6 +492,7 @@ def dump_block(block: Block) -> dict[str, Any]:
     if isinstance(block, ToolResultBlock):
         if not block.tool_use_id:
             raise CodecError("tool_result block requires non-empty tool_use_id")
+        _check_tool_result_status(block.status, block.is_error)
         res: dict[str, Any] = {
             "type": BLOCK_TYPE_TOOL_RESULT,
             "tool_use_id": block.tool_use_id,
@@ -472,6 +500,8 @@ def dump_block(block: Block) -> dict[str, Any]:
         }
         if block.is_error:
             res["is_error"] = True
+        if block.status:
+            res["status"] = block.status
         return res
     if isinstance(block, CustomToolUseBlock):
         if not block.id or not block.name or not isinstance(block.input, str):
@@ -487,7 +517,15 @@ def dump_block(block: Block) -> dict[str, Any]:
             output = [dump_block(b) for b in output]
         elif not isinstance(output, str):
             raise CodecError("custom_tool_result output must be a string or array")
-        return {"type": BLOCK_TYPE_CUSTOM_TOOL_RESULT, "tool_use_id": block.tool_use_id, "output": output}
+        _check_custom_tool_result_status(block.status)
+        res_custom: dict[str, Any] = {
+            "type": BLOCK_TYPE_CUSTOM_TOOL_RESULT,
+            "tool_use_id": block.tool_use_id,
+            "output": output,
+        }
+        if block.status:
+            res_custom["status"] = block.status
+        return res_custom
     if isinstance(block, ApplyPatchToolUseBlock):
         if not block.id:
             raise CodecError("apply_patch_tool_use requires non-empty id")
@@ -705,6 +743,7 @@ def dump_request_block(block: Block) -> dict[str, Any]:
     elif isinstance(block, ToolResultBlock):
         if not block.tool_use_id:
             raise CodecError("tool_result block requires non-empty tool_use_id")
+        _check_tool_result_status(block.status, block.is_error)
         out = {
             "type": BLOCK_TYPE_TOOL_RESULT,
             "tool_use_id": block.tool_use_id,
@@ -712,6 +751,8 @@ def dump_request_block(block: Block) -> dict[str, Any]:
         }
         if block.is_error:
             out["is_error"] = True
+        if block.status:
+            out["status"] = block.status
     elif isinstance(block, CustomToolUseBlock):
         if not block.id or not block.name or not isinstance(block.input, str):
             raise CodecError("custom_tool_use requires non-empty id/name and string input")
@@ -728,7 +769,10 @@ def dump_request_block(block: Block) -> dict[str, Any]:
             raise CodecError("custom_tool_result output must be a string or array")
         else:
             output_dumped = output
+        _check_custom_tool_result_status(block.status)
         out = {"type": BLOCK_TYPE_CUSTOM_TOOL_RESULT, "tool_use_id": block.tool_use_id, "output": output_dumped}
+        if block.status:
+            out["status"] = block.status
     elif isinstance(block, ApplyPatchToolUseBlock):
         if not block.id:
             raise CodecError("apply_patch_tool_use requires non-empty id")
@@ -889,10 +933,14 @@ def load_block(data: dict[str, Any]) -> Block:
         )
     if kind == BLOCK_TYPE_TOOL_RESULT:
         content_raw = data.get("content", [])
+        is_error = bool(data.get("is_error", False))
+        status = _load_tool_result_status(data)
+        _check_tool_result_status(status, is_error)
         return ToolResultBlock(
             tool_use_id=data["tool_use_id"],
             content=[load_block(b) for b in content_raw],
-            is_error=bool(data.get("is_error", False)),
+            is_error=is_error,
+            status=status,
         )
     if kind == BLOCK_TYPE_CUSTOM_TOOL_USE:
         call_id, name, input_text = data.get("id"), data.get("name"), data.get("input")
@@ -910,7 +958,9 @@ def load_block(data: dict[str, Any]) -> Block:
             output = blocks
         elif not isinstance(output, str):
             raise CodecError("custom_tool_result output must be a string or array")
-        return CustomToolResultBlock(tool_use_id=call_id, output=output)
+        status = _load_tool_result_status(data)
+        _check_custom_tool_result_status(status)
+        return CustomToolResultBlock(tool_use_id=call_id, output=output, status=status)
     if kind == BLOCK_TYPE_APPLY_PATCH_TOOL_USE:
         call_id = data.get("id")
         if not isinstance(call_id, str) or not call_id:
@@ -1113,10 +1163,14 @@ def load_request_block(data: dict[str, Any]) -> Block:
         )
     if kind == BLOCK_TYPE_TOOL_RESULT:
         content_raw = data.get("content", [])
+        is_error = bool(data.get("is_error", False))
+        status = _load_tool_result_status(data)
+        _check_tool_result_status(status, is_error)
         return ToolResultBlock(
             tool_use_id=data["tool_use_id"],
             content=[load_request_block(b) for b in content_raw],
-            is_error=bool(data.get("is_error", False)),
+            is_error=is_error,
+            status=status,
             native=native,
         )
     if kind == BLOCK_TYPE_CUSTOM_TOOL_USE:
@@ -1135,7 +1189,9 @@ def load_request_block(data: dict[str, Any]) -> Block:
             output = blocks
         elif not isinstance(output, str):
             raise CodecError("custom_tool_result output must be a string or array")
-        return CustomToolResultBlock(tool_use_id=call_id, output=output, native=native)
+        status = _load_tool_result_status(data)
+        _check_custom_tool_result_status(status)
+        return CustomToolResultBlock(tool_use_id=call_id, output=output, status=status, native=native)
     if kind == BLOCK_TYPE_APPLY_PATCH_TOOL_USE:
         call_id = data.get("id")
         if not isinstance(call_id, str) or not call_id:
@@ -1504,8 +1560,20 @@ def _reject_request_audio(blocks: list[Block], path: str) -> None:
             _reject_request_audio(block.output, f"{path}[{index}].output")
 
 
+def _validate_custom_conversation_codec(req: Request) -> None:
+    # Status-carrying histories get INV-3a pairing here; plain/custom-only
+    # fixtures that previously skipped codec pairing keep that behavior.
+    from oxa.ir.tool_result_status import validate_async_tool_pairing
+
+    try:
+        validate_async_tool_pairing(req)
+    except ValueError as exc:
+        raise CodecError(str(exc)) from exc
+
+
 def dump_request(req: Request) -> dict[str, Any]:
     validate_tool_availability(req)
+    _validate_custom_conversation_codec(req)
     messages: list[dict[str, Any]] = []
     for index, message in enumerate(req.messages):
         if message.role != "user":
@@ -1925,6 +1993,7 @@ def load_request(data: dict[str, Any] | str) -> Request:
         compaction_items=_load_compaction_checkpoints(raw.get("compaction_items", []), len(messages)),
     )
     validate_tool_availability(request)
+    _validate_custom_conversation_codec(request)
     return request
 
 

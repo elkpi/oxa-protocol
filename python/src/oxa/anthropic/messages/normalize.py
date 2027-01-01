@@ -33,6 +33,7 @@ from oxa.anthropic.messages.native import (
 )
 from oxa.ir import (
     LOSS_UNMAPPED_FIELD,
+    LOSS_UNMAPPED_VALUE,
     LOSS_UNSUPPORTED_SEMANTIC,
     TOOL_CHOICE_ANY,
     TOOL_CHOICE_AUTO,
@@ -636,10 +637,31 @@ def decode_block(
         tool_use_id = wire.get("tool_use_id", "")
         if not tool_use_id:
             raise ValueError(f"anthropic: {path}.tool_use_id is required")
+        raw_status = wire.get("status")
+        if raw_status is None or raw_status == "":
+            status = ""
+        elif not isinstance(raw_status, str):
+            raise ValueError(f"anthropic: {path}.status must be a string")
+        elif "is_error" in wire:
+            raise ValueError(f"anthropic: {path}.status cannot be combined with is_error")
+        elif raw_status in ("running", "completed", "failed"):
+            status = raw_status
+        else:
+            losses.append(
+                loss(
+                    f"{path}.status",
+                    "status",
+                    LOSS_UNMAPPED_VALUE,
+                    "unknown async status treated as a final result (N-AN-24)",
+                )
+            )
+            status = ""
         inner_content = wire.get("content", [])
         if custom_call_ids and tool_use_id in custom_call_ids:
             if isinstance(inner_content, str):
-                block = CustomToolResultBlock(tool_use_id=tool_use_id, output=inner_content)
+                block = CustomToolResultBlock(
+                    tool_use_id=tool_use_id, output=inner_content, status=status
+                )
             else:
                 content_blocks, c_losses = decode_content(
                     inner_content, f"{path}.content", raw_text, custom_tools, custom_call_ids, declared_tools, is_request=is_request
@@ -650,7 +672,9 @@ def decode_block(
                     if getattr(cb, "type", "") == "text" and getattr(cb, "citations", None):
                         raise ValueError(f"anthropic: {path}.content[{cb_idx}].citations: citations are not permitted in tool_result")
                 losses.extend(c_losses)
-                block = CustomToolResultBlock(tool_use_id=tool_use_id, output=content_blocks)
+                block = CustomToolResultBlock(
+                    tool_use_id=tool_use_id, output=content_blocks, status=status
+                )
         else:
             content_blocks: list[Block]
             if isinstance(inner_content, str):
@@ -666,7 +690,16 @@ def decode_block(
                         raise ValueError(f"anthropic: {path}.content[{cb_idx}].citations: citations are not permitted in tool_result")
                 losses.extend(c_losses)
             is_error = bool(wire.get("is_error", False))
-            block = ToolResultBlock(tool_use_id=tool_use_id, content=content_blocks, is_error=is_error)
+            if status == "failed":
+                is_error = True
+            elif status:
+                is_error = False
+            block = ToolResultBlock(
+                tool_use_id=tool_use_id,
+                content=content_blocks,
+                is_error=is_error,
+                status=status,
+            )
 
     elif kind == BLOCK_TYPE_TOOL_REFERENCE:
         # N-AN-21: a present tool_name key must carry a non-empty string

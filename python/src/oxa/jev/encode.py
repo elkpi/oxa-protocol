@@ -384,6 +384,12 @@ def encode_request(
     request: Any, table: Any = None
 ) -> tuple[dict[str, Any], list[Loss]]:
     """Rebuilds a Jev wire request from the IR (spec/17 §3.1)."""
+    from oxa.ir.tool_result_status import has_running_tool_results
+
+    if has_running_tool_results(request):
+        raise _fail(
+            'async tool result "running" has no equivalent on the target face (spec/12 N-AN-24)'
+        )
     losses: list[Loss] = []
     params = request.params
     response_format = params.response_format if params is not None else None

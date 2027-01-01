@@ -434,6 +434,12 @@ def decode_request(
             tools.append(tool)
         req = replace(req, tools=tools)
 
+    from oxa.ir.tool_result_status import validate_async_tool_pairing
+
+    try:
+        validate_async_tool_pairing(req)
+    except ValueError as exc:
+        raise ValueError(f"anthropic: {exc}") from exc
     return req, losses
 
 

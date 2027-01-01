@@ -1108,6 +1108,15 @@ def encode_user_message(
                             output.append(encoded_audio)
                     else:
                         losses.append(loss(f"{path}.content[{index}].output[{c_idx}]", "type", LOSS_UNSUPPORTED_SEMANTIC, "custom tool output content is not supported"))
+            if res.status == "failed":
+                losses.append(
+                    loss(
+                        f"{path}.content[{index}].status",
+                        "status",
+                        LOSS_UNMAPPED_FIELD,
+                        "Responses custom_tool_call_output items have no status field",
+                    )
+                )
             items.append({"type": ITEM_TYPE_CUSTOM_TOOL_CALL_OUTPUT, "call_id": res.tool_use_id, "output": output})
             continue
         out_chunks: list[str] = []
