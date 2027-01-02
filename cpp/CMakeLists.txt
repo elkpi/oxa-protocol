@@ -15,6 +15,12 @@ else()
   add_compile_options(-Wall -Wextra -Wpedantic -Werror)
 endif()
 
+option(OXA_COVERAGE "Instrument targets for gcov/lcov coverage" OFF)
+if(OXA_COVERAGE)
+  add_compile_options(--coverage)
+  add_link_options(--coverage)
+endif()
+
 add_library(oxa
   src/json.cpp
   src/ir.cpp
