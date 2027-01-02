@@ -2,6 +2,11 @@ name: ci
 
 on:
   workflow_dispatch:
+    inputs:
+      coverage_base:
+        description: "Base ref for diff coverage (workflow_dispatch only)"
+        required: false
+        default: "origin/main"
   push:
     branches: [main]
     tags: ["**"]
@@ -63,6 +68,8 @@ jobs:
         run: python3 scripts/generate-codex-fields.py --check
       - name: Check documentation hierarchy
         run: python3 scripts/check-docs.py
+      - name: Check coverage scripts
+        run: PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s scripts/coverage/tests
 
   test:
     runs-on: ubuntu-latest
@@ -245,6 +252,148 @@ jobs:
         run: cmake --build cpp/build --config Debug --parallel
       - name: Run C++ tests
         run: ctest --test-dir cpp/build -C Debug --output-on-failure
+
+  diff-coverage:
+    name: diff-coverage (${{ matrix.lang }})
+    if: ${{ !startsWith(github.ref, 'refs/tags/') }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        lang: [go, ts, python, rust, cpp]
+    env:
+      COVERAGE_MIN: "80"
+      COVERAGE_ENFORCE: "0"
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-go@v7
+        if: matrix.lang == 'go'
+        with:
+          go-version: "1.24.x"
+          cache-dependency-path: go/go.sum
+      - uses: actions/setup-node@v7
+        if: matrix.lang == 'ts'
+        with:
+          node-version: "20.x"
+          cache: npm
+          cache-dependency-path: ts/package-lock.json
+      - name: Install TypeScript tooling
+        if: matrix.lang == 'ts'
+        working-directory: ts/
+        run: npm ci
+      - uses: actions/setup-python@v7
+        if: matrix.lang == 'python'
+        with:
+          python-version: "3.12"
+      - name: Install Python coverage tooling
+        if: matrix.lang == 'python'
+        run: python3 -m pip install 'coverage>=7,<8'
+      - uses: dtolnay/rust-toolchain@stable
+        if: matrix.lang == 'rust'
+        with:
+          components: llvm-tools-preview
+      - uses: Swatinem/rust-cache@v2
+        if: matrix.lang == 'rust'
+        with:
+          workspaces: rust
+          key: diff-coverage
+      - name: Install C++ coverage tooling
+        if: matrix.lang == 'cpp'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y lcov
+      - name: Resolve coverage base
+        id: base
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_REF: ${{ github.base_ref }}
+          BEFORE_SHA: ${{ github.event.before }}
+          DISPATCH_BASE: ${{ github.event.inputs.coverage_base }}
+        run: |
+          if [ "$EVENT_NAME" = "pull_request" ]; then
+            ref="origin/${BASE_REF}"
+          elif [ "$EVENT_NAME" = "push" ]; then
+            ref="${BEFORE_SHA}"
+            if [ -z "$ref" ] || [ "$ref" = "0000000000000000000000000000000000000000" ]; then
+              if git rev-parse --verify -q HEAD^ >/dev/null; then
+                ref="HEAD^"
+              else
+                ref="HEAD"
+              fi
+            fi
+          else
+            ref="${DISPATCH_BASE:-origin/main}"
+          fi
+          echo "ref=${ref}" >> "$GITHUB_OUTPUT"
+      - name: Detect changed sources
+        id: detect
+        env:
+          LANG: ${{ matrix.lang }}
+          BASE_REF: ${{ steps.base.outputs.ref }}
+        run: |
+          mkdir -p coverage
+          python3 scripts/coverage/diff_coverage.py changed \
+            --lang "$LANG" --base "$BASE_REF" \
+            --min "${COVERAGE_MIN}" --enforce "${COVERAGE_ENFORCE}" \
+            --out "coverage/report-${LANG}.json" --github-output
+      - name: Collect coverage
+        if: steps.detect.outputs.has_changes == 'true'
+        env:
+          LANG: ${{ matrix.lang }}
+        run: bash "scripts/coverage/collect-${LANG}.sh"
+      - name: Analyze diff coverage
+        if: steps.detect.outputs.has_changes == 'true'
+        env:
+          LANG: ${{ matrix.lang }}
+          BASE_REF: ${{ steps.base.outputs.ref }}
+        run: |
+          python3 scripts/coverage/diff_coverage.py analyze \
+            --lang "$LANG" --lcov "coverage/${LANG}.lcov" --base "$BASE_REF" \
+            --min "${COVERAGE_MIN}" --enforce "${COVERAGE_ENFORCE}" \
+            --out "coverage/report-${LANG}.json"
+      - name: Upload coverage report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage-report-${{ matrix.lang }}
+          path: coverage/report-${{ matrix.lang }}.json
+          if-no-files-found: warn
+
+  diff-coverage-report:
+    if: ${{ always() && !startsWith(github.ref, 'refs/tags/') }}
+    needs: [diff-coverage]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write
+      statuses: write
+    env:
+      COVERAGE_MIN: "80"
+      COVERAGE_ENFORCE: "0"
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          path: coverage-reports
+          pattern: coverage-report-*
+          merge-multiple: true
+      - name: Merge coverage reports
+        run: |
+          python3 scripts/coverage/diff_coverage.py merge \
+            --reports-dir coverage-reports \
+            --min "${COVERAGE_MIN}" --enforce "${COVERAGE_ENFORCE}" \
+            --out coverage/report.json --markdown coverage/report.md
+      - name: Publish coverage report
+        if: always()
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          python3 scripts/coverage/diff_coverage.py publish --report coverage/report.json
 
   consumers:
     runs-on: ubuntu-latest
