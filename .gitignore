@@ -12,6 +12,8 @@ go/go.work.sum
 coverage.txt
 coverage.html
 *.prof
+/coverage/
+/scripts/coverage/**/__pycache__/
 
 # Editors and OS
 .idea/
