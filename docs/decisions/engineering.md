@@ -53,3 +53,12 @@ NON-NORMATIVE DESIGN DECISION RECORD.
 - 选定方案：实现包版本、书面 spec 版本、IR contract `specVersion` 三轴分别声明；tag、GitHub Release 和 registry 发布必须显式授权；CI 只验证、不发布；release checklist 是唯一发布前置条件清单。
 - 规范落点：`docs/release-checklist.md`、`CHANGELOG.md`、`spec/CHANGELOG.md`。
 - 验证与发布：每个版本按 checklist 执行。
+
+### 增量单测覆盖率（试运行）
+
+- 日期：2027-01-02
+- 问题：现有 CI 只验证测试通过，无法衡量 PR 新增或修改的五语言可执行代码是否被测试实际执行。
+- 选定方案：五语言统一产出 LCOV，共享纯 stdlib 的 `scripts/coverage/diff_coverage.py` 计算按语言增量行覆盖率（门槛 80%）；CI 以矩阵 job 采集、聚合 job 发布一份 PR 评论与 `diff-coverage-report` commit status；测试文件与生成文件不计入分母；`COVERAGE_ENFORCE=0` 试运行只报告，校准后改 1 启用门禁。
+- 放弃方案：单 job 串行五语言（耗时过长）；只接 Go（跨语言变更留盲区）；diff-cover/Codecov 等外部工具或服务（引入外部依赖，与仓库纯 stdlib scripts 风格不一致）；仅看合计门槛（会掩盖单语言低覆盖）。
+- 规范落点：无协议规范变更；涉及 `.github/workflows/ci.yml` 与 `scripts/coverage/`。
+- 验证与发布：共享逻辑单测与 CI 试运行校准后启用门禁；不影响既有测试、向量与发布流程。
